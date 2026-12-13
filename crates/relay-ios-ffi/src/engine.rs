@@ -542,6 +542,7 @@ pub struct IosAudioEngine {
     last_connection_status: Option<AudioConnectionStatus>,
     last_telemetry: Option<(AudioTelemetryUpdate, Instant)>,
     last_incoming_telemetry: Option<(AudioTelemetryUpdate, Instant)>,
+    last_control_seen: HashMap<String, Instant>,
     last_error: Option<String>,
     pending_pairing_events: Vec<PairingTransportEvent>,
     pending_telemetry: Vec<AudioTelemetryUpdate>,
@@ -646,6 +647,7 @@ impl IosAudioEngine {
             last_connection_status: None,
             last_telemetry: None,
             last_incoming_telemetry: None,
+            last_control_seen: HashMap::new(),
             last_error: None,
             pending_pairing_events: Vec::with_capacity(16),
             pending_telemetry: Vec::with_capacity(16),
@@ -1202,7 +1204,10 @@ impl IosAudioEngine {
         self.audio_transport
             .poll_control_events(&mut self.pending_control);
         let inbound_controls: Vec<RemoteControlInbound> = self.pending_control.drain(..).collect();
+        let control_now = Instant::now();
         for inbound in inbound_controls {
+            self.last_control_seen
+                .insert(inbound.peer_device_id.clone(), control_now);
             match inbound.packet {
                 RemoteControlPacket::QueryState {
                     requester_listen_port,
@@ -1306,6 +1311,24 @@ impl IosAudioEngine {
             .collect();
         discovered_peers.sort_by(|a, b| a.device_name.cmp(&b.device_name));
 
+        let fresh_telemetry = self
+            .last_telemetry
+            .as_ref()
+            .filter(|(_, ts)| now.saturating_duration_since(*ts) <= TELEMETRY_STALE_TIMEOUT)
+            .map(|(t, _)| t);
+        let fresh_incoming_telemetry = self
+            .last_incoming_telemetry
+            .as_ref()
+            .filter(|(_, ts)| now.saturating_duration_since(*ts) <= TELEMETRY_STALE_TIMEOUT)
+            .map(|(t, _)| t);
+        let effective_status = fresh_telemetry
+            .map(|t| t.status)
+            .or(self.last_connection_status);
+        let outbound_connected = matches!(
+            effective_status,
+            Some(AudioConnectionStatus::Connected { .. })
+        );
+
         let paired_devices: Vec<IosPairedDeviceView> = self
             .pairing_state
             .paired_devices()
@@ -1317,6 +1340,23 @@ impl IosAudioEngine {
                     .map(|p| p.device_kind)
                     .filter(|kind| *kind != DeviceKind::Unknown)
                     .unwrap_or(rec.device_kind);
+                let is_streaming_target =
+                    self.streaming_target_device_id.as_deref() == Some(id_str);
+                let sending_connected = is_streaming_target && outbound_connected;
+                let receiving_audio = fresh_incoming_telemetry
+                    .and_then(|t| t.peer_device_id.as_deref())
+                    == Some(id_str);
+                let recent_control = self.last_control_seen.get(id_str).is_some_and(|ts| {
+                    now.saturating_duration_since(*ts) <= Duration::from_secs(15)
+                });
+                let is_manual = id_str.starts_with("manual-");
+                let online = compute_ios_peer_online(
+                    online_peer.is_some(),
+                    sending_connected,
+                    receiving_audio,
+                    recent_control,
+                    is_manual,
+                );
                 IosPairedDeviceView {
                     device_id: id_str.to_string(),
                     display_name: rec.display_name().to_string(),
@@ -1327,8 +1367,8 @@ impl IosAudioEngine {
                     transport_badge: online_peer
                         .map(|p| p.transport_hint.badge_label().to_string())
                         .unwrap_or_else(|| rec.transport_badge.clone()),
-                    online: online_peer.is_some(),
-                    is_streaming_target: self.streaming_target_device_id.as_deref() == Some(id_str),
+                    online,
+                    is_streaming_target,
                 }
             })
             .collect();
@@ -1370,16 +1410,6 @@ impl IosAudioEngine {
                 .find(|r| r.device_id.as_str() == id)
                 .map(|r| r.display_name().to_string())
         });
-
-        let fresh_telemetry = self
-            .last_telemetry
-            .as_ref()
-            .filter(|(_, ts)| now.saturating_duration_since(*ts) <= TELEMETRY_STALE_TIMEOUT)
-            .map(|(t, _)| t);
-
-        let effective_status = fresh_telemetry
-            .map(|t| t.status)
-            .or(self.last_connection_status);
 
         let (status, codec, reconnect_attempt) = if !active {
             ("idle".to_string(), None, None)
@@ -1506,6 +1536,16 @@ impl Drop for IosAudioEngine {
     fn drop(&mut self) {
         self.stop_mic_stream();
     }
+}
+
+fn compute_ios_peer_online(
+    in_bonjour: bool,
+    sending_connected: bool,
+    receiving_audio: bool,
+    recent_control: bool,
+    is_manual: bool,
+) -> bool {
+    in_bonjour || sending_connected || receiving_audio || recent_control || is_manual
 }
 
 fn codec_label(codec: AudioCodec) -> &'static str {
@@ -1830,5 +1870,27 @@ mod tests {
 
         engine.set_bitrate_kbps(320);
         assert_eq!(engine.poll_snapshot().streaming.bitrate_kbps, 320);
+    }
+
+    #[test]
+    fn paired_peer_remains_online_from_live_stream_or_control_without_bonjour() {
+        assert!(!super::compute_ios_peer_online(
+            false, false, false, false, false
+        ));
+        assert!(super::compute_ios_peer_online(
+            false, true, false, false, false
+        ));
+        assert!(super::compute_ios_peer_online(
+            false, false, true, false, false
+        ));
+        assert!(super::compute_ios_peer_online(
+            false, false, false, true, false
+        ));
+        assert!(super::compute_ios_peer_online(
+            false, false, false, false, true
+        ));
+        assert!(super::compute_ios_peer_online(
+            true, false, false, false, false
+        ));
     }
 }

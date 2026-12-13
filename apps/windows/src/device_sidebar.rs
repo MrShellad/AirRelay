@@ -110,15 +110,39 @@ impl DesktopView {
         self.project_discovery_into_ui();
     }
 
-    pub(crate) fn sync_paired_devices_with_discovery(&mut self) {
+    /// Pure liveness evaluation combining mDNS discovery, active inbound/outbound audio streams,
+    /// active inbound video stream, live remote-control snapshot, and manual-connect devices.
+    pub(crate) fn sync_device_online_states(&mut self) -> bool {
+        let mut changed = false;
+        let audio_connected = matches!(
+            self.ui.audio_connection_status,
+            relay_core::audio::AudioConnectionStatus::Connected { .. }
+        );
         for device in &mut self.devices {
-            if let Some(live) = self
+            let live_mdns = self
                 .discovery
                 .live_peers()
                 .iter()
                 .find(|p| p.device_id.as_str() == device.id)
-                .cloned()
-            {
+                .cloned();
+            let receiving_audio = self.ui.is_receiving_audio_from(&device.id);
+            let sending_audio = audio_connected
+                && self.ui.audio_streaming_target_id.as_deref() == Some(device.id.as_str());
+            let receiving_video = self.ui.video_telemetry.active
+                && self.ui.video_telemetry.peer_device_id.as_deref() == Some(device.id.as_str());
+            let has_remote_snapshot = self.ui.remote_peer_states.contains_key(&device.id);
+            let is_manual = device.id.starts_with("manual-");
+
+            let next_online = compute_device_online(
+                live_mdns.is_some(),
+                receiving_audio,
+                sending_audio,
+                receiving_video,
+                has_remote_snapshot,
+                is_manual,
+            );
+
+            if let Some(live) = live_mdns {
                 let live_addr = live.address.to_string();
                 let live_badge = live.transport_hint.badge_label();
                 let live_has_camera = live.capabilities.can_send_video();
@@ -133,7 +157,12 @@ impl DesktopView {
                         live_has_camera,
                     )
                     .unwrap_or(live.name);
-                device.is_online = true;
+                if device.name != display_name
+                    || device.address != live_addr
+                    || device.latency_ms != live.latency_ms
+                {
+                    changed = true;
+                }
                 device.name = display_name.clone();
                 if live.device_kind != DeviceKind::Unknown {
                     device.device_kind = live.device_kind;
@@ -145,11 +174,29 @@ impl DesktopView {
                 device.has_camera = live_has_camera;
                 self.ui
                     .rename_audio_source_device(&device.audio_source_id, &display_name);
-            } else if !device.id.starts_with("manual-") {
-                device.is_online = false;
+            } else if next_online {
+                if (receiving_audio || sending_audio)
+                    && self.ui.live_latency_ms.is_some()
+                    && device.latency_ms != self.ui.live_latency_ms
+                {
+                    device.latency_ms = self.ui.live_latency_ms;
+                    changed = true;
+                }
+            } else if device.latency_ms.is_some() {
                 device.latency_ms = None;
+                changed = true;
+            }
+
+            if device.is_online != next_online {
+                device.is_online = next_online;
+                changed = true;
             }
         }
+        changed
+    }
+
+    pub(crate) fn sync_paired_devices_with_discovery(&mut self) {
+        let _ = self.sync_device_online_states();
     }
 
     pub(crate) fn remove_device(&mut self, device_id: &str, cx: &mut Context<Self>) {
@@ -752,11 +799,15 @@ impl DesktopView {
     ) -> gpui::Stateful<gpui::Div> {
         let is_video_active =
             device.has_camera && self.selected_device_id.as_deref() == Some(device.id.as_str());
+        let is_receiving_audio = self.ui.is_receiving_audio_from(&device.id);
+        let is_receiving_video = self.ui.video_telemetry.active
+            && self.ui.video_telemetry.peer_device_id.as_deref() == Some(device.id.as_str());
         let is_pushing_audio =
             self.ui.audio_streaming_target_id.as_deref() == Some(device.id.as_str());
         let in_mixer = self.ui.has_track(&device.audio_source_id);
-        let active_streams =
-            usize::from(is_video_active) + usize::from(in_mixer) + usize::from(is_pushing_audio);
+        let active_streams = usize::from(is_video_active || is_receiving_video)
+            + usize::from(in_mixer || is_receiving_audio)
+            + usize::from(is_pushing_audio);
         let id = device.id.clone();
         let push_device_id = device.id.clone();
         let push_device_addr = device.address.clone();
@@ -1861,10 +1912,49 @@ pub(crate) fn format_device_latency(latency_ms: Option<u32>, theme: Theme) -> (S
     }
 }
 
+/// Evaluates whether a paired device is live based on mDNS, active media streams, or remote control.
+const fn compute_device_online(
+    in_mdns: bool,
+    receiving_audio: bool,
+    sending_audio: bool,
+    receiving_video: bool,
+    has_remote_snapshot: bool,
+    is_manual: bool,
+) -> bool {
+    in_mdns
+        || receiving_audio
+        || sending_audio
+        || receiving_video
+        || has_remote_snapshot
+        || is_manual
+}
+
 #[cfg(test)]
 mod tests {
-    use super::format_device_latency;
+    use super::{compute_device_online, format_device_latency};
     use crate::theme::Theme;
+
+    #[test]
+    fn device_remains_online_when_streaming_even_without_mdns() {
+        assert!(!compute_device_online(
+            false, false, false, false, false, false
+        ));
+        assert!(compute_device_online(
+            false, true, false, false, false, false
+        ));
+        assert!(compute_device_online(
+            false, false, true, false, false, false
+        ));
+        assert!(compute_device_online(
+            false, false, false, true, false, false
+        ));
+        assert!(compute_device_online(
+            false, false, false, false, true, false
+        ));
+        assert!(compute_device_online(
+            true, false, false, false, false, false
+        ));
+    }
 
     #[test]
     fn latency_colors_follow_thresholds() {

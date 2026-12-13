@@ -812,7 +812,6 @@ impl DesktopView {
                             .icon(Icon::Refresh)
                             .variant(ButtonVariant::Secondary)
                             .size(ButtonSize::Xs)
-                            .disabled(!dev_online)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Ok(addr) = refresh_addr.parse() {
                                     this.audio.query_remote_peer_state(addr);

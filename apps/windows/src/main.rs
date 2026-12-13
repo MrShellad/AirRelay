@@ -238,6 +238,12 @@ impl DesktopView {
                     view.audio.sync_playback_controls(&view.ui);
                     let audio_changed = view.audio.poll_and_project(&mut view.ui);
                     let video_changed = view.video.poll_and_project(&mut view.ui);
+                    let online_changed =
+                        if discovery_changed || poll.changed || audio_changed || video_changed {
+                            view.sync_device_online_states()
+                        } else {
+                            false
+                        };
                     fast_video_tick = view.ui.video_telemetry.active && view.ui.vcam_enabled;
                     view.maybe_schedule_settings_save(cx);
                     if view.ui.is_scanning {
@@ -246,7 +252,12 @@ impl DesktopView {
                     } else if view.ui.scan_angle_rad != 0.0 {
                         view.ui.scan_angle_rad = 0.0;
                         cx.notify();
-                    } else if discovery_changed || poll.changed || audio_changed || video_changed {
+                    } else if discovery_changed
+                        || poll.changed
+                        || audio_changed
+                        || video_changed
+                        || online_changed
+                    {
                         cx.notify();
                     }
                 });
