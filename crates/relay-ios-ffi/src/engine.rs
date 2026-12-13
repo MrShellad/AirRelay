@@ -10,12 +10,14 @@
 
 use std::{
     collections::HashMap,
+    f32::consts::TAU,
     net::{IpAddr, SocketAddr},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc::{self, SyncSender, TrySendError},
     },
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -45,12 +47,13 @@ use serde::{Deserialize, Serialize};
 /// Interleaved stereo `f32` samples per 5 ms frame at 48 kHz (`240 * 2 = 480`).
 pub const FRAME_SAMPLES_INTERLEAVED: usize = PCM_SAMPLES_PER_CHANNEL * DEFAULT_CHANNELS as usize;
 
-/// Bounded outbound audio frame queue (`32 * 5 ms = 160 ms` ceiling).
-/// When saturated, incoming frames are dropped rather than accumulating latency or blocking audio capture.
-pub const AUDIO_TX_QUEUE_CAPACITY: usize = 32;
+/// Bounded outbound audio frame queue (`64 * 5 ms = 320 ms` ceiling) so even 100 ms OS capture
+/// bursts never drop frames, while real-time 5 ms RemoteIO callbacks stay near-zero depth.
+pub const AUDIO_TX_QUEUE_CAPACITY: usize = 64;
 
-/// Maximum buffered partial samples inside the re-framer before truncating excess input.
-const MAX_PENDING_SAMPLES: usize = FRAME_SAMPLES_INTERLEAVED * 4;
+/// Maximum buffered partial samples inside the re-framer (`32 * 5 ms = 160 ms`) so large
+/// platform callbacks (e.g. 100 ms `installTap` chunks) are sliced cleanly instead of truncated.
+const MAX_PENDING_SAMPLES: usize = FRAME_SAMPLES_INTERLEAVED * 32;
 
 /// Bonjour service type string expected by Apple `NWBrowser` / `NWListener` (without `.local.`).
 pub const APPLE_BONJOUR_SERVICE_TYPE: &str = "_airrelay._udp";
@@ -161,14 +164,16 @@ impl AudioIngestSlot {
             self.dropped_frames.fetch_add(1, Ordering::Relaxed);
         }
 
+        let mut dropped_any = false;
         let tail = if samples.len() > MAX_PENDING_SAMPLES {
+            self.dropped_frames.fetch_add(1, Ordering::Relaxed);
+            dropped_any = true;
             &samples[samples.len() - MAX_PENDING_SAMPLES..]
         } else {
             samples
         };
         guard.pending.extend_from_slice(tail);
 
-        let mut dropped_any = false;
         while guard.pending.len() >= FRAME_SAMPLES_INTERLEAVED {
             let frame: Vec<f32> = guard.pending.drain(..FRAME_SAMPLES_INTERLEAVED).collect();
             let Some(tx) = guard.tx.as_ref() else {
@@ -268,6 +273,7 @@ pub struct IosStreamingStatusView {
     pub status: String,
     pub codec: Option<String>,
     pub encrypted_transport: bool,
+    pub test_tone_enabled: bool,
     pub bitrate_kbps: u16,
     pub level_l: f32,
     pub level_r: f32,
@@ -325,6 +331,8 @@ pub struct IosAudioEngine {
     streaming_target_addr: Option<SocketAddr>,
     stream_bitrate_kbps: u16,
     encrypted_transport: bool,
+    test_tone_stop: Option<Arc<AtomicBool>>,
+    test_tone_worker: Option<JoinHandle<()>>,
     last_connection_status: Option<AudioConnectionStatus>,
     last_telemetry: Option<(AudioTelemetryUpdate, Instant)>,
     last_error: Option<String>,
@@ -417,6 +425,8 @@ impl IosAudioEngine {
             streaming_target_addr: None,
             stream_bitrate_kbps: 128,
             encrypted_transport: config.encrypted_transport,
+            test_tone_stop: None,
+            test_tone_worker: None,
             last_connection_status: None,
             last_telemetry: None,
             last_error: None,
@@ -773,12 +783,59 @@ impl IosAudioEngine {
 
     /// Stops any active outbound microphone stream immediately.
     pub fn stop_mic_stream(&mut self) {
+        self.set_test_tone_enabled(false);
         self.ingest_slot.clear_sender();
         self.audio_transport.stop_sending();
         self.streaming_target_device_id = None;
         self.streaming_target_addr = None;
         self.last_connection_status = None;
         self.last_telemetry = None;
+    }
+
+    /// Toggles a built-in 440 Hz stereo sine generator (5 ms cadence) for isolating
+    /// microphone capture issues from network/codec/Windows playback issues.
+    pub fn set_test_tone_enabled(&mut self, enabled: bool) {
+        if let Some(stop) = self.test_tone_stop.take() {
+            stop.store(true, Ordering::Release);
+        }
+        if let Some(worker) = self.test_tone_worker.take() {
+            let _ = worker.join();
+        }
+        if !enabled {
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_for_worker = Arc::clone(&stop);
+        let slot = Arc::clone(&self.ingest_slot);
+        let worker = thread::Builder::new()
+            .name("airrelay-ios-test-tone".into())
+            .spawn(move || {
+                let frame_step = Duration::from_millis(5);
+                let mut next_tick = Instant::now() + frame_step;
+                let mut phase = 0.0f32;
+                let phase_step = TAU * 440.0 / 48_000.0;
+                let mut frame = vec![0.0f32; FRAME_SAMPLES_INTERLEAVED];
+                while !stop_for_worker.load(Ordering::Acquire) {
+                    for i in 0..PCM_SAMPLES_PER_CHANNEL {
+                        let s = phase.sin() * 0.25;
+                        phase = (phase + phase_step) % TAU;
+                        frame[i * 2] = s;
+                        frame[i * 2 + 1] = s;
+                    }
+                    let _ = slot.push_interleaved_f32(&frame);
+                    let now = Instant::now();
+                    if next_tick > now {
+                        thread::sleep(next_tick.saturating_duration_since(now));
+                    }
+                    next_tick += frame_step;
+                    if now.saturating_duration_since(next_tick) > Duration::from_millis(50) {
+                        next_tick = now + frame_step;
+                    }
+                }
+            })
+            .ok();
+        self.test_tone_stop = Some(stop);
+        self.test_tone_worker = worker;
     }
 
     /// Toggles optional QUIC TLS 1.3 encryption for outbound LAN audio streams.
@@ -1076,6 +1133,7 @@ impl IosAudioEngine {
             status,
             codec,
             encrypted_transport: self.encrypted_transport,
+            test_tone_enabled: self.test_tone_stop.is_some(),
             bitrate_kbps: self.stream_bitrate_kbps,
             level_l: if active {
                 fresh_telemetry.map(|t| t.level_l).unwrap_or(local_l)
@@ -1113,6 +1171,12 @@ impl IosAudioEngine {
 
     pub fn paired_records(&self) -> &[PairedDeviceRecord] {
         self.pairing_state.paired_devices()
+    }
+}
+
+impl Drop for IosAudioEngine {
+    fn drop(&mut self) {
+        self.stop_mic_stream();
     }
 }
 
@@ -1350,5 +1414,24 @@ mod tests {
 
         ios.stop_mic_stream();
         rx_transport.stop();
+    }
+
+    #[test]
+    fn ingest_slot_preserves_full_100ms_burst_without_truncating_audio() {
+        let slot = AudioIngestSlot::new();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(64);
+        slot.install_sender(tx);
+
+        // Simulate a 100 ms burst (4800 stereo frames = 9600 floats = 20 x 5ms frames).
+        let burst = vec![0.25f32; FRAME_SAMPLES_INTERLEAVED * 20];
+        let outcome = slot.push_interleaved_f32(&burst);
+        assert_eq!(outcome, AudioPushOutcome::Accepted);
+        assert_eq!(slot.pushed_frames(), 20);
+        assert_eq!(slot.dropped_frames(), 0);
+        let mut received = 0usize;
+        while rx.try_recv().is_ok() {
+            received += 1;
+        }
+        assert_eq!(received, 20);
     }
 }

@@ -49,6 +49,7 @@ targets:
     dependencies:
       - framework: Frameworks/AirRelayCoreFFI.xcframework
         embed: false
+      - sdk: AudioToolbox.framework
       - sdk: AVFoundation.framework
       - sdk: Network.framework
       - sdk: Security.framework

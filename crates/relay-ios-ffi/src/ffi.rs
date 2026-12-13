@@ -393,6 +393,25 @@ pub unsafe extern "C" fn airrelay_ios_set_encrypted_transport(
 }
 
 /// # Safety
+/// `handle` must be null or a live pointer returned by `airrelay_ios_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn airrelay_ios_set_test_tone_enabled(
+    handle: *mut AirRelayIosHandle,
+    enabled: bool,
+) -> i32 {
+    if handle.is_null() {
+        return STATUS_ERR_INVALID_ARG;
+    }
+    // SAFETY: Caller guarantees `handle` is live for the duration of this call.
+    let handle_ref = unsafe { &*handle };
+    let Ok(mut engine) = handle_ref.engine.lock() else {
+        return STATUS_ERR_LOCK_POISONED;
+    };
+    engine.set_test_tone_enabled(enabled);
+    STATUS_OK
+}
+
+/// # Safety
 /// `handle` must be live and `samples` must point to at least `sample_count` readable `f32` values.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn airrelay_ios_push_audio_f32(

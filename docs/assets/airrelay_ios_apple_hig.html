@@ -1,0 +1,1526 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AirRelay iOS - 跨设备局域网音视频辅助工具 (Apple HIG)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['-apple-system', 'BlinkMacSystemFont', '"SF Pro Display"', '"SF Pro Text"', '"PingFang SC"', '"Helvetica Neue"', 'sans-serif'],
+                        mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+                    },
+                    colors: {
+                        ios: {
+                            blue: '#0A84FF',
+                            green: '#30D158',
+                            red: '#FF453A',
+                            orange: '#FF9F0A',
+                            cyan: '#32ADE6',
+                            darkBg: '#000000',
+                            darkCard: '#1C1C1E',
+                            darkElevated: '#2C2C2E',
+                            lightBg: '#F2F2F7',
+                            lightCard: '#FFFFFF',
+                            lightElevated: '#E5E5EA',
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        /* 等宽数字与防抖动 */
+        .tabular-nums {
+            font-variant-numeric: tabular-nums;
+        }
+
+        /* 隐藏内部滚动条保持原生 iOS 观感 */
+        .no-scrollbar::-webkit-scrollbar {
+            display: none;
+        }
+        .no-scrollbar {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+
+        /* Liquid Glass 毛玻璃效果 */
+        .liquid-glass {
+            backdrop-filter: blur(24px) saturate(180%);
+            -webkit-backdrop-filter: blur(24px) saturate(180%);
+        }
+
+        /* iOS 原生滑块样式 */
+        input[type=range].ios-slider {
+            -webkit-appearance: none;
+            background: transparent;
+        }
+        input[type=range].ios-slider::-webkit-slider-runnable-track {
+            height: 4px;
+            border-radius: 999px;
+            background: rgba(120, 120, 128, 0.32);
+        }
+        input[type=range].ios-slider::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            height: 22px;
+            width: 22px;
+            border-radius: 50%;
+            background: #FFFFFF;
+            margin-top: -9px;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+            cursor: pointer;
+            transition: transform 0.12s cubic-bezier(0.2, 0.8, 0.2, 1);
+        }
+        input[type=range].ios-slider::-webkit-slider-thumb:active {
+            transform: scale(1.12);
+        }
+
+        /* 呼吸指示灯 */
+        @keyframes live-pulse {
+            0%, 100% { opacity: 1; transform: scale(1); }
+            50% { opacity: 0.35; transform: scale(0.88); }
+        }
+        .animate-live-pulse {
+            animation: live-pulse 1.8s ease-in-out infinite;
+        }
+
+        /* 悬浮玻璃标签栏阴影与高光内描边 */
+        .floating-tab-bar {
+            box-shadow:
+                0 12px 32px -6px rgba(0, 0, 0, 0.35),
+                inset 0 0.5px 0 0 rgba(255, 255, 255, 0.25);
+        }
+
+        /* iPhone Pro 硬件机身外框 */
+        .iphone-chassis {
+            box-shadow:
+                0 0 0 2px #3A3A3C,
+                0 0 0 6px #1C1C1E,
+                0 0 0 8px #48484A,
+                0 35px 80px -15px rgba(0, 0, 0, 0.75);
+        }
+    </style>
+</head>
+<body class="bg-slate-950 min-h-screen flex flex-col items-center justify-center p-4 sm:p-6 select-none transition-colors duration-300" id="studioBackdrop">
+
+    <!-- 外部辅助控制栏：预览切换外观与模拟状态 -->
+    <div class="mb-5 flex flex-wrap items-center justify-center gap-2.5 bg-white/10 backdrop-blur-md border border-white/15 px-4 py-2 rounded-full text-xs text-slate-200 shadow-lg">
+        <span class="font-medium text-slate-300 whitespace-nowrap">HIG 预览控制：</span>
+        <button onclick="toggleAppearance()" id="themeToggleBtn" class="px-3 py-1 rounded-full bg-white/15 hover:bg-white/25 font-medium transition flex items-center gap-1.5 whitespace-nowrap">
+            <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg>
+            <span id="themeToggleLabel">切换浅色外观</span>
+        </button>
+        <button onclick="toggleDrmSimulation()" id="drmSimBtn" class="px-3 py-1 rounded-full bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-400/30 font-medium transition whitespace-nowrap">
+            模拟 DRM 静音告警
+        </button>
+    </div>
+
+    <!-- iPhone 16 Pro 机身容器 (393 x 852 逻辑视口) -->
+    <div class="iphone-chassis relative w-[393px] h-[852px] rounded-[54px] bg-ios-lightBg dark:bg-ios-darkBg text-slate-900 dark:text-white overflow-hidden flex flex-col transition-colors duration-300">
+
+        <!-- 1. iOS 顶部状态栏 + 交互式灵动岛 (Dynamic Island) -->
+        <div class="relative z-40 pt-3 px-6 h-[54px] flex items-center justify-between shrink-0">
+            <!-- 左侧时间 & 系统录屏红点指示器 -->
+            <div class="flex items-center gap-1.5">
+                <span class="text-[15px] font-semibold tracking-tight tabular-nums">15:47</span>
+                <div id="sysRecPill" class="hidden items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#FF3B30] text-white text-[10px] font-bold shadow-sm transition-all whitespace-nowrap">
+                    <span class="w-1.5 h-1.5 rounded-full bg-white animate-ping"></span>
+                    <span>REC</span>
+                </div>
+            </div>
+
+            <!-- 中央灵动岛 (Dynamic Island Live Activity) -->
+            <div id="dynamicIsland" onclick="toggleIslandExpand()" class="cursor-pointer absolute left-1/2 -translate-x-1/2 top-[11px] bg-black text-white rounded-[24px] transition-all duration-300 ease-out shadow-lg border border-white/10 overflow-hidden w-[126px] h-[36px] flex items-center justify-between px-3">
+                <!-- 紧凑态 -->
+                <div id="islandCompact" class="w-full flex items-center justify-between">
+                    <div id="islandBrandIcon" class="flex items-center gap-1.5 opacity-0 transition-opacity duration-200">
+                        <svg class="w-4 h-4 text-cyan-400" viewBox="0 0 512 512" fill="none">
+                            <rect x="190" y="96" width="132" height="216" rx="66" stroke="currentColor" stroke-width="34"/>
+                            <path d="M150 246 A106 106 0 0 0 362 246" stroke="currentColor" stroke-width="34" stroke-linecap="round"/>
+                            <circle cx="256" cy="204" r="26" fill="#FFFFFF"/>
+                        </svg>
+                    </div>
+                    <div id="islandWave" class="hidden items-end gap-[2px] h-3">
+                        <span class="w-[2.5px] bg-emerald-400 rounded-full h-1.5 transition-all duration-75" id="diBar1"></span>
+                        <span class="w-[2.5px] bg-cyan-400 rounded-full h-3 transition-all duration-75" id="diBar2"></span>
+                        <span class="w-[2.5px] bg-emerald-400 rounded-full h-2 transition-all duration-75" id="diBar3"></span>
+                    </div>
+                    <div id="islandCameraDot" class="ml-auto w-3 h-3 rounded-full bg-[#121216] border border-white/10 flex items-center justify-center">
+                        <div class="w-1.5 h-1.5 rounded-full bg-indigo-950"></div>
+                    </div>
+                </div>
+
+                <!-- 展开态 Live Activity 卡片 -->
+                <div id="islandExpanded" class="hidden w-full h-full flex-col justify-between p-4">
+                    <div class="flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                            <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-500 to-cyan-400 flex items-center justify-center shadow shrink-0">
+                                <svg class="w-5 h-5 text-white" viewBox="0 0 512 512" fill="none">
+                                    <rect x="190" y="96" width="132" height="216" rx="66" stroke="currentColor" stroke-width="34"/>
+                                    <path d="M150 246 A106 106 0 0 0 362 246" stroke="currentColor" stroke-width="34" stroke-linecap="round"/>
+                                    <circle cx="256" cy="204" r="24" fill="#FFFFFF"/>
+                                </svg>
+                            </div>
+                            <div class="min-w-0">
+                                <div class="text-[13px] font-semibold text-white leading-tight truncate" id="islandTitle">正在推流至 MacBook Pro</div>
+                                <div class="text-[11px] text-cyan-400 font-mono tabular-nums mt-0.5 truncate" id="islandSubtitle">Spotify · Opus 48kHz · 4.2ms</div>
+                            </div>
+                        </div>
+                        <span class="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-[10px] font-semibold whitespace-nowrap shrink-0">LIVE</span>
+                    </div>
+                    <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
+                        <div class="flex items-center gap-2 min-w-0">
+                            <span id="islandModeBadge" class="px-1.5 py-0.5 rounded bg-ios-blue/25 text-cyan-300 text-[10px] font-semibold whitespace-nowrap shrink-0">音视频</span>
+                            <span class="text-[11px] text-slate-400 font-mono tabular-nums truncate" id="islandIp">192.168.188.174</span>
+                        </div>
+                        <button onclick="event.stopPropagation(); stopAllStreaming();" class="px-3 py-1 rounded-full bg-[#FF453A] hover:bg-red-500 text-white text-[11px] font-semibold transition whitespace-nowrap shrink-0">
+                            停止共享
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 右侧系统信号图标 -->
+            <div class="flex items-center gap-1.5">
+                <svg class="w-4 h-3.5" viewBox="0 0 18 12" fill="currentColor">
+                    <rect x="1" y="8" width="2.5" height="4" rx="0.8"/>
+                    <rect x="5" y="6" width="2.5" height="6" rx="0.8"/>
+                    <rect x="9" y="3.5" width="2.5" height="8.5" rx="0.8"/>
+                    <rect x="13" y="1" width="2.5" height="11" rx="0.8"/>
+                </svg>
+                <svg class="w-4 h-3.5" viewBox="0 0 16 12" fill="currentColor">
+                    <path d="M8 9.6a1.4 1.4 0 1 0 0 2.8 1.4 1.4 0 0 0 0-2.8zm-3.6-2.2a5.2 5.2 0 0 1 7.2 0l1.1-1.2a6.8 6.8 0 0 0-9.4 0l1.1 1.2zm-2.8-2.9a9.2 9.2 0 0 1 12.8 0l1.1-1.2a10.8 10.8 0 0 0-15 0l1.1 1.2z"/>
+                </svg>
+                <div class="w-[23px] h-[11.5px] rounded-[3.5px] border border-current/40 p-[1.5px] flex items-center relative">
+                    <div class="w-[82%] h-full bg-current rounded-[2px]"></div>
+                    <div class="w-[1.5px] h-1 bg-current/40 rounded-r-full -right-[3px] absolute"></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 2. 顶部大标题导航栏 (动态随 Tab 切换) -->
+        <header class="px-5 pt-1 pb-2.5 flex items-center justify-between gap-2 shrink-0">
+            <div class="flex items-center gap-2.5 min-w-0">
+                <div class="w-8 h-8 rounded-[9px] bg-gradient-to-br from-[#0F172A] to-[#1E293B] border border-slate-700/60 flex items-center justify-center shadow-sm shrink-0">
+                    <svg class="w-5 h-5" viewBox="0 0 512 512" fill="none">
+                        <rect x="190" y="96" width="132" height="216" rx="66" stroke="#38BDF8" stroke-width="32"/>
+                        <path d="M150 246 A106 106 0 0 0 362 246" stroke="#06B6D4" stroke-width="32" stroke-linecap="round"/>
+                        <line x1="256" y1="352" x2="256" y2="416" stroke="#06B6D4" stroke-width="32" stroke-linecap="round"/>
+                        <circle cx="256" cy="204" r="24" fill="#FFFFFF"/>
+                    </svg>
+                </div>
+                <h1 id="navLargeTitle" class="text-[28px] font-bold tracking-tight leading-none truncate">推流</h1>
+            </div>
+
+            <!-- 右上角状态微胶囊 (点击快速跳转至状态 Tab) -->
+            <button onclick="switchTab('status')" class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-black/[0.05] dark:bg-white/[0.1] active:scale-95 transition text-[12px] font-medium whitespace-nowrap shrink-0">
+                <span id="topStatusDot" class="w-2 h-2 rounded-full bg-slate-400"></span>
+                <span id="topStatusText" class="tabular-nums">待机中</span>
+            </button>
+        </header>
+
+        <!-- 3. 主滚动视图容器 (底部留出 pb-28 给悬浮标签栏) -->
+        <main id="mainScrollContainer" class="flex-1 overflow-y-auto no-scrollbar px-4 pb-28 space-y-4">
+
+            <!-- ========================================================= -->
+            <!-- TAB 1: 推流 (Stream)                                      -->
+            <!-- ========================================================= -->
+            <div id="view-stream" class="tab-view space-y-3.5">
+
+                <!-- 顶部紧凑目标摘要胶囊 (第一行：图标+标题+切换按钮同行；第二行：目标设备与IP全宽) -->
+                <div onclick="switchTab('devices')" class="cursor-pointer rounded-[16px] bg-ios-lightCard dark:bg-ios-darkCard px-3.5 py-3 shadow-sm space-y-1.5 active:scale-[0.99] transition">
+                    <div class="flex items-center justify-between gap-3">
+                        <div class="flex items-center gap-2 min-w-0">
+                            <div class="w-6 h-6 rounded-[7px] bg-ios-blue/15 text-ios-blue flex items-center justify-center shrink-0">
+                                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>
+                                </svg>
+                            </div>
+                            <span class="text-[12px] font-medium text-slate-500 dark:text-slate-400 truncate">当前推送目标</span>
+                        </div>
+                        <span class="px-2.5 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.1] text-ios-blue text-[11.5px] font-semibold whitespace-nowrap shrink-0 flex items-center gap-0.5">
+                            <span>切换</span>
+                            <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 18l6-6-6-6"/></svg>
+                        </span>
+                    </div>
+                    <div class="text-[13.5px] font-semibold truncate tabular-nums pl-8" id="streamTargetSummary">Windows 11 工作站 · 192.168.188.174</div>
+                </div>
+
+                <!-- 新增：Apple HIG 原生分段控制器 (推流类型切换：音视频 / 仅音频 / 仅视频) -->
+                <div class="relative p-[3px] rounded-[12px] bg-black/[0.06] dark:bg-white/[0.1] grid grid-cols-3 text-[13px] font-semibold">
+                    <div id="streamModePill" class="absolute top-[3px] bottom-[3px] left-[3px] w-[calc((100%-6px)/3)] rounded-[9px] bg-white dark:bg-[#3A3A3C] shadow-sm transition-transform duration-200 ease-out pointer-events-none"></div>
+                    <button onclick="setStreamMode('av')" id="modeBtn-av" class="mode-seg-btn relative z-10 py-1.5 rounded-[9px] text-slate-900 dark:text-white transition-colors whitespace-nowrap">音视频</button>
+                    <button onclick="setStreamMode('audio')" id="modeBtn-audio" class="mode-seg-btn relative z-10 py-1.5 rounded-[9px] text-slate-500 dark:text-slate-400 transition-colors whitespace-nowrap">仅音频</button>
+                    <button onclick="setStreamMode('video')" id="modeBtn-video" class="mode-seg-btn relative z-10 py-1.5 rounded-[9px] text-slate-500 dark:text-slate-400 transition-colors whitespace-nowrap">仅视频</button>
+                </div>
+
+                <!-- 新增：摄像头视频采集卡片 (在 音视频 和 仅视频 模式下显示) -->
+                <section id="card-video-capture" class="rounded-[18px] bg-ios-lightCard dark:bg-ios-darkCard p-4 shadow-sm space-y-3">
+                    <div class="space-y-1">
+                        <div class="flex items-center justify-between gap-3">
+                            <h2 class="text-[15.5px] font-semibold min-w-0 truncate">摄像头视频采集</h2>
+                            <span id="camSpecBadge" class="px-2 py-0.5 rounded-md bg-cyan-500/15 text-cyan-400 font-mono text-[11px] font-medium tabular-nums whitespace-nowrap shrink-0">1080p · 60fps</span>
+                        </div>
+                        <p class="text-[12px] text-slate-500 dark:text-slate-400">HEVC 硬件编码低延迟直推至虚拟摄像头</p>
+                    </div>
+
+                    <!-- 16:9 模拟实时取景器 -->
+                    <div class="relative w-full aspect-video rounded-[13px] bg-black overflow-hidden border border-white/10">
+                        <canvas id="cameraPreviewCanvas" class="w-full h-full block"></canvas>
+
+                        <!-- 左上角悬浮玻璃状态胶囊 -->
+                        <div class="absolute top-2.5 left-2.5 flex items-center gap-1.5 pointer-events-none">
+                            <span id="camHudLive" class="hidden items-center gap-1 px-2 py-0.5 rounded-full bg-black/55 liquid-glass text-white text-[10px] font-semibold whitespace-nowrap">
+                                <span class="w-1.5 h-1.5 rounded-full bg-[#FF453A] animate-live-pulse"></span>LIVE
+                            </span>
+                            <span id="camHudLens" class="px-2 py-0.5 rounded-full bg-black/55 liquid-glass text-white/90 text-[10px] font-mono tabular-nums whitespace-nowrap">后置 1x</span>
+                        </div>
+
+                        <!-- 右下角编码微标 -->
+                        <div class="absolute bottom-2 right-2.5 px-2 py-0.5 rounded-full bg-black/55 liquid-glass text-cyan-300 text-[10px] font-mono whitespace-nowrap pointer-events-none">
+                            HEVC · 10-bit
+                        </div>
+                    </div>
+
+                    <!-- 镜头焦段与快捷控制条 -->
+                    <div class="flex items-center justify-between gap-2 pt-0.5">
+                        <!-- 焦段切换 -->
+                        <div class="flex items-center gap-1 p-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08]">
+                            <button onclick="setCamLens('0.5x', this)" class="cam-lens-btn px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400 transition whitespace-nowrap">0.5x</button>
+                            <button onclick="setCamLens('1x', this)" class="cam-lens-btn px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold bg-ios-blue text-white transition whitespace-nowrap">1x</button>
+                            <button onclick="setCamLens('2x', this)" class="cam-lens-btn px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400 transition whitespace-nowrap">2x</button>
+                        </div>
+
+                        <!-- 翻转镜头 / 网格 / 补光 -->
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            <button onclick="toggleCamGrid(this)" class="px-2.5 py-1.5 rounded-[9px] bg-ios-blue/15 text-ios-blue text-[11.5px] font-medium whitespace-nowrap active:scale-95 transition">网格</button>
+                            <button onclick="toggleCamFacing()" id="camFacingBtn" class="px-2.5 py-1.5 rounded-[9px] bg-black/[0.05] dark:bg-white/[0.1] text-[11.5px] font-medium whitespace-nowrap active:scale-95 transition">切前置</button>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- DRM / 静音帧自动检测警告条 (第一行：图标+告警标题+忽略按钮同行；第二行：详细说明全宽) -->
+                <div id="drmAlertBanner" class="hidden rounded-[15px] bg-[#FF9F0A]/15 border border-[#FF9F0A]/30 text-[#FF9F0A] px-3.5 py-3 space-y-1">
+                    <div class="flex items-center justify-between gap-3">
+                        <div class="flex items-center gap-1.5 min-w-0">
+                            <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
+                            </svg>
+                            <span class="text-[12.5px] font-semibold truncate">检测到静音保护帧</span>
+                        </div>
+                        <button onclick="dismissDrmAlert()" class="px-2 py-0.5 rounded-md bg-[#FF9F0A]/20 hover:bg-[#FF9F0A]/30 text-[11px] font-semibold whitespace-nowrap shrink-0 transition">忽略</button>
+                    </div>
+                    <p class="text-[11.5px] leading-snug opacity-90 pl-5">目标应用内容可能受 FairPlay DRM 限制或已暂停播放，PC 端将接收静音信号。</p>
+                </div>
+
+                <!-- 卡片 1：应用内录捕获 (ScreenCaptureKit .singleApplication) -->
+                <section id="card-app-audio" class="rounded-[18px] bg-ios-lightCard dark:bg-ios-darkCard p-4 shadow-sm space-y-3.5">
+                    <!-- 标题与权限胶囊严格同一行，副标题独占一行 -->
+                    <div class="space-y-1">
+                        <div class="flex items-center justify-between gap-3">
+                            <h2 class="text-[15.5px] font-semibold min-w-0 truncate">应用内录捕获</h2>
+                            <span class="px-2 py-0.5 rounded-md bg-ios-blue/15 text-ios-blue text-[11px] font-medium whitespace-nowrap shrink-0">无需麦克风权限</span>
+                        </div>
+                        <p class="text-[12px] text-slate-500 dark:text-slate-400">基于 ScreenCaptureKit 隔离捕获指定应用声轨</p>
+                    </div>
+
+                    <!-- 未选定应用时的引导框 (第一行：图标+标题+选择应用按钮同行；第二行：说明文字全宽) -->
+                    <div id="appAudioIdleView" class="rounded-[14px] bg-black/[0.03] dark:bg-white/[0.04] p-3.5 space-y-1.5">
+                        <div class="flex items-center justify-between gap-3">
+                            <div class="flex items-center gap-2.5 min-w-0">
+                                <div class="w-8 h-8 rounded-[9px] bg-ios-blue/15 text-ios-blue flex items-center justify-center shrink-0">
+                                    <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                                        <rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/>
+                                    </svg>
+                                </div>
+                                <span class="text-[13.5px] font-semibold truncate">尚未锁定目标应用</span>
+                            </div>
+                            <button onclick="openAppPickerSheet()" class="px-3 py-1.5 rounded-[10px] bg-ios-blue hover:bg-blue-500 active:scale-95 text-white text-[12px] font-semibold whitespace-nowrap shrink-0 transition">
+                                选择应用
+                            </button>
+                        </div>
+                        <p class="text-[11.5px] text-slate-500 dark:text-slate-400 pl-[42px]">唤起系统选择器锁定单个 App 内部音频流</p>
+                    </div>
+
+                    <!-- 已锁定目标应用后的实时状态与立体声电平表 (第一行：图标+应用名+操作按钮同行；第二行：规格说明全宽) -->
+                    <div id="appAudioActiveView" class="hidden space-y-3">
+                        <div class="p-3 rounded-[13px] bg-ios-blue/10 border border-ios-blue/25 space-y-1.5">
+                            <div class="flex items-center justify-between gap-3">
+                                <div class="flex items-center gap-2.5 min-w-0">
+                                    <div id="activeAppIcon" class="w-8 h-8 rounded-[9px] bg-emerald-500 text-white flex items-center justify-center font-bold text-xs shadow-sm shrink-0">
+                                        S
+                                    </div>
+                                    <span id="activeAppName" class="text-[14px] font-semibold truncate">Spotify</span>
+                                </div>
+                                <div class="flex items-center gap-1.5 shrink-0">
+                                    <button onclick="openAppPickerSheet()" class="px-2.5 py-1 rounded-[8px] bg-black/[0.06] dark:bg-white/[0.12] text-[11.5px] font-medium whitespace-nowrap active:scale-95 transition">
+                                        更换
+                                    </button>
+                                    <button onclick="clearSelectedApp()" class="p-1.5 rounded-[8px] bg-[#FF453A]/15 text-[#FF453A] active:scale-95 transition" title="移除应用音源">
+                                        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="flex items-center gap-2 pl-[42px] text-[11.5px] text-slate-500 dark:text-slate-400">
+                                <span class="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-400 font-mono text-[10px] whitespace-nowrap shrink-0">48kHz</span>
+                                <span class="truncate">隔离音轨已就绪，直通虚拟音频总线</span>
+                            </div>
+                        </div>
+
+                        <!-- 立体声电平跳动条 -->
+                        <div class="space-y-1.5 p-2.5 rounded-[12px] bg-black/[0.03] dark:bg-white/[0.04] font-mono text-[10.5px] tabular-nums">
+                            <div class="flex items-center gap-2">
+                                <span class="w-3 text-slate-400">L</span>
+                                <div class="flex-1 h-1.5 rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
+                                    <div id="appVuL" class="h-full rounded-full bg-gradient-to-r from-emerald-400 via-cyan-400 to-amber-400 transition-all duration-75" style="width: 0%"></div>
+                                </div>
+                                <span id="appDbL" class="w-12 text-right text-slate-500 dark:text-slate-400">-∞ dB</span>
+                            </div>
+                            <div class="flex items-center gap-2">
+                                <span class="w-3 text-slate-400">R</span>
+                                <div class="flex-1 h-1.5 rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
+                                    <div id="appVuR" class="h-full rounded-full bg-gradient-to-r from-emerald-400 via-cyan-400 to-amber-400 transition-all duration-75" style="width: 0%"></div>
+                                </div>
+                                <span id="appDbR" class="w-12 text-right text-slate-500 dark:text-slate-400">-∞ dB</span>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 卡片 2：高精度无线麦克风 -->
+                <section id="card-mic-audio" class="rounded-[18px] bg-ios-lightCard dark:bg-ios-darkCard p-4 shadow-sm space-y-3.5">
+                    <!-- 第一行：标题与开关同一水平行；第二行：分贝胶囊与副标题全宽 -->
+                    <div class="space-y-1.5">
+                        <div class="flex items-center justify-between gap-3">
+                            <h2 class="text-[15.5px] font-semibold min-w-0 truncate">高精度无线麦克风</h2>
+                            <button id="micEnableSwitch" onclick="toggleMicEnabled()" class="w-[44px] h-[26px] rounded-full bg-ios-green p-[2px] transition-colors shrink-0">
+                                <span class="block w-[22px] h-[22px] rounded-full bg-white shadow transform translate-x-[18px] transition-transform"></span>
+                            </button>
+                        </div>
+                        <div class="flex items-center justify-between gap-2 text-[12px] text-slate-500 dark:text-slate-400">
+                            <span class="truncate">48kHz 指向性拾音直通 PC 虚拟麦克风</span>
+                            <span id="micDbBadge" class="font-mono tabular-nums text-[11px] px-1.5 py-0.5 rounded bg-black/[0.05] dark:bg-white/[0.1] text-slate-500 dark:text-slate-300 whitespace-nowrap shrink-0">-48.0 dB</span>
+                        </div>
+                    </div>
+
+                    <!-- 实时声纹波形画布 -->
+                    <div class="h-16 rounded-[12px] bg-black/[0.03] dark:bg-black/35 border border-black/5 dark:border-white/5 flex items-center justify-center overflow-hidden px-2">
+                        <canvas id="voiceprintCanvas" class="w-full h-full"></canvas>
+                    </div>
+
+                    <!-- 麦克风输入增益调节滑块 -->
+                    <div class="space-y-1.5">
+                        <div class="flex items-center justify-between text-[12px]">
+                            <span class="text-slate-500 dark:text-slate-400">输入增益调节</span>
+                            <span id="micGainVal" class="font-mono tabular-nums text-ios-blue font-semibold whitespace-nowrap">+0 dB</span>
+                        </div>
+                        <input type="range" min="0" max="150" value="100" oninput="updateMicGain(this.value)" class="ios-slider w-full">
+                    </div>
+                </section>
+
+                <!-- 底部主操作按钮：一键开启/停止向目标设备推流 -->
+                <div class="pt-1">
+                    <button id="mainStreamBtn" onclick="toggleMainStreaming()" class="w-full py-3.5 rounded-[15px] bg-ios-blue hover:bg-blue-500 active:scale-[0.98] text-white text-[15px] font-semibold shadow-lg shadow-blue-500/20 transition flex items-center justify-center gap-2 whitespace-nowrap">
+                        <svg id="mainStreamBtnIcon" class="w-5 h-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <polygon points="5 3 19 12 5 21 5 3"/>
+                        </svg>
+                        <span id="mainStreamBtnText">开始音视频推流</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- ========================================================= -->
+            <!-- TAB 2: 设备 (Devices)                                     -->
+            <!-- ========================================================= -->
+            <div id="view-devices" class="tab-view hidden space-y-4">
+
+                <!-- 1. 当前推送目标卡片 (严格遵循：第一行 图标+标题+断开按钮同行；第二行 IP:端口·延迟全宽) -->
+                <div class="space-y-1.5">
+                    <div class="px-2 flex items-center justify-between gap-2">
+                        <span class="text-[11.5px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">当前推送目标</span>
+                        <span class="text-[11px] text-ios-green font-medium flex items-center gap-1 whitespace-nowrap shrink-0">
+                            <span class="w-1.5 h-1.5 rounded-full bg-ios-green"></span>已锁定接收端
+                        </span>
+                    </div>
+
+                    <section class="rounded-[18px] bg-ios-lightCard dark:bg-ios-darkCard p-4 shadow-sm space-y-3.5">
+                        <div class="space-y-1.5">
+                            <!-- 第一行：图标 + 设备标题 + 断开按钮同一水平行 -->
+                            <div class="flex items-center justify-between gap-3">
+                                <div class="flex items-center gap-2.5 min-w-0">
+                                    <div class="w-9 h-9 rounded-[10px] bg-ios-blue/15 text-ios-blue flex items-center justify-center shrink-0">
+                                        <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                                            <rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>
+                                        </svg>
+                                    </div>
+                                    <div class="text-[15.5px] font-bold truncate" id="activeDeviceTitle">Windows 11 工作站</div>
+                                </div>
+                                <button onclick="disconnectCurrentTarget()" class="px-3 py-1.5 rounded-[9px] bg-[#FF453A]/15 hover:bg-[#FF453A]/25 text-[#FF453A] text-[12px] font-semibold whitespace-nowrap shrink-0 transition">
+                                    断开
+                                </button>
+                            </div>
+                            <!-- 第二行：IP 地址、端口与实时 Ping 全宽展示 -->
+                            <div class="text-[12px] text-slate-500 dark:text-slate-400 font-mono tabular-nums pl-[46px]" id="activeDeviceMeta">192.168.188.174:8899 · 3.8 ms</div>
+                        </div>
+
+                        <!-- 独立通道路由开关 (第一行：标题 + 开关同一水平行；第二行：说明全宽) -->
+                        <div class="pt-2.5 border-t border-black/[0.06] dark:border-white/[0.08] divide-y divide-black/[0.06] dark:divide-white/[0.08]">
+                            <div class="py-2.5 space-y-1">
+                                <div class="flex items-center justify-between gap-3">
+                                    <span class="text-[13.5px] font-medium truncate">推送音频流</span>
+                                    <button onclick="toggleRouteSwitch(this)" class="w-[44px] h-[26px] rounded-full bg-ios-green p-[2px] transition-colors shrink-0">
+                                        <span class="block w-[22px] h-[22px] rounded-full bg-white shadow transform translate-x-[18px] transition-transform"></span>
+                                    </button>
+                                </div>
+                                <p class="text-[11.5px] text-slate-500 dark:text-slate-400">路由至 PC 端 AirRelay 虚拟麦克风总线</p>
+                            </div>
+                            <div class="pt-2.5 space-y-1">
+                                <div class="flex items-center justify-between gap-3">
+                                    <span class="text-[13.5px] font-medium truncate">推送摄像头画面</span>
+                                    <button onclick="toggleRouteSwitch(this)" class="w-[44px] h-[26px] rounded-full bg-slate-400/35 p-[2px] transition-colors shrink-0">
+                                        <span class="block w-[22px] h-[22px] rounded-full bg-white shadow transform translate-x-0 transition-transform"></span>
+                                    </button>
+                                </div>
+                                <p class="text-[11.5px] text-slate-500 dark:text-slate-400">同步启用后置相机低延迟视频推流</p>
+                            </div>
+                        </div>
+                    </section>
+                </div>
+
+                <!-- 2. 局域网发现列表 (第一行：图标+设备名+选中状态/切换操作同行；第二行：IP与延迟全宽) -->
+                <div class="space-y-1.5">
+                    <div class="px-2 flex items-center justify-between gap-2">
+                        <span class="text-[11.5px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">局域网发现列表 (mDNS)</span>
+                        <button onclick="scanLanDevices()" id="lanScanBtn" class="text-[12px] text-ios-blue font-medium flex items-center gap-1 whitespace-nowrap shrink-0 active:opacity-70 transition">
+                            <svg id="lanScanIcon" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>
+                            </svg>
+                            <span>刷新扫描</span>
+                        </button>
+                    </div>
+
+                    <section id="lanDeviceList" class="rounded-[18px] bg-ios-lightCard dark:bg-ios-darkCard divide-y divide-black/[0.06] dark:divide-white/[0.08] overflow-hidden shadow-sm">
+                        <!-- 设备 1 -->
+                        <button onclick="selectTargetDevice('dev1', 'Windows 11 工作站', '192.168.188.174', '8899', '3.8 ms')" class="dev-row w-full px-4 py-3 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition space-y-1" data-id="dev1">
+                            <div class="flex items-center justify-between gap-3">
+                                <div class="flex items-center gap-2.5 min-w-0">
+                                    <div class="w-8 h-8 rounded-[9px] bg-blue-500/15 text-ios-blue flex items-center justify-center shrink-0">
+                                        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+                                    </div>
+                                    <span class="w-2 h-2 rounded-full bg-ios-green shrink-0"></span>
+                                    <span class="text-[14px] font-semibold truncate">Windows 11 工作站</span>
+                                </div>
+                                <span class="dev-badge px-2 py-0.5 rounded-md bg-ios-blue/15 text-ios-blue text-[11px] font-semibold whitespace-nowrap shrink-0">当前目标</span>
+                            </div>
+                            <div class="text-[11.5px] text-slate-500 dark:text-slate-400 font-mono tabular-nums pl-[42px]">192.168.188.174:8899 · Ping 3.8 ms</div>
+                        </button>
+
+                        <!-- 设备 2 -->
+                        <button onclick="selectTargetDevice('dev2', 'MacBook Pro M4', '192.168.188.192', '8899', '4.5 ms')" class="dev-row w-full px-4 py-3 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition space-y-1" data-id="dev2">
+                            <div class="flex items-center justify-between gap-3">
+                                <div class="flex items-center gap-2.5 min-w-0">
+                                    <div class="w-8 h-8 rounded-[9px] bg-slate-500/15 text-slate-400 flex items-center justify-center shrink-0">
+                                        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg>
+                                    </div>
+                                    <span class="w-2 h-2 rounded-full bg-ios-green shrink-0"></span>
+                                    <span class="text-[14px] font-semibold truncate">MacBook Pro M4</span>
+                                </div>
+                                <span class="dev-badge px-2 py-0.5 rounded-md bg-black/[0.05] dark:bg-white/[0.08] text-slate-500 dark:text-slate-300 text-[11px] font-medium whitespace-nowrap shrink-0">设为目标</span>
+                            </div>
+                            <div class="text-[11.5px] text-slate-500 dark:text-slate-400 font-mono tabular-nums pl-[42px]">192.168.188.192:8899 · Ping 4.5 ms</div>
+                        </button>
+
+                        <!-- 设备 3 -->
+                        <button onclick="selectTargetDevice('dev3', 'Steam Deck OLED', '192.168.188.205', '8899', '6.1 ms')" class="dev-row w-full px-4 py-3 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition space-y-1" data-id="dev3">
+                            <div class="flex items-center justify-between gap-3">
+                                <div class="flex items-center gap-2.5 min-w-0">
+                                    <div class="w-8 h-8 rounded-[9px] bg-slate-500/15 text-slate-400 flex items-center justify-center shrink-0">
+                                        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="6" width="20" height="12" rx="4"/><circle cx="7" cy="12" r="1.5"/><circle cx="17" cy="12" r="1.5"/></svg>
+                                    </div>
+                                    <span class="w-2 h-2 rounded-full bg-ios-green shrink-0"></span>
+                                    <span class="text-[14px] font-semibold truncate">Steam Deck OLED</span>
+                                </div>
+                                <span class="dev-badge px-2 py-0.5 rounded-md bg-black/[0.05] dark:bg-white/[0.08] text-slate-500 dark:text-slate-300 text-[11px] font-medium whitespace-nowrap shrink-0">设为目标</span>
+                            </div>
+                            <div class="text-[11.5px] text-slate-500 dark:text-slate-400 font-mono tabular-nums pl-[42px]">192.168.188.205:8899 · Ping 6.1 ms</div>
+                        </button>
+                    </section>
+                </div>
+
+                <!-- 3. 添加与配对入口 -->
+                <div class="space-y-1.5">
+                    <div class="px-2 text-[11.5px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                        添加与手动配对
+                    </div>
+                    <section class="rounded-[18px] bg-ios-lightCard dark:bg-ios-darkCard divide-y divide-black/[0.06] dark:divide-white/[0.08] overflow-hidden shadow-sm">
+                        <button onclick="openQrScannerModal()" class="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition">
+                            <div class="flex items-center gap-3 min-w-0">
+                                <div class="w-8 h-8 rounded-[9px] bg-cyan-500/15 text-cyan-400 flex items-center justify-center shrink-0">
+                                    <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM18 18h3v3h-3z"/></svg>
+                                </div>
+                                <span class="text-[14px] font-medium truncate">扫描桌面端二维码配对</span>
+                            </div>
+                            <svg class="w-4 h-4 text-slate-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
+                        </button>
+
+                        <div>
+                            <button onclick="toggleManualIpForm()" class="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition">
+                                <div class="flex items-center gap-3 min-w-0">
+                                    <div class="w-8 h-8 rounded-[9px] bg-indigo-500/15 text-indigo-400 flex items-center justify-center shrink-0">
+                                        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                                    </div>
+                                    <span class="text-[14px] font-medium truncate">手动输入 IP 与端口</span>
+                                </div>
+                                <svg id="manualIpChevron" class="w-4 h-4 text-slate-400 transition-transform shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+                            </button>
+
+                            <!-- 内联添加表单 -->
+                            <div id="manualIpForm" class="hidden px-4 pb-3.5 pt-1 space-y-2.5 bg-black/[0.02] dark:bg-white/[0.02]">
+                                <div class="grid grid-cols-3 gap-2">
+                                    <input type="text" id="customHostInput" placeholder="192.168.188.100" value="192.168.188.210" class="col-span-2 px-3 py-2 rounded-[10px] bg-black/[0.05] dark:bg-white/[0.08] text-[13px] font-mono tabular-nums focus:outline-none focus:ring-1 focus:ring-ios-blue">
+                                    <input type="text" id="customPortInput" placeholder="8899" value="8899" class="px-3 py-2 rounded-[10px] bg-black/[0.05] dark:bg-white/[0.08] text-[13px] font-mono tabular-nums focus:outline-none focus:ring-1 focus:ring-ios-blue">
+                                </div>
+                                <button onclick="addCustomDevice()" class="w-full py-2 rounded-[10px] bg-ios-blue text-white text-[13px] font-semibold active:scale-[0.98] transition">
+                                    连接并设为推送目标
+                                </button>
+                            </div>
+                        </div>
+                    </section>
+                </div>
+            </div>
+
+            <!-- ========================================================= -->
+            <!-- TAB 3: 状态 (Status)                                      -->
+            <!-- ========================================================= -->
+            <div id="view-status" class="tab-view hidden space-y-4">
+
+                <!-- 1. 核心遥测数据概览卡片 -->
+                <section class="rounded-[18px] bg-ios-lightCard dark:bg-ios-darkCard p-4 shadow-sm space-y-3">
+                    <div class="flex items-center justify-between gap-2">
+                        <h2 class="text-[15px] font-semibold truncate">实时链路遥测</h2>
+                        <span id="statusProtocolPill" class="px-2 py-0.5 rounded-md bg-cyan-500/15 text-cyan-400 font-mono text-[11px] whitespace-nowrap shrink-0">QUIC Datagram</span>
+                    </div>
+
+                    <div class="grid grid-cols-3 gap-2 pt-1">
+                        <div class="rounded-[13px] bg-black/[0.03] dark:bg-white/[0.04] p-2.5 text-center">
+                            <div class="text-[10.5px] text-slate-500 dark:text-slate-400 whitespace-nowrap">端到端延迟</div>
+                            <div id="statLatency" class="text-[18px] font-bold font-mono tabular-nums text-ios-green mt-1 whitespace-nowrap">4.2 ms</div>
+                        </div>
+                        <div class="rounded-[13px] bg-black/[0.03] dark:bg-white/[0.04] p-2.5 text-center">
+                            <div class="text-[10.5px] text-slate-500 dark:text-slate-400 whitespace-nowrap">实时上行码率</div>
+                            <div id="statBitrate" class="text-[18px] font-bold font-mono tabular-nums mt-1 whitespace-nowrap">0 kbps</div>
+                        </div>
+                        <div class="rounded-[13px] bg-black/[0.03] dark:bg-white/[0.04] p-2.5 text-center">
+                            <div class="text-[10.5px] text-slate-500 dark:text-slate-400 whitespace-nowrap">传输丢包率</div>
+                            <div id="statLoss" class="text-[18px] font-bold font-mono tabular-nums text-ios-blue mt-1 whitespace-nowrap">0.0%</div>
+                        </div>
+                    </div>
+
+                    <!-- 当前编码管线摘要 -->
+                    <div class="pt-2.5 border-t border-black/[0.06] dark:border-white/[0.08] flex items-center justify-between gap-2 text-[12px]">
+                        <span class="text-slate-500 dark:text-slate-400 truncate">当前活动管线</span>
+                        <span id="statPipelineText" class="font-mono text-[11.5px] font-medium text-cyan-400 whitespace-nowrap shrink-0">音视频 · HEVC + Opus</span>
+                    </div>
+                </section>
+
+                <!-- 2. 音频路由与系统权限自检清单 -->
+                <div class="space-y-1.5">
+                    <div class="px-2 text-[11.5px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                        系统权限与路由自检清单
+                    </div>
+                    <section class="rounded-[18px] bg-ios-lightCard dark:bg-ios-darkCard divide-y divide-black/[0.06] dark:divide-white/[0.08] overflow-hidden shadow-sm text-[13px]">
+                        <div class="px-4 py-3 flex items-center justify-between gap-2">
+                            <span class="truncate">ScreenCaptureKit 内容共享</span>
+                            <span id="checkSckStatus" class="px-2 py-0.5 rounded-md bg-slate-500/15 text-slate-400 text-[11.5px] font-medium whitespace-nowrap shrink-0">待唤起选择器</span>
+                        </div>
+                        <div class="px-4 py-3 flex items-center justify-between gap-2">
+                            <span class="truncate">后台音频会话保活 (AVAudioSession)</span>
+                            <span class="px-2 py-0.5 rounded-md bg-ios-green/15 text-ios-green text-[11.5px] font-medium whitespace-nowrap shrink-0">已激活 · MixWithOthers</span>
+                        </div>
+                        <div class="px-4 py-3 flex items-center justify-between gap-2">
+                            <span class="truncate">局域网访问权限 (Local Network)</span>
+                            <span class="px-2 py-0.5 rounded-md bg-ios-green/15 text-ios-green text-[11.5px] font-medium whitespace-nowrap shrink-0">已授权</span>
+                        </div>
+                        <div class="px-4 py-3 flex items-center justify-between gap-2">
+                            <span class="truncate">FairPlay DRM 静音检测器</span>
+                            <span id="checkDrmStatus" class="px-2 py-0.5 rounded-md bg-ios-blue/15 text-ios-blue text-[11.5px] font-medium whitespace-nowrap shrink-0">监控中 · 正常</span>
+                        </div>
+                    </section>
+                </div>
+
+                <!-- 3. 实时事件诊断日志 -->
+                <div class="space-y-1.5">
+                    <div class="px-2 flex items-center justify-between">
+                        <span class="text-[11.5px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">实时事件诊断日志</span>
+                        <button onclick="clearEventLogs()" class="text-[11.5px] text-ios-blue font-medium whitespace-nowrap">清空</button>
+                    </div>
+                    <section id="eventLogList" class="rounded-[18px] bg-ios-lightCard dark:bg-ios-darkCard p-3.5 shadow-sm space-y-2 font-mono text-[11px] tabular-nums max-h-44 overflow-y-auto no-scrollbar">
+                        <div class="flex items-start gap-2 text-slate-500 dark:text-slate-400">
+                            <span class="text-cyan-400 shrink-0">15:46:12</span>
+                            <span>mDNS 发现局域网接收端 Windows 11 工作站</span>
+                        </div>
+                        <div class="flex items-start gap-2 text-slate-500 dark:text-slate-400">
+                            <span class="text-emerald-400 shrink-0">15:46:14</span>
+                            <span>QUIC 0-RTT 握手完成，时钟偏移校准 &lt; 0.4ms</span>
+                        </div>
+                        <div class="flex items-start gap-2 text-slate-500 dark:text-slate-400">
+                            <span class="text-blue-400 shrink-0">15:46:15</span>
+                            <span>Opus 编码器就绪 (48kHz / 20ms 帧长)</span>
+                        </div>
+                    </section>
+                </div>
+            </div>
+
+            <!-- ========================================================= -->
+            <!-- TAB 4: 设置 (Settings)                                    -->
+            <!-- ========================================================= -->
+            <div id="view-settings" class="tab-view hidden space-y-4">
+
+                <!-- 0. 视频编码设置 -->
+                <div class="space-y-1.5">
+                    <div class="px-2 text-[11.5px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                        视频编码规格
+                    </div>
+                    <section class="rounded-[18px] bg-ios-lightCard dark:bg-ios-darkCard divide-y divide-black/[0.06] dark:divide-white/[0.08] overflow-hidden shadow-sm text-[13.5px]">
+                        <div class="px-4 py-3 space-y-2">
+                            <div class="flex items-center justify-between gap-3">
+                                <span class="font-medium truncate">输出分辨率</span>
+                                <span id="videoResLabel" class="font-mono text-[12px] text-ios-blue font-semibold tabular-nums whitespace-nowrap shrink-0">1080p</span>
+                            </div>
+                            <div class="p-[2px] rounded-[9px] bg-black/[0.06] dark:bg-white/[0.12] grid grid-cols-3 text-[12px] font-semibold">
+                                <button onclick="setVideoRes('720p', this)" class="vres-seg py-1 rounded-[7px] text-slate-600 dark:text-slate-300 transition">720p</button>
+                                <button onclick="setVideoRes('1080p', this)" class="vres-seg py-1 rounded-[7px] bg-white dark:bg-[#636366] text-slate-900 dark:text-white shadow-sm transition">1080p</button>
+                                <button onclick="setVideoRes('4K', this)" class="vres-seg py-1 rounded-[7px] text-slate-600 dark:text-slate-300 transition">4K</button>
+                            </div>
+                        </div>
+                        <div class="px-4 py-3 flex items-center justify-between gap-3">
+                            <span class="font-medium truncate">目标帧率</span>
+                            <div class="p-[2px] rounded-[8px] bg-black/[0.06] dark:bg-white/[0.12] grid grid-cols-2 text-[11.5px] font-semibold w-32 shrink-0">
+                                <button onclick="setVideoFps('30fps', this)" class="vfps-seg py-1 rounded-[6px] text-slate-600 dark:text-slate-300 transition">30fps</button>
+                                <button onclick="setVideoFps('60fps', this)" class="vfps-seg py-1 rounded-[6px] bg-white dark:bg-[#636366] text-slate-900 dark:text-white shadow-sm transition">60fps</button>
+                            </div>
+                        </div>
+                    </section>
+                </div>
+
+                <!-- 1. 音频编码参数 -->
+                <div class="space-y-1.5">
+                    <div class="px-2 text-[11.5px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                        音频编码与抗干扰
+                    </div>
+                    <section class="rounded-[18px] bg-ios-lightCard dark:bg-ios-darkCard divide-y divide-black/[0.06] dark:divide-white/[0.08] overflow-hidden shadow-sm text-[13.5px]">
+                        <div class="px-4 py-3 space-y-2">
+                            <div class="flex items-center justify-between gap-3">
+                                <span class="font-medium truncate">Opus 目标码率</span>
+                                <span id="opusBitrateLabel" class="font-mono text-[12px] text-ios-blue font-semibold tabular-nums whitespace-nowrap shrink-0">128 kbps</span>
+                            </div>
+                            <!-- Segmented Control -->
+                            <div class="p-[2px] rounded-[9px] bg-black/[0.06] dark:bg-white/[0.12] grid grid-cols-3 text-[12px] font-semibold">
+                                <button onclick="setOpusBitrate('64 kbps', this)" class="opus-seg py-1 rounded-[7px] text-slate-600 dark:text-slate-300 transition">64k</button>
+                                <button onclick="setOpusBitrate('128 kbps', this)" class="opus-seg py-1 rounded-[7px] bg-white dark:bg-[#636366] text-slate-900 dark:text-white shadow-sm transition">128k</button>
+                                <button onclick="setOpusBitrate('256 kbps', this)" class="opus-seg py-1 rounded-[7px] text-slate-600 dark:text-slate-300 transition">256k</button>
+                            </div>
+                        </div>
+
+                        <div class="px-4 py-3 flex items-center justify-between gap-3">
+                            <span class="font-medium truncate">声道模式</span>
+                            <select class="bg-transparent text-ios-blue font-medium focus:outline-none text-right shrink-0">
+                                <option>立体声 (2.0 Stereo)</option>
+                                <option>单声道 (Mono 省带宽)</option>
+                            </select>
+                        </div>
+
+                        <!-- 开关行：第一行 标题+开关同行，第二行 说明全宽 -->
+                        <div class="px-4 py-3 space-y-1">
+                            <div class="flex items-center justify-between gap-3">
+                                <span class="font-medium truncate">排除本机进程音频</span>
+                                <button onclick="toggleRouteSwitch(this)" class="w-[44px] h-[26px] rounded-full bg-ios-green p-[2px] transition-colors shrink-0">
+                                    <span class="block w-[22px] h-[22px] rounded-full bg-white shadow transform translate-x-[18px] transition-transform"></span>
+                                </button>
+                            </div>
+                            <p class="text-[11.5px] text-slate-500 dark:text-slate-400">防止将 AirRelay 自身提示音推流回电脑</p>
+                        </div>
+                    </section>
+                </div>
+
+                <!-- 2. 状态告知与交互体验 (全部开关行严格遵循：第一行 标题+开关同行，第二行 说明全宽) -->
+                <div class="space-y-1.5">
+                    <div class="px-2 text-[11.5px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                        状态告知与交互
+                    </div>
+                    <section class="rounded-[18px] bg-ios-lightCard dark:bg-ios-darkCard divide-y divide-black/[0.06] dark:divide-white/[0.08] overflow-hidden shadow-sm text-[13.5px]">
+                        <div class="px-4 py-3 space-y-1">
+                            <div class="flex items-center justify-between gap-3">
+                                <span class="font-medium truncate">灵动岛实时活动 (Live Activity)</span>
+                                <button onclick="toggleRouteSwitch(this)" class="w-[44px] h-[26px] rounded-full bg-ios-green p-[2px] transition-colors shrink-0">
+                                    <span class="block w-[22px] h-[22px] rounded-full bg-white shadow transform translate-x-[18px] transition-transform"></span>
+                                </button>
+                            </div>
+                            <p class="text-[11.5px] text-slate-500 dark:text-slate-400">切出应用后在顶部持续展示共享状态与停止入口</p>
+                        </div>
+
+                        <div class="px-4 py-3 space-y-1">
+                            <div class="flex items-center justify-between gap-3">
+                                <span class="font-medium truncate">后台异常断开本地通知</span>
+                                <button onclick="toggleRouteSwitch(this)" class="w-[44px] h-[26px] rounded-full bg-ios-green p-[2px] transition-colors shrink-0">
+                                    <span class="block w-[22px] h-[22px] rounded-full bg-white shadow transform translate-x-[18px] transition-transform"></span>
+                                </button>
+                            </div>
+                            <p class="text-[11.5px] text-slate-500 dark:text-slate-400">网络中断或系统回收流时立即推送横幅提醒</p>
+                        </div>
+
+                        <div class="px-4 py-3 flex items-center justify-between gap-3">
+                            <span class="font-medium truncate">操作触觉反馈 (Haptics)</span>
+                            <button onclick="toggleRouteSwitch(this)" class="w-[44px] h-[26px] rounded-full bg-ios-green p-[2px] transition-colors shrink-0">
+                                <span class="block w-[22px] h-[22px] rounded-full bg-white shadow transform translate-x-[18px] transition-transform"></span>
+                            </button>
+                        </div>
+                    </section>
+                </div>
+
+                <!-- 3. 关于 AirRelay -->
+                <div class="space-y-1.5">
+                    <div class="px-2 text-[11.5px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                        关于 AirRelay
+                    </div>
+                    <section class="rounded-[18px] bg-ios-lightCard dark:bg-ios-darkCard divide-y divide-black/[0.06] dark:divide-white/[0.08] overflow-hidden shadow-sm text-[13.5px]">
+                        <div class="px-4 py-3 flex items-center justify-between gap-3">
+                            <span class="font-medium">版本</span>
+                            <span class="font-mono text-[12.5px] text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap shrink-0">v0.1.0 (Build 27)</span>
+                        </div>
+                        <div class="px-4 py-3 flex items-center justify-between gap-3">
+                            <span class="font-medium">传输引擎核心</span>
+                            <span class="font-mono text-[12.5px] text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">Rust Quinn QUIC</span>
+                        </div>
+                    </section>
+                </div>
+            </div>
+
+        </main>
+
+        <!-- 4. 底部悬浮玻璃标签栏 (Floating Glass Tab Bar) -->
+        <nav aria-label="主导航标签栏" class="absolute bottom-7 left-5 right-5 z-30">
+            <div class="floating-tab-bar liquid-glass bg-white/75 dark:bg-[#242426]/80 border border-black/[0.08] dark:border-white/[0.14] rounded-full p-1.5 grid grid-cols-4 gap-1">
+                
+                <!-- Tab 1: 推流 -->
+                <button onclick="switchTab('stream')" id="tabBtn-stream" class="tab-btn flex flex-col items-center justify-center py-1.5 px-1 rounded-full bg-ios-blue/15 text-ios-blue transition-all">
+                    <svg class="w-[20px] h-[20px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M2 12h2M6 8v8M10 4v16M14 7v10M18 9v6M22 12h-2"/>
+                    </svg>
+                    <span class="text-[10.5px] font-semibold mt-0.5 whitespace-nowrap">推流</span>
+                </button>
+
+                <!-- Tab 2: 设备 -->
+                <button onclick="switchTab('devices')" id="tabBtn-devices" class="tab-btn flex flex-col items-center justify-center py-1.5 px-1 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-all relative">
+                    <svg class="w-[20px] h-[20px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>
+                    </svg>
+                    <span class="text-[10.5px] font-medium mt-0.5 whitespace-nowrap">设备</span>
+                </button>
+
+                <!-- Tab 3: 状态 -->
+                <button onclick="switchTab('status')" id="tabBtn-status" class="tab-btn flex flex-col items-center justify-center py-1.5 px-1 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-all relative">
+                    <svg class="w-[20px] h-[20px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+                    </svg>
+                    <span class="text-[10.5px] font-medium mt-0.5 whitespace-nowrap">状态</span>
+                </button>
+
+                <!-- Tab 4: 设置 -->
+                <button onclick="switchTab('settings')" id="tabBtn-settings" class="tab-btn flex flex-col items-center justify-center py-1.5 px-1 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-all">
+                    <svg class="w-[20px] h-[20px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+                    </svg>
+                    <span class="text-[10.5px] font-medium mt-0.5 whitespace-nowrap">设置</span>
+                </button>
+
+            </div>
+        </nav>
+
+        <!-- 底部 Home Indicator -->
+        <div class="h-5 flex items-center justify-center shrink-0 z-20">
+            <div class="w-[134px] h-[5px] rounded-full bg-black/80 dark:bg-white/80"></div>
+        </div>
+
+        <!-- 5. 单应用内录选择器 Modal Sheet (ScreenCaptureKit .singleApplication) -->
+        <div id="appPickerSheet" class="hidden absolute inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex flex-col justify-end transition-opacity" onclick="closeAppPickerSheet()">
+            <div class="bg-ios-lightBg dark:bg-[#1C1C1E] rounded-t-[28px] p-4 pb-8 space-y-4 shadow-2xl border-t border-white/10" onclick="event.stopPropagation()">
+                <div class="w-9 h-1 rounded-full bg-slate-400/50 mx-auto"></div>
+
+                <div class="flex items-center justify-between gap-2 px-1">
+                    <div class="min-w-0">
+                        <h3 class="text-[17px] font-bold truncate">选择要共享音频的应用</h3>
+                        <p class="text-[12px] text-slate-500 dark:text-slate-400 truncate">ScreenCaptureKit 单应用音频隔离模式</p>
+                    </div>
+                    <button onclick="closeAppPickerSheet()" class="w-7 h-7 rounded-full bg-black/10 dark:bg-white/10 flex items-center justify-center text-slate-500 shrink-0">
+                        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+                    </button>
+                </div>
+
+                <div class="rounded-[16px] bg-ios-lightCard dark:bg-[#2C2C2E] divide-y divide-black/5 dark:divide-white/10 overflow-hidden">
+                    <button onclick="selectTargetApp('Spotify', 'S', 'bg-emerald-500', false)" class="w-full px-4 py-3 flex items-center justify-between gap-2 hover:bg-black/5 dark:hover:bg-white/5 transition text-left">
+                        <div class="flex items-center gap-3 min-w-0">
+                            <div class="w-9 h-9 rounded-[10px] bg-emerald-500 text-white font-bold flex items-center justify-center shrink-0">S</div>
+                            <div class="min-w-0">
+                                <div class="text-[14px] font-semibold truncate">Spotify</div>
+                                <div class="text-[11px] text-slate-500 dark:text-slate-400 truncate">后台高解析度音乐播放</div>
+                            </div>
+                        </div>
+                        <span class="text-[12px] text-ios-blue font-semibold whitespace-nowrap shrink-0">锁定音源</span>
+                    </button>
+
+                    <button onclick="selectTargetApp('腾讯会议', '腾', 'bg-blue-600', false)" class="w-full px-4 py-3 flex items-center justify-between gap-2 hover:bg-black/5 dark:hover:bg-white/5 transition text-left">
+                        <div class="flex items-center gap-3 min-w-0">
+                            <div class="w-9 h-9 rounded-[10px] bg-blue-600 text-white font-bold flex items-center justify-center shrink-0">腾</div>
+                            <div class="min-w-0">
+                                <div class="text-[14px] font-semibold truncate">腾讯会议</div>
+                                <div class="text-[11px] text-slate-500 dark:text-slate-400 truncate">远程会议人声频段</div>
+                            </div>
+                        </div>
+                        <span class="text-[12px] text-ios-blue font-semibold whitespace-nowrap shrink-0">锁定音源</span>
+                    </button>
+
+                    <button onclick="selectTargetApp('微信', '微', 'bg-green-600', false)" class="w-full px-4 py-3 flex items-center justify-between gap-2 hover:bg-black/5 dark:hover:bg-white/5 transition text-left">
+                        <div class="flex items-center gap-3 min-w-0">
+                            <div class="w-9 h-9 rounded-[10px] bg-green-600 text-white font-bold flex items-center justify-center shrink-0">微</div>
+                            <div class="min-w-0">
+                                <div class="text-[14px] font-semibold truncate">微信</div>
+                                <div class="text-[11px] text-slate-500 dark:text-slate-400 truncate">语音与视频号媒体流</div>
+                            </div>
+                        </div>
+                        <span class="text-[12px] text-ios-blue font-semibold whitespace-nowrap shrink-0">锁定音源</span>
+                    </button>
+
+                    <button onclick="selectTargetApp('哔哩哔哩', 'B', 'bg-pink-500', false)" class="w-full px-4 py-3 flex items-center justify-between gap-2 hover:bg-black/5 dark:hover:bg-white/5 transition text-left">
+                        <div class="flex items-center gap-3 min-w-0">
+                            <div class="w-9 h-9 rounded-[10px] bg-pink-500 text-white font-bold flex items-center justify-center shrink-0">B</div>
+                            <div class="min-w-0">
+                                <div class="text-[14px] font-semibold truncate">哔哩哔哩</div>
+                                <div class="text-[11px] text-slate-500 dark:text-slate-400 truncate">视频与直播间音频</div>
+                            </div>
+                        </div>
+                        <span class="text-[12px] text-ios-blue font-semibold whitespace-nowrap shrink-0">锁定音源</span>
+                    </button>
+
+                    <button onclick="selectTargetApp('Apple Music', '', 'bg-rose-500', true)" class="w-full px-4 py-3 flex items-center justify-between gap-2 hover:bg-black/5 dark:hover:bg-white/5 transition text-left">
+                        <div class="flex items-center gap-3 min-w-0">
+                            <div class="w-9 h-9 rounded-[10px] bg-rose-500 text-white font-bold flex items-center justify-center shrink-0"></div>
+                            <div class="min-w-0">
+                                <div class="text-[14px] font-semibold flex items-center gap-1.5">
+                                    <span class="truncate">Apple Music</span>
+                                    <span class="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-400 whitespace-nowrap shrink-0">DRM 演示</span>
+                                </div>
+                                <div class="text-[11px] text-slate-500 dark:text-slate-400 truncate">触发受保护静音检测提示</div>
+                            </div>
+                        </div>
+                        <span class="text-[12px] text-ios-blue font-semibold whitespace-nowrap shrink-0">锁定音源</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 6. 扫码配对预览 Modal -->
+        <div id="qrScannerModal" class="hidden absolute inset-0 z-50 bg-black/80 backdrop-blur-md flex flex-col items-center justify-center p-6 text-white" onclick="closeQrScannerModal()">
+            <div class="w-full max-w-[280px] space-y-5 text-center" onclick="event.stopPropagation()">
+                <div class="space-y-1">
+                    <h3 class="text-[18px] font-bold">扫描桌面端二维码</h3>
+                    <p class="text-[12px] text-slate-300">将取景框对准 PC 端 AirRelay 窗口右上角二维码</p>
+                </div>
+                <div class="relative w-52 h-52 mx-auto rounded-3xl border-2 border-cyan-400/80 bg-black/40 flex items-center justify-center overflow-hidden">
+                    <div class="w-full h-0.5 bg-cyan-400 shadow-[0_0_12px_#38BDF8] animate-bounce"></div>
+                </div>
+                <button onclick="simulateQrSuccess()" class="w-full py-2.5 rounded-full bg-ios-blue text-[13.5px] font-semibold">
+                    模拟识别局域网设备
+                </button>
+                <button onclick="closeQrScannerModal()" class="text-[12.5px] text-slate-400">取消</button>
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        const appState = {
+            currentTab: 'stream',
+            streamMode: 'av',       // 'av' | 'audio' | 'video'
+            isStreaming: false,
+            selectedApp: null,      // { name, letter, color, isDrm }
+            micEnabled: true,
+            micGain: 100,
+            camLens: '1x',
+            camFacing: '后置',
+            camGrid: true,
+            videoRes: '1080p',
+            videoFps: '60fps',
+            drmSimulated: false,
+            targetDevice: {
+                id: 'dev1',
+                name: 'Windows 11 工作站',
+                ip: '192.168.188.174',
+                port: '8899',
+                ping: '3.8 ms'
+            },
+            islandExpanded: false,
+            opusBitrate: '128 kbps'
+        };
+
+        const streamModeMeta = {
+            av:    { label: '音视频', btnStart: '开始音视频推流', pipeline: '音视频 · HEVC + Opus', bitrate: '6.4 Mbps' },
+            audio: { label: '仅音频', btnStart: '开始音频推流',   pipeline: '仅音频 · Opus 48kHz',   bitrate: null },
+            video: { label: '仅视频', btnStart: '开始视频推流',   pipeline: '仅视频 · HEVC 硬件编码', bitrate: '6.2 Mbps' }
+        };
+
+        const tabTitles = {
+            stream: '推流',
+            devices: '设备',
+            status: '状态',
+            settings: '设置'
+        };
+
+        // 1. 底部悬浮标签栏 Tab 切换逻辑
+        function switchTab(tabKey) {
+            appState.currentTab = tabKey;
+
+            // 切换视图显隐
+            document.querySelectorAll('.tab-view').forEach(view => view.classList.add('hidden'));
+            const activeView = document.getElementById(`view-${tabKey}`);
+            if (activeView) activeView.classList.remove('hidden');
+
+            // 更新顶部大标题
+            document.getElementById('navLargeTitle').textContent = tabTitles[tabKey] || '推流';
+
+            // 更新底部悬浮标签栏选中态
+            document.querySelectorAll('.tab-btn').forEach(btn => {
+                const isSelected = btn.id === `tabBtn-${tabKey}`;
+                btn.className = isSelected
+                    ? 'tab-btn flex flex-col items-center justify-center py-1.5 px-1 rounded-full bg-ios-blue/15 text-ios-blue transition-all'
+                    : 'tab-btn flex flex-col items-center justify-center py-1.5 px-1 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-all';
+                const label = btn.querySelector('span');
+                if (label) {
+                    label.className = isSelected
+                        ? 'text-[10.5px] font-semibold mt-0.5 whitespace-nowrap'
+                        : 'text-[10.5px] font-medium mt-0.5 whitespace-nowrap';
+                }
+            });
+
+            // 切换页签后回到顶部并重算画布尺寸
+            const scroller = document.getElementById('mainScrollContainer');
+            if (scroller) scroller.scrollTop = 0;
+
+            if (tabKey === 'stream') {
+                requestAnimationFrame(() => {
+                    resizeVoiceCanvas();
+                    resizeCamCanvas();
+                });
+            }
+        }
+
+        // 新增：推流类型切换 (音视频 / 仅音频 / 仅视频)
+        function setStreamMode(mode) {
+            appState.streamMode = mode;
+            const order = { av: 0, audio: 1, video: 2 };
+            document.getElementById('streamModePill').style.transform = `translateX(${order[mode] * 100}%)`;
+
+            ['av', 'audio', 'video'].forEach(k => {
+                const btn = document.getElementById(`modeBtn-${k}`);
+                if (k === mode) {
+                    btn.className = 'mode-seg-btn relative z-10 py-1.5 rounded-[9px] text-slate-900 dark:text-white transition-colors whitespace-nowrap';
+                } else {
+                    btn.className = 'mode-seg-btn relative z-10 py-1.5 rounded-[9px] text-slate-500 dark:text-slate-400 transition-colors whitespace-nowrap';
+                }
+            });
+
+            const showVideo = (mode === 'av' || mode === 'video');
+            const showAudio = (mode === 'av' || mode === 'audio');
+
+            document.getElementById('card-video-capture').classList.toggle('hidden', !showVideo);
+            document.getElementById('card-app-audio').classList.toggle('hidden', !showAudio);
+            document.getElementById('card-mic-audio').classList.toggle('hidden', !showAudio);
+            if (!showAudio) {
+                document.getElementById('drmAlertBanner').classList.add('hidden');
+            } else if (appState.drmSimulated) {
+                document.getElementById('drmAlertBanner').classList.remove('hidden');
+            }
+
+            document.getElementById('statPipelineText').textContent = streamModeMeta[mode].pipeline;
+            document.getElementById('islandModeBadge').textContent = streamModeMeta[mode].label;
+
+            if (showVideo) resizeCamCanvas();
+            if (showAudio) resizeVoiceCanvas();
+
+            appendEventLog(`推流类型切换为：${streamModeMeta[mode].label}`);
+            syncStreamingStatusUI();
+        }
+
+        // 摄像头快捷控制
+        function setCamLens(lens, btnEl) {
+            appState.camLens = lens;
+            document.querySelectorAll('.cam-lens-btn').forEach(b => {
+                b.className = 'cam-lens-btn px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400 transition whitespace-nowrap';
+            });
+            btnEl.className = 'cam-lens-btn px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold bg-ios-blue text-white transition whitespace-nowrap';
+            document.getElementById('camHudLens').textContent = `${appState.camFacing} ${appState.camLens}`;
+        }
+
+        function toggleCamFacing() {
+            appState.camFacing = appState.camFacing === '后置' ? '前置' : '后置';
+            document.getElementById('camFacingBtn').textContent = appState.camFacing === '后置' ? '切前置' : '切后置';
+            document.getElementById('camHudLens').textContent = `${appState.camFacing} ${appState.camLens}`;
+            appendEventLog(`摄像头已切换至${appState.camFacing}镜头`);
+        }
+
+        function toggleCamGrid(btn) {
+            appState.camGrid = !appState.camGrid;
+            btn.className = appState.camGrid
+                ? 'px-2.5 py-1.5 rounded-[9px] bg-ios-blue/15 text-ios-blue text-[11.5px] font-medium whitespace-nowrap active:scale-95 transition'
+                : 'px-2.5 py-1.5 rounded-[9px] bg-black/[0.05] dark:bg-white/[0.1] text-[11.5px] font-medium whitespace-nowrap active:scale-95 transition';
+        }
+
+        function setVideoRes(res, btnEl) {
+            appState.videoRes = res;
+            document.getElementById('videoResLabel').textContent = res;
+            document.getElementById('camSpecBadge').textContent = `${appState.videoRes} · ${appState.videoFps}`;
+            document.querySelectorAll('.vres-seg').forEach(b => b.className = 'vres-seg py-1 rounded-[7px] text-slate-600 dark:text-slate-300 transition');
+            btnEl.className = 'vres-seg py-1 rounded-[7px] bg-white dark:bg-[#636366] text-slate-900 dark:text-white shadow-sm transition';
+            appendEventLog(`视频输出分辨率已设为 ${res}`);
+        }
+
+        function setVideoFps(fps, btnEl) {
+            appState.videoFps = fps;
+            document.getElementById('camSpecBadge').textContent = `${appState.videoRes} · ${appState.videoFps}`;
+            document.querySelectorAll('.vfps-seg').forEach(b => b.className = 'vfps-seg py-1 rounded-[6px] text-slate-600 dark:text-slate-300 transition');
+            btnEl.className = 'vfps-seg py-1 rounded-[6px] bg-white dark:bg-[#636366] text-slate-900 dark:text-white shadow-sm transition';
+            appendEventLog(`视频目标帧率已设为 ${fps}`);
+        }
+
+        // 切换深色/浅色外观
+        function toggleAppearance() {
+            const isDark = document.documentElement.classList.toggle('dark');
+            document.getElementById('themeToggleLabel').textContent = isDark ? '切换浅色外观' : '切换深色外观';
+        }
+
+        // 2. 单应用内录选择器逻辑
+        function openAppPickerSheet() {
+            document.getElementById('appPickerSheet').classList.remove('hidden');
+        }
+        function closeAppPickerSheet() {
+            document.getElementById('appPickerSheet').classList.add('hidden');
+        }
+        function selectTargetApp(name, letter, color, isDrm) {
+            closeAppPickerSheet();
+            appState.selectedApp = { name, letter, color, isDrm };
+
+            document.getElementById('activeAppName').textContent = name;
+            const iconEl = document.getElementById('activeAppIcon');
+            iconEl.textContent = letter;
+            iconEl.className = `w-9 h-9 rounded-[10px] ${color} text-white flex items-center justify-center font-bold text-sm shadow-sm shrink-0`;
+
+            document.getElementById('appAudioIdleView').classList.add('hidden');
+            document.getElementById('appAudioActiveView').classList.remove('hidden');
+
+            document.getElementById('checkSckStatus').textContent = `已锁定 · ${name}`;
+            document.getElementById('checkSckStatus').className = 'px-2 py-0.5 rounded-md bg-ios-green/15 text-ios-green text-[11.5px] font-medium whitespace-nowrap shrink-0';
+
+            appendEventLog(`ScreenCaptureKit 已锁定目标应用：${name}`);
+
+            if (isDrm) {
+                appState.drmSimulated = true;
+                updateDrmAlertUI();
+            } else if (!appState.drmSimulated) {
+                updateDrmAlertUI();
+            }
+            syncStreamingStatusUI();
+        }
+
+        function clearSelectedApp() {
+            appState.selectedApp = null;
+            document.getElementById('appAudioActiveView').classList.add('hidden');
+            document.getElementById('appAudioIdleView').classList.remove('hidden');
+            document.getElementById('checkSckStatus').textContent = '待唤起选择器';
+            document.getElementById('checkSckStatus').className = 'px-2 py-0.5 rounded-md bg-slate-500/15 text-slate-400 text-[11.5px] font-medium whitespace-nowrap shrink-0';
+            appendEventLog('已释放单应用内录捕获会话');
+            syncStreamingStatusUI();
+        }
+
+        // 模拟 DRM 静音保护开关
+        function toggleDrmSimulation() {
+            appState.drmSimulated = !appState.drmSimulated;
+            const btn = document.getElementById('drmSimBtn');
+            btn.textContent = appState.drmSimulated ? '关闭 DRM 静音模拟' : '模拟 DRM 静音告警';
+            updateDrmAlertUI();
+            if (appState.drmSimulated) {
+                appendEventLog('警告：检测到连续 3s 静音帧 (FairPlay DRM 保护)');
+            }
+        }
+
+        function dismissDrmAlert() {
+            appState.drmSimulated = false;
+            document.getElementById('drmSimBtn').textContent = '模拟 DRM 静音告警';
+            updateDrmAlertUI();
+        }
+
+        function updateDrmAlertUI() {
+            const banner = document.getElementById('drmAlertBanner');
+            const statusCheck = document.getElementById('checkDrmStatus');
+            if (appState.drmSimulated) {
+                banner.classList.remove('hidden');
+                statusCheck.textContent = '告警 · 检测到静音帧';
+                statusCheck.className = 'px-2 py-0.5 rounded-md bg-[#FF9F0A]/15 text-[#FF9F0A] text-[11.5px] font-medium whitespace-nowrap shrink-0';
+            } else {
+                banner.classList.add('hidden');
+                statusCheck.textContent = '监控中 · 正常';
+                statusCheck.className = 'px-2 py-0.5 rounded-md bg-ios-blue/15 text-ios-blue text-[11.5px] font-medium whitespace-nowrap shrink-0';
+            }
+        }
+
+        // 3. 麦克风与主推流开关逻辑
+        function toggleMicEnabled() {
+            appState.micEnabled = !appState.micEnabled;
+            const sw = document.getElementById('micEnableSwitch');
+            sw.classList.toggle('bg-ios-green', appState.micEnabled);
+            sw.classList.toggle('bg-slate-400/35', !appState.micEnabled);
+            sw.firstElementChild.classList.toggle('translate-x-[18px]', appState.micEnabled);
+            sw.firstElementChild.classList.toggle('translate-x-0', !appState.micEnabled);
+            appendEventLog(appState.micEnabled ? '硬件麦克风采集通道已启用' : '硬件麦克风已静音关闭');
+        }
+
+        function updateMicGain(val) {
+            appState.micGain = val;
+            const db = Math.round((val - 100) / 5);
+            document.getElementById('micGainVal').textContent = `${db > 0 ? '+' : ''}${db} dB`;
+        }
+
+        function toggleMainStreaming() {
+            if (!appState.isStreaming) {
+                appState.isStreaming = true;
+                const modeLabel = streamModeMeta[appState.streamMode].label;
+                appendEventLog(`开始向 ${appState.targetDevice.name} 推流 [${modeLabel}]`);
+            } else {
+                stopAllStreaming();
+                return;
+            }
+            syncStreamingStatusUI();
+        }
+
+        function stopAllStreaming() {
+            appState.isStreaming = false;
+            appendEventLog('已停止实时音视频推流会话');
+            syncStreamingStatusUI();
+        }
+
+        function syncStreamingStatusUI() {
+            const btn = document.getElementById('mainStreamBtn');
+            const btnText = document.getElementById('mainStreamBtnText');
+            const btnIcon = document.getElementById('mainStreamBtnIcon');
+
+            const sysRec = document.getElementById('sysRecPill');
+            const topDot = document.getElementById('topStatusDot');
+            const topText = document.getElementById('topStatusText');
+
+            const islandBrand = document.getElementById('islandBrandIcon');
+            const islandWave = document.getElementById('islandWave');
+            const islandCam = document.getElementById('islandCameraDot');
+            const camHudLive = document.getElementById('camHudLive');
+            const meta = streamModeMeta[appState.streamMode];
+
+            if (appState.isStreaming) {
+                btn.className = 'w-full py-3.5 rounded-[15px] bg-[#FF453A] hover:bg-red-500 active:scale-[0.98] text-white text-[15px] font-semibold shadow-lg shadow-red-500/20 transition flex items-center justify-center gap-2 whitespace-nowrap';
+                btnText.textContent = `停止${meta.label}推流`;
+                btnIcon.innerHTML = '<rect x="6" y="6" width="12" height="12" rx="2"/>';
+
+                sysRec.classList.remove('hidden');
+                sysRec.classList.add('flex');
+                sysRec.classList.toggle('bg-[#30D158]', appState.streamMode === 'video');
+                sysRec.classList.toggle('bg-[#FF3B30]', appState.streamMode !== 'video');
+
+                camHudLive.classList.remove('hidden');
+                camHudLive.classList.add('flex');
+
+                topDot.className = 'w-2 h-2 rounded-full bg-ios-green animate-live-pulse';
+                topText.textContent = `${meta.label} · 4.2ms`;
+
+                islandBrand.classList.remove('opacity-0');
+                islandWave.classList.remove('hidden');
+                islandWave.classList.add('flex');
+                islandCam.classList.add('hidden');
+
+                const sourceDetail = appState.streamMode === 'video'
+                    ? `${appState.camFacing}镜头 ${appState.videoRes}`
+                    : (appState.selectedApp ? appState.selectedApp.name : '无线麦克风');
+                document.getElementById('islandTitle').textContent = `正在推流至 ${appState.targetDevice.name}`;
+                document.getElementById('islandSubtitle').textContent = `${sourceDetail} · ${appState.targetDevice.ping}`;
+                document.getElementById('islandModeBadge').textContent = meta.label;
+                document.getElementById('islandIp').textContent = `${appState.targetDevice.ip}:${appState.targetDevice.port}`;
+
+                document.getElementById('statBitrate').textContent = meta.bitrate || appState.opusBitrate;
+            } else {
+                btn.className = 'w-full py-3.5 rounded-[15px] bg-ios-blue hover:bg-blue-500 active:scale-[0.98] text-white text-[15px] font-semibold shadow-lg shadow-blue-500/20 transition flex items-center justify-center gap-2 whitespace-nowrap';
+                btnText.textContent = meta.btnStart;
+                btnIcon.innerHTML = '<polygon points="5 3 19 12 5 21 5 3"/>';
+
+                sysRec.classList.add('hidden');
+                sysRec.classList.remove('flex');
+
+                camHudLive.classList.add('hidden');
+                camHudLive.classList.remove('flex');
+
+                topDot.className = 'w-2 h-2 rounded-full bg-slate-400';
+                topText.textContent = '待机中';
+
+                islandBrand.classList.add('opacity-0');
+                islandWave.classList.add('hidden');
+                islandWave.classList.remove('flex');
+                islandCam.classList.remove('hidden');
+                if (appState.islandExpanded) toggleIslandExpand();
+
+                document.getElementById('statBitrate').textContent = '0 kbps';
+            }
+        }
+
+        // 灵动岛展开/收起
+        function toggleIslandExpand() {
+            if (!appState.isStreaming) return;
+            const island = document.getElementById('dynamicIsland');
+            const compact = document.getElementById('islandCompact');
+            const expanded = document.getElementById('islandExpanded');
+
+            appState.islandExpanded = !appState.islandExpanded;
+            if (appState.islandExpanded) {
+                island.style.width = '354px';
+                island.style.height = '112px';
+                island.style.borderRadius = '34px';
+                compact.classList.add('hidden');
+                expanded.classList.remove('hidden');
+                expanded.classList.add('flex');
+            } else {
+                island.style.width = '126px';
+                island.style.height = '36px';
+                island.style.borderRadius = '24px';
+                expanded.classList.add('hidden');
+                expanded.classList.remove('flex');
+                compact.classList.remove('hidden');
+            }
+        }
+
+        // 4. 设备列表与目标切换逻辑
+        function selectTargetDevice(id, name, ip, port, ping) {
+            appState.targetDevice = { id, name, ip, port, ping };
+
+            document.querySelectorAll('.dev-row').forEach(row => {
+                const badge = row.querySelector('.dev-badge');
+                if (row.dataset.id === id) {
+                    badge.textContent = '当前目标';
+                    badge.className = 'dev-badge px-2 py-0.5 rounded-md bg-ios-blue/15 text-ios-blue text-[11px] font-semibold whitespace-nowrap shrink-0';
+                } else {
+                    badge.textContent = '设为目标';
+                    badge.className = 'dev-badge px-2 py-0.5 rounded-md bg-black/[0.05] dark:bg-white/[0.08] text-slate-500 dark:text-slate-300 text-[11px] font-medium whitespace-nowrap shrink-0';
+                }
+            });
+
+            document.getElementById('activeDeviceTitle').textContent = name;
+            document.getElementById('activeDeviceMeta').textContent = `${ip}:${port} · ${ping}`;
+            document.getElementById('streamTargetSummary').textContent = `${name} · ${ip}`;
+            document.getElementById('statLatency').textContent = ping;
+
+            appendEventLog(`已切换推送目标至 ${name} (${ip})`);
+            syncStreamingStatusUI();
+        }
+
+        function disconnectCurrentTarget() {
+            if (appState.isStreaming) stopAllStreaming();
+            appendEventLog(`已断开与 ${appState.targetDevice.name} 的控制连接`);
+        }
+
+        function scanLanDevices() {
+            const icon = document.getElementById('lanScanIcon');
+            icon.classList.add('animate-spin');
+            setTimeout(() => {
+                icon.classList.remove('animate-spin');
+                appendEventLog('mDNS 局域网扫描完成，发现 3 台在线接收端');
+            }, 650);
+        }
+
+        function toggleManualIpForm() {
+            const form = document.getElementById('manualIpForm');
+            const chev = document.getElementById('manualIpChevron');
+            form.classList.toggle('hidden');
+            chev.classList.toggle('rotate-180');
+        }
+
+        function addCustomDevice() {
+            const ip = document.getElementById('customHostInput').value.trim() || '192.168.188.210';
+            const port = document.getElementById('customPortInput').value.trim() || '8899';
+            selectTargetDevice('custom', `自定义接收端 (${ip})`, ip, port, '5.0 ms');
+            toggleManualIpForm();
+        }
+
+        // 5. 通用开关、扫码配对弹窗、设置与日志记录
+        function toggleRouteSwitch(btn) {
+            const isOn = btn.classList.contains('bg-ios-green');
+            btn.classList.toggle('bg-ios-green', !isOn);
+            btn.classList.toggle('bg-slate-400/35', isOn);
+            const knob = btn.firstElementChild;
+            if (knob) {
+                knob.classList.toggle('translate-x-[18px]', !isOn);
+                knob.classList.toggle('translate-x-0', isOn);
+            }
+        }
+
+        function openQrScannerModal() {
+            document.getElementById('qrScannerModal').classList.remove('hidden');
+        }
+
+        function closeQrScannerModal() {
+            document.getElementById('qrScannerModal').classList.add('hidden');
+        }
+
+        function simulateQrSuccess() {
+            closeQrScannerModal();
+            selectTargetDevice('dev2', 'MacBook Pro M4', '192.168.188.192', '8899', '4.5 ms');
+            appendEventLog('二维码配对成功，已连接 MacBook Pro M4');
+        }
+
+        function setOpusBitrate(bitrate, btnEl) {
+            appState.opusBitrate = bitrate;
+            document.getElementById('opusBitrateLabel').textContent = bitrate;
+            document.querySelectorAll('.opus-seg').forEach(b => {
+                b.className = 'opus-seg py-1 rounded-[7px] text-slate-600 dark:text-slate-300 transition';
+            });
+            btnEl.className = 'opus-seg py-1 rounded-[7px] bg-white dark:bg-[#636366] text-slate-900 dark:text-white shadow-sm transition';
+            appendEventLog(`Opus 目标码率已调整为 ${bitrate}`);
+            syncStreamingStatusUI();
+        }
+
+        function appendEventLog(message) {
+            const list = document.getElementById('eventLogList');
+            if (!list) return;
+            const now = new Date();
+            const ts = now.toTimeString().slice(0, 8);
+            const item = document.createElement('div');
+            item.className = 'flex items-start gap-2 text-slate-500 dark:text-slate-400';
+            item.innerHTML = `<span class="text-cyan-400 shrink-0">${ts}</span><span>${message}</span>`;
+            list.prepend(item);
+        }
+
+        function clearEventLogs() {
+            const list = document.getElementById('eventLogList');
+            if (list) list.innerHTML = '';
+        }
+
+        // 6. 实时声纹波形、模拟摄像头取景器 & 电平表动画
+        const camCanvas = document.getElementById('cameraPreviewCanvas');
+        const camCtx = camCanvas.getContext('2d');
+
+        function resizeCamCanvas() {
+            if (camCanvas && camCanvas.parentElement && camCanvas.parentElement.clientWidth > 0) {
+                camCanvas.width = camCanvas.parentElement.clientWidth * 2;
+                camCanvas.height = camCanvas.parentElement.clientHeight * 2;
+            }
+        }
+        window.addEventListener('resize', resizeCamCanvas);
+        resizeCamCanvas();
+
+        const waveCanvas = document.getElementById('voiceprintCanvas');
+        const waveCtx = waveCanvas.getContext('2d');
+        let phase = 0;
+
+        function resizeVoiceCanvas() {
+            if (waveCanvas.parentElement.clientWidth > 0) {
+                waveCanvas.width = waveCanvas.parentElement.clientWidth * 2;
+                waveCanvas.height = waveCanvas.parentElement.clientHeight * 2;
+            }
+        }
+        window.addEventListener('resize', resizeVoiceCanvas);
+        resizeVoiceCanvas();
+
+        function animateVoiceprint() {
+            phase += 0.06;
+
+            // 渲染模拟摄像头取景器
+            if (camCanvas.width === 0) resizeCamCanvas();
+            if (camCanvas.width > 0 && camCanvas.height > 0 && appState.streamMode !== 'audio') {
+                const cw = camCanvas.width, ch = camCanvas.height;
+                const grad = camCtx.createLinearGradient(0, 0, cw, ch);
+                grad.addColorStop(0, appState.camFacing === '后置' ? '#0f172a' : '#131b2e');
+                grad.addColorStop(1, '#05070d');
+                camCtx.fillStyle = grad;
+                camCtx.fillRect(0, 0, cw, ch);
+
+                // 动态柔和散景光斑
+                const ox = cw * 0.32 + Math.sin(phase * 0.4) * (cw * 0.05);
+                const oy = ch * 0.38 + Math.cos(phase * 0.35) * (ch * 0.05);
+                const rad = camCtx.createRadialGradient(ox, oy, 4, ox, oy, cw * 0.28);
+                rad.addColorStop(0, 'rgba(56, 189, 248, 0.22)');
+                rad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+                camCtx.fillStyle = rad;
+                camCtx.fillRect(0, 0, cw, ch);
+
+                // 三分法网格参考线
+                if (appState.camGrid) {
+                    camCtx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+                    camCtx.lineWidth = 1.5;
+                    camCtx.beginPath();
+                    camCtx.moveTo(cw / 3, 0); camCtx.lineTo(cw / 3, ch);
+                    camCtx.moveTo((cw * 2) / 3, 0); camCtx.lineTo((cw * 2) / 3, ch);
+                    camCtx.moveTo(0, ch / 3); camCtx.lineTo(cw, ch / 3);
+                    camCtx.moveTo(0, (ch * 2) / 3); camCtx.lineTo(cw, (ch * 2) / 3);
+                    camCtx.stroke();
+                }
+            }
+
+            if (waveCanvas.width === 0) resizeVoiceCanvas();
+            const w = waveCanvas.width, h = waveCanvas.height;
+            if (w > 0 && h > 0) {
+                waveCtx.clearRect(0, 0, w, h);
+                const midY = h / 2;
+                const isActive = appState.isStreaming && appState.micEnabled;
+                const amp = isActive ? 22 : 3;
+
+                waveCtx.beginPath();
+                waveCtx.lineWidth = 3.5;
+                waveCtx.strokeStyle = isActive ? '#38BDF8' : 'rgba(148, 163, 184, 0.35)';
+                for (let x = 0; x <= w; x += 4) {
+                    const env = Math.sin((x / w) * Math.PI);
+                    const y = midY + Math.sin(x * 0.05 + phase * 3) * amp * env * (0.65 + 0.35 * Math.sin(phase * 1.7));
+                    if (x === 0) waveCtx.moveTo(x, y);
+                    else waveCtx.lineTo(x, y);
+                }
+                waveCtx.stroke();
+            }
+            requestAnimationFrame(animateVoiceprint);
+        }
+        requestAnimationFrame(animateVoiceprint);
+
+        setInterval(() => {
+            // 更新应用内录电平表
+            const appActive = appState.isStreaming && appState.selectedApp && !appState.drmSimulated;
+            const appLvl = appActive ? (38 + Math.random() * 52) : 0;
+            document.getElementById('appVuL').style.width = `${appLvl}%`;
+            document.getElementById('appVuR').style.width = `${Math.max(0, appLvl - 4 + Math.random() * 8)}%`;
+            document.getElementById('appDbL').textContent = appActive ? `${(-36 + appLvl * 0.34).toFixed(1)} dB` : '-∞ dB';
+            document.getElementById('appDbR').textContent = appActive ? `${(-36 + appLvl * 0.32).toFixed(1)} dB` : '-∞ dB';
+
+            // 更新麦克风分贝值
+            const micActive = appState.isStreaming && appState.micEnabled;
+            const micLvl = micActive ? Math.min(98, (30 + Math.random() * 48) * (appState.micGain / 100)) : 0;
+            document.getElementById('micDbBadge').textContent = micActive ? `${(-42 + micLvl * 0.38).toFixed(1)} dB` : '-48.0 dB';
+
+            // 更新灵动岛与遥测延迟波动
+            if (appState.isStreaming) {
+                const silent = appState.drmSimulated && !appState.micEnabled;
+                document.getElementById('diBar1').style.height = `${silent ? 3 : 4 + Math.random() * 9}px`;
+                document.getElementById('diBar2').style.height = `${silent ? 3 : 6 + Math.random() * 10}px`;
+                document.getElementById('diBar3').style.height = `${silent ? 3 : 4 + Math.random() * 8}px`;
+
+                const jitterPing = (3.8 + Math.random() * 0.9).toFixed(1) + ' ms';
+                document.getElementById('topStatusText').textContent = `推流中 · ${jitterPing}`;
+                document.getElementById('statLatency').textContent = jitterPing;
+            }
+        }, 130);
+    </script>
+</body>
+</html>

@@ -142,6 +142,10 @@ final class AirRelayCoreBridge {
         _ = airrelay_ios_set_encrypted_transport(handle, enabled)
     }
 
+    func setTestToneEnabled(_ enabled: Bool) {
+        _ = airrelay_ios_set_test_tone_enabled(handle, enabled)
+    }
+
     /// Hot-path audio sample push. Safe to invoke from the audio capture queue; never blocks.
     func pushInterleavedAudio(samples: UnsafePointer<Float>, sampleCount: Int) {
         _ = airrelay_ios_push_audio_f32(handle, samples, sampleCount)

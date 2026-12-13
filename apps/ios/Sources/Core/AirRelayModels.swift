@@ -97,6 +97,7 @@ struct IosStreamingStatus: Decodable, Equatable {
     let status: String
     let codec: String?
     let encryptedTransport: Bool
+    let testToneEnabled: Bool
     let bitrateKbps: UInt16
     let levelL: Float
     let levelR: Float
@@ -116,6 +117,7 @@ struct IosStreamingStatus: Decodable, Equatable {
         case status
         case codec
         case encryptedTransport = "encrypted_transport"
+        case testToneEnabled = "test_tone_enabled"
         case bitrateKbps = "bitrate_kbps"
         case levelL = "level_l"
         case levelR = "level_r"
@@ -136,6 +138,7 @@ struct IosStreamingStatus: Decodable, Equatable {
         status: "idle",
         codec: nil,
         encryptedTransport: false,
+        testToneEnabled: false,
         bitrateKbps: 128,
         levelL: 0,
         levelR: 0,

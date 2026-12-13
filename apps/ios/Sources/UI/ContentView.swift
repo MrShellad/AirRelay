@@ -26,6 +26,7 @@ struct ContentView: View {
                 streamingSection
                 pairedDevicesSection
                 discoveredPeersSection
+                diagnosticsSection
                 localStatusSection
             }
             .listStyle(.insetGrouped)
@@ -144,6 +145,20 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+
+            if streaming.active {
+                Toggle(isOn: Binding(
+                    get: { coordinator.testToneEnabled },
+                    set: { coordinator.updateTestToneEnabled($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("440Hz 纯音调试源")
+                        Text("替代麦克风发送纯正弦波，用于快速区分采集问题与网络/PC 播放问题")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
         }
     }
 
@@ -256,6 +271,39 @@ struct ContentView: View {
         } footer: {
             if let outcome = coordinator.snapshot?.lastPairingOutcome {
                 Text(outcome)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var diagnosticsSection: some View {
+        let streaming = coordinator.snapshot?.streaming ?? .empty
+        let cap = coordinator.captureDiagnostics
+        Section("音频采集与推流诊断") {
+            LabeledContent("采集引擎", value: cap.backend)
+            LabeledContent(
+                "硬件采样 / 缓冲",
+                value: cap.hardwareSampleRateHz > 0
+                    ? "\(Int(cap.hardwareSampleRateHz)) Hz · \(String(format: "%.1f", cap.hardwareBufferMs)) ms"
+                    : "—"
+            )
+            LabeledContent(
+                "采集回调 (帧数 / 间隔)",
+                value: cap.callbackCount > 0
+                    ? "\(cap.lastFrameCount) 帧 · \(String(format: "%.1f", cap.avgCallbackIntervalMs)) ms"
+                    : "—"
+            )
+            LabeledContent(
+                "入队 / 丢弃 / 渲染错",
+                value: "\(streaming.pushedFrames) / \(streaming.droppedTxFrames) / \(cap.renderErrors)"
+            )
+            Button {
+                coordinator.copyDiagnosticsReport()
+            } label: {
+                Label(
+                    coordinator.copiedDiagnosticsNotice ? "已复制诊断报告" : "复制诊断报告",
+                    systemImage: coordinator.copiedDiagnosticsNotice ? "checkmark.circle.fill" : "doc.on.doc"
+                )
             }
         }
     }

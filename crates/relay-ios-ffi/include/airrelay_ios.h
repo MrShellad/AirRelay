@@ -81,6 +81,9 @@ int32_t airrelay_ios_set_bitrate_kbps(AirRelayIosHandle *handle, uint16_t bitrat
 /** Toggles optional QUIC TLS 1.3 encryption for outbound LAN audio (`false` = plain LAN UDP). */
 int32_t airrelay_ios_set_encrypted_transport(AirRelayIosHandle *handle, bool enabled);
 
+/** Toggles built-in 440 Hz stereo sine test tone for isolating mic capture vs network/playback. */
+int32_t airrelay_ios_set_test_tone_enabled(AirRelayIosHandle *handle, bool enabled);
+
 /**
  * Hot-path audio ingest for interleaved 48 kHz stereo `float` (`-1.0..=1.0`) microphone samples.
  * Never blocks on network I/O or UI polling; drops excess frames on backpressure and returns

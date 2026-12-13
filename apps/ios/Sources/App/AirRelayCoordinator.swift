@@ -23,10 +23,13 @@ final class AirRelayCoordinator: ObservableObject {
     @Published private(set) var snapshot: IosCoreSnapshot?
     @Published private(set) var bonjourPublishing = false
     @Published private(set) var micPermission: MicPermissionState = .undetermined
+    @Published private(set) var captureDiagnostics: MicrophoneCaptureDiagnostics = .idle
     @Published var selectedBitrate: AudioBitratePreset = .opus128
     @Published var encryptedTransport: Bool = false
+    @Published var testToneEnabled: Bool = false
     @Published var bannerError: String?
     @Published var showManualConnectSheet = false
+    @Published var copiedDiagnosticsNotice: Bool = false
 
     private static let encryptedTransportDefaultsKey = "airrelay.encrypted_transport"
 
@@ -129,6 +132,10 @@ final class AirRelayCoordinator: ObservableObject {
             micCapture.stop()
             isMicCapturing = false
         }
+        if !next.streaming.active && testToneEnabled {
+            testToneEnabled = false
+        }
+        captureDiagnostics = isMicCapturing ? micCapture.diagnosticsSnapshot() : .idle
     }
 
     func refreshDiscovery() {
@@ -205,6 +212,56 @@ final class AirRelayCoordinator: ObservableObject {
         pollTick()
     }
 
+    /// Toggles 440 Hz pure sine wave test tone on an active stream to isolate mic vs network/PC.
+    func updateTestToneEnabled(_ enabled: Bool) {
+        guard let bridge, snapshot?.streaming.active == true else {
+            testToneEnabled = false
+            return
+        }
+        testToneEnabled = enabled
+        if enabled {
+            if isMicCapturing {
+                micCapture.stop()
+                isMicCapturing = false
+            }
+            bridge.setTestToneEnabled(true)
+        } else {
+            bridge.setTestToneEnabled(false)
+            do {
+                try micCapture.start { samplesPtr, sampleCount in
+                    bridge.pushInterleavedAudio(samples: samplesPtr, sampleCount: sampleCount)
+                }
+                isMicCapturing = true
+            } catch {
+                bannerError = error.localizedDescription
+            }
+        }
+        pollTick()
+    }
+
+    func copyDiagnosticsReport() {
+        let s = snapshot?.streaming ?? .empty
+        let cap = captureDiagnostics
+        let report = """
+        AirRelay iOS Diagnostics
+        Device: \(snapshot?.localDeviceName ?? "—") (\(snapshot?.localDeviceId ?? "—"))
+        Port: \(snapshot?.servicePort ?? 0) | Bonjour: \(bonjourPublishing)
+        Target: \(s.targetDeviceName ?? "—") (\(s.targetAddress ?? "—"))
+        Status: \(s.statusLabel) | Encrypted: \(s.encryptedTransport) | TestTone: \(s.testToneEnabled)
+        Codec: \(s.codec ?? "—") | TargetBitrate: \(s.bitrateKbps) kbps | Measured: \(s.measuredBitrateBps.map { "\($0 / 1000) kbps" } ?? "—")
+        PacketsSent: \(s.packetsSent) | PushedFrames: \(s.pushedFrames) | DroppedTxFrames: \(s.droppedTxFrames)
+        Levels L/R: \(String(format: "%.3f / %.3f", s.levelL, s.levelR))
+        Capture: \(cap.backend) | HW \(Int(cap.hardwareSampleRateHz)) Hz / \(String(format: "%.2f", cap.hardwareBufferMs)) ms
+        Callbacks: \(cap.callbackCount) | LastFrames: \(cap.lastFrameCount) | AvgInterval: \(String(format: "%.2f", cap.avgCallbackIntervalMs)) ms | RenderErr: \(cap.renderErrors)
+        """
+        UIPasteboard.general.string = report
+        copiedDiagnosticsNotice = true
+        Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            copiedDiagnosticsNotice = false
+        }
+    }
+
     func startMicStream(to deviceId: String) {
         Task {
             let granted = await ensureMicrophonePermission()
@@ -237,8 +294,10 @@ final class AirRelayCoordinator: ObservableObject {
     }
 
     func stopMicStream() {
+        testToneEnabled = false
         micCapture.stop()
         isMicCapturing = false
+        captureDiagnostics = .idle
         bridge?.stopMicStream()
         pollTick()
     }

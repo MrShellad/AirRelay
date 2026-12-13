@@ -1,41 +1,139 @@
+import AudioToolbox
 import AVFoundation
 import Foundation
 
 enum MicrophoneCaptureError: LocalizedError {
-    case invalidInputFormat
-    case converterInitFailed
+    case componentNotFound
     case audioSessionFailed(String)
-    case engineStartFailed(String)
+    case audioUnitFailed(stage: String, status: OSStatus)
 
     var errorDescription: String? {
         switch self {
-        case .invalidInputFormat:
-            return "当前麦克风输入格式不可用（采样率为 0）"
-        case .converterInitFailed:
-            return "无法初始化 48 kHz 立体声音频格式转换器"
+        case .componentNotFound:
+            return "未找到 iOS RemoteIO 音频采集单元"
         case .audioSessionFailed(let detail):
             return "配置 iOS 音频会话失败：\(detail)"
-        case .engineStartFailed(let detail):
-            return "启动麦克风采集失败：\(detail)"
+        case .audioUnitFailed(let stage, let status):
+            return "初始化 RemoteIO 麦克风失败（\(stage), OSStatus \(status)）"
         }
     }
 }
 
-/// Native iOS microphone capture adapter normalizing hardware input to 48 kHz interleaved stereo Float32.
+/// Real-time capture diagnostics reported from `RemoteIO` to the coordinator/debug view.
+struct MicrophoneCaptureDiagnostics: Equatable {
+    let backend: String
+    let hardwareSampleRateHz: Double
+    let hardwareBufferMs: Double
+    let callbackCount: UInt64
+    let lastFrameCount: Int
+    let avgCallbackIntervalMs: Double
+    let renderErrors: UInt64
+
+    static let idle = MicrophoneCaptureDiagnostics(
+        backend: "RemoteIO (48 kHz)",
+        hardwareSampleRateHz: 0,
+        hardwareBufferMs: 0,
+        callbackCount: 0,
+        lastFrameCount: 0,
+        avgCallbackIntervalMs: 0,
+        renderErrors: 0
+    )
+}
+
+/// Pre-allocated, zero-malloc state accessed directly inside the real-time `RemoteIO` audio callback.
+private final class RemoteIOCaptureState {
+    let maxFrames: Int
+    let monoBuffer: UnsafeMutablePointer<Float>
+    let stereoBuffer: UnsafeMutablePointer<Float>
+    let onSamples: MicrophoneCaptureService.SamplesHandler
+    var audioUnit: AudioComponentInstance?
+
+    var callbackCount: UInt64 = 0
+    var lastFrameCount: Int = 0
+    var renderErrors: UInt64 = 0
+    var firstCallbackTime: CFAbsoluteTime = 0
+    var lastCallbackTime: CFAbsoluteTime = 0
+
+    init(maxFrames: Int, onSamples: @escaping MicrophoneCaptureService.SamplesHandler) {
+        self.maxFrames = maxFrames
+        self.monoBuffer = UnsafeMutablePointer<Float>.allocate(capacity: maxFrames)
+        self.stereoBuffer = UnsafeMutablePointer<Float>.allocate(capacity: maxFrames * 2)
+        self.onSamples = onSamples
+    }
+
+    deinit {
+        monoBuffer.deallocate()
+        stereoBuffer.deallocate()
+    }
+}
+
+/// C-ABI `AURenderCallback` invoked on CoreAudio's real-time IO thread (~5.33 ms / 256 frames).
+/// Performs ZERO heap allocations, ZERO locks, and ZERO UI/network blocking.
+private func remoteIOInputCallback(
+    inRefCon: UnsafeMutableRawPointer,
+    ioActionFlags: UnsafeMutablePointer<AudioUnitRenderActionFlags>,
+    inTimeStamp: UnsafePointer<AudioTimeStamp>,
+    inBusNumber: UInt32,
+    inNumberFrames: UInt32,
+    ioData: UnsafeMutablePointer<AudioBufferList>?
+) -> OSStatus {
+    let state = Unmanaged<RemoteIOCaptureState>.fromOpaque(inRefCon).takeUnretainedValue()
+    let frameCount = Int(inNumberFrames)
+    guard frameCount > 0, frameCount <= state.maxFrames, let au = state.audioUnit else {
+        return noErr
+    }
+
+    var bufferList = AudioBufferList(
+        mNumberBuffers: 1,
+        mBuffers: AudioBuffer(
+            mNumberChannels: 1,
+            mDataByteSize: UInt32(frameCount * MemoryLayout<Float>.size),
+            mData: state.monoBuffer
+        )
+    )
+    let status = AudioUnitRender(au, ioActionFlags, inTimeStamp, 1, inNumberFrames, &bufferList)
+    guard status == noErr else {
+        state.renderErrors &+= 1
+        return status
+    }
+
+    let mono = state.monoBuffer
+    let stereo = state.stereoBuffer
+    for i in 0..<frameCount {
+        let s = mono[i]
+        stereo[i * 2] = s
+        stereo[i * 2 + 1] = s
+    }
+
+    let now = CFAbsoluteTimeGetCurrent()
+    if state.callbackCount == 0 {
+        state.firstCallbackTime = now
+    }
+    state.lastCallbackTime = now
+    state.callbackCount &+= 1
+    state.lastFrameCount = frameCount
+
+    state.onSamples(stereo, frameCount * 2)
+    return noErr
+}
+
+/// Low-latency iOS microphone capture adapter built on CoreAudio `RemoteIO` AudioUnit.
 ///
-/// Decoupling rule:
-/// - Never imports `AirRelayCoreFFI`, touches UI state, or performs network I/O.
-/// - Delivers normalized PCM frames via a non-blocking closure to the application coordinator/bridge.
+/// Why `RemoteIO` instead of `AVAudioEngine.installTap`:
+/// - `installTap` on iOS batches audio into ~100 ms (~4800 frame) bursts regardless of requested buffer size.
+/// - `RemoteIO` delivers continuous ~5.33 ms (256 frame) real-time callbacks at 48 kHz Float32
+///   with zero heap allocation on the audio thread and native hardware resampling.
 final class MicrophoneCaptureService {
     typealias SamplesHandler = (UnsafePointer<Float>, Int) -> Void
 
     private static let targetSampleRate: Double = 48_000
-    private static let targetChannels: AVAudioChannelCount = 2
     private static let preferredBufferSeconds: TimeInterval = 0.005
+    private static let maxFramesPerSlice: Int = 4_096
 
-    private let engine = AVAudioEngine()
-    private var isRunning = false
-    private var samplesHandler: SamplesHandler?
+    private var audioUnit: AudioComponentInstance?
+    private var captureState: RemoteIOCaptureState?
+    private var hardwareSampleRateHz: Double = 0
+    private var hardwareBufferMs: Double = 0
     private var interruptionObserver: NSObjectProtocol?
     private var routeChangeObserver: NSObjectProtocol?
 
@@ -43,6 +141,28 @@ final class MicrophoneCaptureService {
 
     deinit {
         stop()
+    }
+
+    func diagnosticsSnapshot() -> MicrophoneCaptureDiagnostics {
+        guard let state = captureState else {
+            return .idle
+        }
+        let count = state.callbackCount
+        let avgMs: Double
+        if count > 1, state.lastCallbackTime > state.firstCallbackTime {
+            avgMs = ((state.lastCallbackTime - state.firstCallbackTime) * 1000.0) / Double(count - 1)
+        } else {
+            avgMs = 0
+        }
+        return MicrophoneCaptureDiagnostics(
+            backend: "RemoteIO (48 kHz)",
+            hardwareSampleRateHz: hardwareSampleRateHz,
+            hardwareBufferMs: hardwareBufferMs,
+            callbackCount: count,
+            lastFrameCount: state.lastFrameCount,
+            avgCallbackIntervalMs: avgMs,
+            renderErrors: state.renderErrors
+        )
     }
 
     func start(onSamples: @escaping SamplesHandler) throws {
@@ -62,98 +182,154 @@ final class MicrophoneCaptureService {
             throw MicrophoneCaptureError.audioSessionFailed(error.localizedDescription)
         }
 
-        let inputNode = engine.inputNode
-        let inputFormat = inputNode.outputFormat(forBus: 0)
-        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
-            throw MicrophoneCaptureError.invalidInputFormat
+        hardwareSampleRateHz = session.sampleRate
+        hardwareBufferMs = session.ioBufferDuration * 1000.0
+
+        var desc = AudioComponentDescription(
+            componentType: kAudioUnitType_Output,
+            componentSubType: kAudioUnitSubType_RemoteIO,
+            componentManufacturer: kAudioUnitManufacturer_Apple,
+            componentFlags: 0,
+            componentFlagsMask: 0
+        )
+        guard let component = AudioComponentFindNext(nil, &desc) else {
+            throw MicrophoneCaptureError.componentNotFound
         }
 
-        guard let targetFormat = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: Self.targetSampleRate,
-            channels: Self.targetChannels,
-            interleaved: true
-        ) else {
-            throw MicrophoneCaptureError.converterInitFailed
+        var unit: AudioComponentInstance?
+        let newStatus = AudioComponentInstanceNew(component, &unit)
+        guard newStatus == noErr, let au = unit else {
+            throw MicrophoneCaptureError.audioUnitFailed(stage: "InstanceNew", status: newStatus)
         }
 
-        guard let converter = AVAudioConverter(from: inputFormat, to: targetFormat) else {
-            throw MicrophoneCaptureError.converterInitFailed
-        }
-        if inputFormat.channelCount == 1 {
-            // Duplicate mono built-in iPhone mic evenly across L and R channels.
-            converter.channelMap = [NSNumber(value: 0), NSNumber(value: 0)]
-        }
-
-        self.samplesHandler = onSamples
-        let sampleRateRatio = Self.targetSampleRate / inputFormat.sampleRate
-
-        inputNode.installTap(onBus: 0, bufferSize: 240, format: inputFormat) {
-            [weak self] inputBuffer, _ in
-            guard let self, let handler = self.samplesHandler else { return }
-            guard inputBuffer.frameLength > 0 else { return }
-
-            let estimatedFrames = AVAudioFrameCount(
-                ceil(Double(inputBuffer.frameLength) * sampleRateRatio) + 32
-            )
-            guard let outputBuffer = AVAudioPCMBuffer(
-                pcmFormat: targetFormat,
-                frameCapacity: max(estimatedFrames, 256)
-            ) else {
-                return
-            }
-
-            var hasSuppliedInput = false
-            var convertError: NSError?
-            let status = converter.convert(to: outputBuffer, error: &convertError) { _, outStatus in
-                if hasSuppliedInput {
-                    outStatus.pointee = .noDataNow
-                    return nil
-                }
-                hasSuppliedInput = true
-                outStatus.pointee = .haveData
-                return inputBuffer
-            }
-
-            guard convertError == nil,
-                  status == .haveData || status == .inputRanDry,
-                  outputBuffer.frameLength > 0 else {
-                return
-            }
-
-            let audioBufferList = outputBuffer.audioBufferList.pointee
-            let mBuffer = audioBufferList.mBuffers
-            let sampleCount = Int(outputBuffer.frameLength) * Int(Self.targetChannels)
-            guard let rawData = mBuffer.mData,
-                  Int(mBuffer.mDataByteSize) >= sampleCount * MemoryLayout<Float>.size else {
-                return
-            }
-            let floatPtr = rawData.assumingMemoryBound(to: Float.self)
-            handler(floatPtr, sampleCount)
-        }
-
-        engine.prepare()
         do {
-            try engine.start()
-        } catch {
-            inputNode.removeTap(onBus: 0)
-            self.samplesHandler = nil
-            throw MicrophoneCaptureError.engineStartFailed(error.localizedDescription)
-        }
+            var enableInput: UInt32 = 1
+            try checkStatus(
+                AudioUnitSetProperty(
+                    au,
+                    kAudioOutputUnitProperty_EnableIO,
+                    kAudioUnitScope_Input,
+                    1,
+                    &enableInput,
+                    UInt32(MemoryLayout<UInt32>.size)
+                ),
+                stage: "EnableInput"
+            )
 
-        isRunning = true
-        installAudioSessionObservers()
+            var disableOutput: UInt32 = 0
+            try checkStatus(
+                AudioUnitSetProperty(
+                    au,
+                    kAudioOutputUnitProperty_EnableIO,
+                    kAudioUnitScope_Output,
+                    0,
+                    &disableOutput,
+                    UInt32(MemoryLayout<UInt32>.size)
+                ),
+                stage: "DisableOutput"
+            )
+
+            var asbd = AudioStreamBasicDescription(
+                mSampleRate: Self.targetSampleRate,
+                mFormatID: kAudioFormatLinearPCM,
+                mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+                mBytesPerPacket: 4,
+                mFramesPerPacket: 1,
+                mBytesPerFrame: 4,
+                mChannelsPerFrame: 1,
+                mBitsPerChannel: 32,
+                mReserved: 0
+            )
+            try checkStatus(
+                AudioUnitSetProperty(
+                    au,
+                    kAudioUnitProperty_StreamFormat,
+                    kAudioUnitScope_Output,
+                    1,
+                    &asbd,
+                    UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+                ),
+                stage: "StreamFormat"
+            )
+
+            var maxFrames = UInt32(Self.maxFramesPerSlice)
+            try checkStatus(
+                AudioUnitSetProperty(
+                    au,
+                    kAudioUnitProperty_MaximumFramesPerSlice,
+                    kAudioUnitScope_Global,
+                    0,
+                    &maxFrames,
+                    UInt32(MemoryLayout<UInt32>.size)
+                ),
+                stage: "MaxFramesPerSlice"
+            )
+
+            var shouldAllocate: UInt32 = 0
+            try checkStatus(
+                AudioUnitSetProperty(
+                    au,
+                    kAudioUnitProperty_ShouldAllocateBuffer,
+                    kAudioUnitScope_Output,
+                    1,
+                    &shouldAllocate,
+                    UInt32(MemoryLayout<UInt32>.size)
+                ),
+                stage: "ShouldAllocateBuffer"
+            )
+
+            let state = RemoteIOCaptureState(maxFrames: Self.maxFramesPerSlice, onSamples: onSamples)
+            state.audioUnit = au
+
+            var callbackStruct = AURenderCallbackStruct(
+                inputProc: remoteIOInputCallback,
+                inputProcRefCon: Unmanaged.passUnretained(state).toOpaque()
+            )
+            try checkStatus(
+                AudioUnitSetProperty(
+                    au,
+                    kAudioOutputUnitProperty_SetInputCallback,
+                    kAudioUnitScope_Global,
+                    0,
+                    &callbackStruct,
+                    UInt32(MemoryLayout<AURenderCallbackStruct>.size)
+                ),
+                stage: "SetInputCallback"
+            )
+
+            try checkStatus(AudioUnitInitialize(au), stage: "Initialize")
+            try checkStatus(AudioOutputUnitStart(au), stage: "Start")
+
+            self.audioUnit = au
+            self.captureState = state
+            installAudioSessionObservers()
+        } catch {
+            AudioOutputUnitStop(au)
+            AudioUnitUninitialize(au)
+            AudioComponentInstanceDispose(au)
+            throw error
+        }
     }
 
     func stop() {
         removeAudioSessionObservers()
-        if isRunning {
-            engine.inputNode.removeTap(onBus: 0)
-            engine.stop()
-            isRunning = false
+        if let au = audioUnit {
+            // Stop and dispose BEFORE releasing `captureState` so no callback can dereference it.
+            AudioOutputUnitStop(au)
+            AudioUnitUninitialize(au)
+            AudioComponentInstanceDispose(au)
+            audioUnit = nil
         }
-        samplesHandler = nil
+        captureState = nil
+        hardwareSampleRateHz = 0
+        hardwareBufferMs = 0
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    private func checkStatus(_ status: OSStatus, stage: String) throws {
+        guard status == noErr else {
+            throw MicrophoneCaptureError.audioUnitFailed(stage: stage, status: status)
+        }
     }
 
     private func installAudioSessionObservers() {
