@@ -1008,6 +1008,46 @@ impl DesktopView {
                             ),
                     ),
             )
+            // Optional LAN encrypted transport toggle
+            .child(
+                div()
+                    .w_full()
+                    .p_3()
+                    .rounded(px(radius::XL))
+                    .bg(theme.surface_raised)
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        Switch::new(
+                            "settings-encrypted-transport",
+                            "局域网加密传输 (QUIC TLS 1.3)",
+                            self.ui.encrypted_transport,
+                        )
+                        .show_state_text(true)
+                        .active_color(theme.blue_600)
+                        .on_toggle(cx.listener(|this, _, _, cx| {
+                            this.ui.encrypted_transport = !this.ui.encrypted_transport;
+                            this.audio
+                                .set_encrypted_transport(this.ui.encrypted_transport);
+                            this.ui.settings_notice = Some(if this.ui.encrypted_transport {
+                                "已开启局域网加密传输（对外推流使用 QUIC TLS 1.3）".into()
+                            } else {
+                                "已切换为局域网免加密直连（低延迟 UDP，秒连）".into()
+                            });
+                            cx.notify();
+                        }))
+                        .render(theme),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(typography::MICRO))
+                            .text_color(theme.text_muted)
+                            .child(
+                                "默认关闭以使用免加密低延迟局域网 UDP 直连；开启后本机对外推流走 QUIC TLS 1.3 加密。接收端同时兼容加密与直连。",
+                            ),
+                    ),
+            )
             // Current network status summary
             .child(
                 div()

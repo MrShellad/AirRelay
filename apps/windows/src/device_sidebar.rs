@@ -882,24 +882,20 @@ impl DesktopView {
                                                 .truncate()
                                                 .child(device.name.clone()),
                                         )
-                                        .when(
-                                            self.ui.incoming_audio_peer_id.as_deref()
-                                                == Some(device.id.as_str()),
-                                            |row| {
-                                                row.child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .px(px(5.0))
-                                                        .py(px(1.0))
-                                                        .rounded(px(4.0))
-                                                        .bg(theme.emerald_tint_bg)
-                                                        .text_size(px(typography::MICRO))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(theme.emerald_400)
-                                                        .child("接收音频中"),
-                                                )
-                                            },
-                                        )
+                                        .when(self.ui.is_receiving_audio_from(&device.id), |row| {
+                                            row.child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .px(px(5.0))
+                                                    .py(px(1.0))
+                                                    .rounded(px(4.0))
+                                                    .bg(theme.emerald_tint_bg)
+                                                    .text_size(px(typography::MICRO))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(theme.emerald_400)
+                                                    .child("接收音频中"),
+                                            )
+                                        })
                                         .when(is_pushing_audio, |row| {
                                             row.child(
                                                 div()

@@ -6,12 +6,14 @@ struct IosCoreConfigPayload: Encodable {
     let storagePath: String
     let preferredPort: UInt16
     let transportHint: String
+    let encryptedTransport: Bool
 
     enum CodingKeys: String, CodingKey {
         case deviceName = "device_name"
         case storagePath = "storage_path"
         case preferredPort = "preferred_port"
         case transportHint = "transport_hint"
+        case encryptedTransport = "encrypted_transport"
     }
 }
 
@@ -94,6 +96,7 @@ struct IosStreamingStatus: Decodable, Equatable {
     let targetAddress: String?
     let status: String
     let codec: String?
+    let encryptedTransport: Bool
     let bitrateKbps: UInt16
     let levelL: Float
     let levelR: Float
@@ -112,6 +115,7 @@ struct IosStreamingStatus: Decodable, Equatable {
         case targetAddress = "target_address"
         case status
         case codec
+        case encryptedTransport = "encrypted_transport"
         case bitrateKbps = "bitrate_kbps"
         case levelL = "level_l"
         case levelR = "level_r"
@@ -131,6 +135,7 @@ struct IosStreamingStatus: Decodable, Equatable {
         targetAddress: nil,
         status: "idle",
         codec: nil,
+        encryptedTransport: false,
         bitrateKbps: 128,
         levelL: 0,
         levelR: 0,
@@ -144,16 +149,17 @@ struct IosStreamingStatus: Decodable, Equatable {
     )
 
     var statusLabel: String {
+        let modeLabel = encryptedTransport ? "QUIC 加密" : "局域网直连"
         switch status {
         case "idle":
             return "未推流"
         case "connecting":
-            return "正在建立加密音频连接..."
+            return encryptedTransport ? "正在建立 QUIC 加密连接..." : "正在建立局域网连接..."
         case "connected":
             if let codec {
-                return "正在推流（\(codec)）"
+                return "正在推流（\(codec) · \(modeLabel)）"
             }
-            return "正在推流"
+            return "正在推流（\(modeLabel)）"
         case "reconnecting":
             if let attempt = reconnectAttempt {
                 return "网络波动，正在第 \(attempt) 次重连..."

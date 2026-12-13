@@ -679,7 +679,7 @@ impl DesktopView {
 
         let local_id = self.audio.local_device_id();
         let desired = self.ui.desired_remote_roles.get(&dev_id).copied();
-        let peer_sending_to_me = self.ui.incoming_audio_peer_id.as_deref() == Some(dev_id.as_str())
+        let peer_sending_to_me = self.ui.is_receiving_audio_from(&dev_id)
             || snapshot
                 .and_then(|s| s.sending_to_device_id.as_deref())
                 .is_some_and(|target| target == local_id)
@@ -881,8 +881,7 @@ impl DesktopView {
         );
 
         // 2.5 Real-time Link Telemetry & Latency Waveform Chart
-        let is_this_peer_streaming = self.ui.incoming_audio_peer_id.as_deref()
-            == Some(dev_id.as_str())
+        let is_this_peer_streaming = self.ui.is_receiving_audio_from(&dev_id)
             || self.ui.audio_streaming_target_id.as_deref() == Some(dev_id.as_str());
         panel = panel.child(self.render_remote_telemetry_card(is_this_peer_streaming, theme, cx));
 

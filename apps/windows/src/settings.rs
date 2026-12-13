@@ -68,6 +68,9 @@ pub struct GeneralSettings {
     pub ui_scale_pct: u16,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
+    /// Optional QUIC TLS 1.3 encryption for outbound LAN audio (`false` = fast plain LAN UDP).
+    #[serde(default)]
+    pub encrypted_transport: bool,
 }
 
 impl Default for GeneralSettings {
@@ -81,6 +84,7 @@ impl Default for GeneralSettings {
             allow_remote_control: true,
             ui_scale_pct: default_ui_scale_pct(),
             close_to_tray: true,
+            encrypted_transport: false,
         }
     }
 }

@@ -9,7 +9,7 @@
 //! - Outbound command channel (`CMD_QUEUE_CAPACITY = 16`): bounded Tokio `mpsc`.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fmt,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::{
@@ -33,8 +33,8 @@ use relay_protocol::{
     discovery::DeviceId,
     media::{
         AudioCodec, AudioDatagram, AudioDatagramHeader, AudioSessionAck, AudioSessionHello,
-        DEFAULT_CHANNELS, DEFAULT_SAMPLE_RATE_HZ, PCM_FRAME_DURATION_MS, decode_pcm_i16_to_f32,
-        encode_pcm_f32_to_i16,
+        DEFAULT_CHANNELS, DEFAULT_SAMPLE_RATE_HZ, PCM_FRAME_DURATION_MS, PlainAudioPacket,
+        decode_pcm_i16_to_f32, encode_pcm_f32_to_i16, plain_udp_port_for,
     },
 };
 
@@ -44,13 +44,15 @@ use rustls::{
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime},
 };
-use tokio::sync::mpsc as tokio_mpsc;
+use tokio::{net::UdpSocket as TokioUdpSocket, sync::mpsc as tokio_mpsc};
 
 const CMD_QUEUE_CAPACITY: usize = 32;
 const TELEMETRY_QUEUE_CAPACITY: usize = 64;
 const CONTROL_QUEUE_CAPACITY: usize = 32;
 const JITTER_BUFFER_MAX_FRAMES: usize = 16;
 const TELEMETRY_INTERVAL: Duration = Duration::from_millis(50);
+const HEARTBEAT_TELEMETRY_INTERVAL: Duration = Duration::from_millis(250);
+const PLAIN_PEER_IDLE_EVICT: Duration = Duration::from_secs(30);
 const AUTH_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_PLC_CONCEAL_FRAMES: u32 = 3;
 const RECONNECT_BASE_DELAY_MS: u64 = 500;
@@ -142,6 +144,7 @@ pub struct QuinnAudioTransport {
     local_addr: SocketAddr,
     allowed_peers: Arc<RwLock<HashSet<String>>>,
     target_bitrate_bps: Arc<AtomicU32>,
+    encrypted_transport: Arc<AtomicBool>,
     cmd_tx: tokio_mpsc::Sender<AudioCommand>,
     telemetry_rx: Mutex<Receiver<AudioTelemetryUpdate>>,
     control_rx: Mutex<Receiver<RemoteControlInbound>>,
@@ -189,6 +192,8 @@ impl QuinnAudioTransport {
         let allowed_for_worker = Arc::clone(&allowed_peers);
         let target_bitrate_bps = Arc::new(AtomicU32::new(DEFAULT_OPUS_BITRATE_BPS as u32));
         let bitrate_for_worker = Arc::clone(&target_bitrate_bps);
+        let encrypted_transport = Arc::new(AtomicBool::new(false));
+        let encrypted_for_worker = Arc::clone(&encrypted_transport);
         let local_id_str = local_device_id.as_str().to_string();
         let (init_tx, init_rx) = mpsc::sync_channel::<Result<SocketAddr, String>>(1);
 
@@ -210,6 +215,7 @@ impl QuinnAudioTransport {
                     local_id_str,
                     allowed_for_worker,
                     bitrate_for_worker,
+                    encrypted_for_worker,
                     server_cfg,
                     client_cfg,
                     playback_sink,
@@ -242,6 +248,7 @@ impl QuinnAudioTransport {
             local_addr,
             allowed_peers,
             target_bitrate_bps,
+            encrypted_transport,
             cmd_tx,
             telemetry_rx: Mutex::new(telemetry_rx),
             control_rx: Mutex::new(control_rx),
@@ -251,6 +258,17 @@ impl QuinnAudioTransport {
             dropped_control,
             debug_counters,
         })
+    }
+
+    /// Toggles optional QUIC TLS 1.3 encryption for outbound LAN audio streams (`false` = fast plain LAN UDP).
+    /// Receivers always accept both encrypted QUIC and paired plain LAN UDP seamlessly.
+    pub fn set_encrypted_transport(&self, enabled: bool) {
+        self.encrypted_transport.store(enabled, Ordering::Release);
+    }
+
+    /// Returns whether outbound LAN audio currently uses encrypted QUIC TLS 1.3 transport.
+    pub fn is_encrypted_transport(&self) -> bool {
+        self.encrypted_transport.load(Ordering::Acquire)
     }
 
     /// Replaces the paired-peer allowlist checked on every incoming QUIC audio handshake.
@@ -380,6 +398,7 @@ async fn run_quic_worker(
     local_device_id: String,
     allowed_peers: Arc<RwLock<HashSet<String>>>,
     target_bitrate_bps: Arc<AtomicU32>,
+    encrypted_transport: Arc<AtomicBool>,
     server_cfg: ServerConfig,
     client_cfg: ClientConfig,
     playback_sink: Option<Arc<dyn AudioPlaybackSink>>,
@@ -398,7 +417,7 @@ async fn run_quic_worker(
             return;
         }
     };
-    endpoint.set_default_client_config(client_cfg);
+    endpoint.set_default_client_config(client_cfg.clone());
     let local_addr = match endpoint.local_addr() {
         Ok(addr) => addr,
         Err(err) => {
@@ -406,6 +425,8 @@ async fn run_quic_worker(
             return;
         }
     };
+    let plain_bind_addr = SocketAddr::new(bind_addr.ip(), plain_udp_port_for(local_addr.port()));
+    let plain_rx_socket = TokioUdpSocket::bind(plain_bind_addr).await.ok();
     let _ = init_tx.send(Ok(local_addr));
 
     let accept_endpoint = endpoint.clone();
@@ -443,6 +464,17 @@ async fn run_quic_worker(
         }
     });
 
+    let plain_rx_task = plain_rx_socket.map(|socket| {
+        let allowed = Arc::clone(&allowed_peers);
+        let sink = playback_sink.clone();
+        let tx = telemetry_tx.clone();
+        let dropped = Arc::clone(&dropped_telemetry);
+        let dbg = Arc::clone(&debug_counters);
+        tokio::spawn(async move {
+            run_plain_udp_receiver(socket, allowed, sink, tx, dropped, dbg).await;
+        })
+    });
+
     let mut active_send_task: Option<tokio::task::JoinHandle<()>> = None;
 
     while let Some(cmd) = cmd_rx.recv().await {
@@ -456,19 +488,23 @@ async fn run_quic_worker(
                     prev.abort();
                 }
                 let ep = endpoint.clone();
+                let cli_cfg = client_cfg.clone();
                 let local_id = local_device_id.clone();
                 let bitrate = Arc::clone(&target_bitrate_bps);
+                let encrypted = Arc::clone(&encrypted_transport);
                 let tx = telemetry_tx.clone();
                 let dropped = Arc::clone(&dropped_telemetry);
                 let dbg = Arc::clone(&debug_counters);
                 active_send_task = Some(tokio::spawn(async move {
                     run_sender_with_reconnect(
                         ep,
+                        cli_cfg,
                         local_id,
                         target_addr,
                         frame_rx,
                         stop_sender,
                         bitrate,
+                        encrypted,
                         tx,
                         dropped,
                         dbg,
@@ -500,6 +536,9 @@ async fn run_quic_worker(
         }
     }
 
+    if let Some(task) = plain_rx_task {
+        task.abort();
+    }
     accept_task.abort();
     endpoint.close(0u32.into(), b"shutdown");
 }
@@ -576,11 +615,13 @@ async fn perform_client_auth_handshake(
 #[allow(clippy::too_many_arguments)]
 async fn run_sender_with_reconnect(
     endpoint: Endpoint,
+    client_cfg: ClientConfig,
     local_device_id: String,
     target_addr: SocketAddr,
-    frame_rx: Receiver<Vec<f32>>,
+    mut frame_rx: Receiver<Vec<f32>>,
     stop_sender: Arc<AtomicBool>,
     target_bitrate_bps: Arc<AtomicU32>,
+    encrypted_transport: Arc<AtomicBool>,
     telemetry_tx: SyncSender<AudioTelemetryUpdate>,
     dropped_telemetry: Arc<AtomicU64>,
     debug_counters: Arc<StreamDebugCounters>,
@@ -588,6 +629,26 @@ async fn run_sender_with_reconnect(
     let mut attempt: u32 = 0;
 
     while !stop_sender.load(Ordering::Acquire) {
+        if !encrypted_transport.load(Ordering::Acquire) {
+            let rejected = run_plain_udp_sender(
+                &local_device_id,
+                target_addr,
+                &mut frame_rx,
+                &stop_sender,
+                &target_bitrate_bps,
+                &encrypted_transport,
+                &telemetry_tx,
+                &dropped_telemetry,
+                &debug_counters,
+            )
+            .await;
+            if rejected || stop_sender.load(Ordering::Acquire) {
+                return;
+            }
+            attempt = 0;
+            continue;
+        }
+
         let status = if attempt == 0 {
             AudioConnectionStatus::Connecting
         } else {
@@ -600,6 +661,9 @@ async fn run_sender_with_reconnect(
             let delay_ms = (RECONNECT_BASE_DELAY_MS << shift).min(RECONNECT_MAX_DELAY_MS);
             let deadline = Instant::now() + Duration::from_millis(delay_ms);
             while Instant::now() < deadline && !stop_sender.load(Ordering::Acquire) {
+                if !encrypted_transport.load(Ordering::Acquire) {
+                    break;
+                }
                 // Drop stale queued PCM frames while waiting so reconnect stays real-time.
                 while frame_rx.try_recv().is_ok() {}
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -607,9 +671,28 @@ async fn run_sender_with_reconnect(
             if stop_sender.load(Ordering::Acquire) {
                 break;
             }
+            if !encrypted_transport.load(Ordering::Acquire) {
+                attempt = 0;
+                continue;
+            }
         }
 
-        let Ok(connecting) = endpoint.connect(target_addr, "airrelay.local") else {
+        // On retry (e.g. after iOS Local Network permission is granted post-launch),
+        // create a fresh ephemeral client endpoint so a pre-permission UDP socket cannot stall forever.
+        let mut owned_retry_ep: Option<Endpoint> = None;
+        let dial_ep = if attempt > 0 {
+            if let Ok(mut fresh) =
+                Endpoint::client(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0))
+            {
+                fresh.set_default_client_config(client_cfg.clone());
+                owned_retry_ep = Some(fresh);
+            }
+            owned_retry_ep.as_ref().unwrap_or(&endpoint)
+        } else {
+            &endpoint
+        };
+
+        let Ok(connecting) = dial_ep.connect(target_addr, "airrelay.local") else {
             attempt = attempt.saturating_add(1);
             continue;
         };
@@ -674,8 +757,13 @@ async fn run_sender_with_reconnect(
         let mut peak_l = 0.0f32;
         let mut peak_r = 0.0f32;
         let mut disconnected = false;
+        let mut switched_mode = false;
 
         while !stop_sender.load(Ordering::Acquire) {
+            if !encrypted_transport.load(Ordering::Acquire) {
+                switched_mode = true;
+                break;
+            }
             if conn.close_reason().is_some() {
                 disconnected = true;
                 break;
@@ -750,8 +838,14 @@ async fn run_sender_with_reconnect(
             }
 
             let elapsed = last_telemetry.elapsed();
-            if elapsed >= TELEMETRY_INTERVAL && packets_sent > 0 {
-                let bitrate_bps = ((bytes_window * 8) as f64 / elapsed.as_secs_f64()) as u64;
+            let should_emit = (elapsed >= TELEMETRY_INTERVAL && packets_sent > 0)
+                || elapsed >= HEARTBEAT_TELEMETRY_INTERVAL;
+            if should_emit {
+                let bitrate_bps = if bytes_window > 0 {
+                    Some(((bytes_window * 8) as f64 / elapsed.as_secs_f64()) as u64)
+                } else {
+                    None
+                };
                 let one_way_ms = u32::try_from(conn.rtt().as_millis() / 2).unwrap_or(u32::MAX);
                 emit_telemetry(
                     &telemetry_tx,
@@ -767,7 +861,7 @@ async fn run_sender_with_reconnect(
                         level_r: peak_r,
                         metrics: AudioMetrics {
                             latency_ms: Some(one_way_ms),
-                            bitrate_bps: Some(bitrate_bps),
+                            bitrate_bps,
                             packet_loss_ratio: None,
                             buffer_depth_ms: None,
                             packets_sent,
@@ -791,8 +885,389 @@ async fn run_sender_with_reconnect(
             conn.close(0u32.into(), b"stop");
             break;
         }
+        if switched_mode {
+            conn.close(0u32.into(), b"switch_plain_udp");
+            attempt = 0;
+            continue;
+        }
         if disconnected {
             attempt = attempt.saturating_add(1);
+        }
+    }
+}
+
+/// Optional unencrypted LAN UDP sender (0 ms connect wait, fresh ephemeral socket per session).
+/// Returns `true` if the peer explicitly rejected this device as unpaired.
+#[allow(clippy::too_many_arguments)]
+async fn run_plain_udp_sender(
+    local_device_id: &str,
+    target_addr: SocketAddr,
+    frame_rx: &mut Receiver<Vec<f32>>,
+    stop_sender: &Arc<AtomicBool>,
+    target_bitrate_bps: &Arc<AtomicU32>,
+    encrypted_transport: &Arc<AtomicBool>,
+    telemetry_tx: &SyncSender<AudioTelemetryUpdate>,
+    dropped_telemetry: &Arc<AtomicU64>,
+    debug_counters: &Arc<StreamDebugCounters>,
+) -> bool {
+    let bind_ip = match target_addr.ip() {
+        IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        IpAddr::V6(_) => IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
+    };
+    let Ok(socket) = TokioUdpSocket::bind(SocketAddr::new(bind_ip, 0)).await else {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        return false;
+    };
+    let plain_target = SocketAddr::new(target_addr.ip(), plain_udp_port_for(target_addr.port()));
+
+    let mut applied_bitrate_bps = target_bitrate_bps.load(Ordering::Relaxed);
+    let init_opus_bps = if applied_bitrate_bps == 0 {
+        DEFAULT_OPUS_BITRATE_BPS as u32
+    } else {
+        applied_bitrate_bps
+    };
+    let mut opus_encoder = OpusAudioEncoder::new_low_delay_with_bitrate(init_opus_bps).ok();
+    let mut active_codec = if applied_bitrate_bps == 0 || opus_encoder.is_none() {
+        AudioCodec::PcmI16
+    } else {
+        AudioCodec::Opus
+    };
+
+    emit_status(
+        telemetry_tx,
+        dropped_telemetry,
+        target_addr,
+        AudioConnectionStatus::Connected {
+            codec: active_codec,
+        },
+    );
+
+    let epoch = Instant::now();
+    let session_id = SessionId(rand::random::<u64>().max(1));
+    let stream_id = StreamId(1);
+    let mut seq: u32 = 0;
+    let mut packets_sent: u64 = 0;
+    let mut bytes_window: u64 = 0;
+    let mut last_telemetry = Instant::now();
+    let mut peak_l = 0.0f32;
+    let mut peak_r = 0.0f32;
+    let mut ack_buf = [0u8; 16];
+
+    while !stop_sender.load(Ordering::Acquire) {
+        if encrypted_transport.load(Ordering::Acquire) {
+            return false;
+        }
+
+        // Check for an unpaired rejection ack sent back by the plain UDP receiver.
+        while let Ok((n, _)) = socket.try_recv_from(&mut ack_buf) {
+            if matches!(
+                AudioSessionAck::decode(&ack_buf[..n]),
+                Ok(AudioSessionAck::RejectedUnpaired)
+            ) {
+                emit_status(
+                    telemetry_tx,
+                    dropped_telemetry,
+                    target_addr,
+                    AudioConnectionStatus::RejectedUnpaired,
+                );
+                return true;
+            }
+        }
+
+        let mut sent_any = false;
+        while let Ok(samples) = frame_rx.try_recv() {
+            if stop_sender.load(Ordering::Acquire) {
+                break;
+            }
+            sent_any = true;
+            let (l, r) = compute_stereo_levels(&samples, DEFAULT_CHANNELS);
+            peak_l = peak_l.max(l);
+            peak_r = peak_r.max(r);
+            let tx_clips = samples.iter().filter(|s| s.abs() >= 0.99).count() as u64;
+            if tx_clips > 0 {
+                debug_counters
+                    .tx_clipped_samples
+                    .fetch_add(tx_clips, Ordering::Relaxed);
+            }
+
+            let desired_bitrate = target_bitrate_bps.load(Ordering::Relaxed);
+            if desired_bitrate != applied_bitrate_bps {
+                if desired_bitrate > 0
+                    && let Some(enc) = opus_encoder.as_mut()
+                {
+                    enc.set_bitrate_bps(desired_bitrate);
+                }
+                applied_bitrate_bps = desired_bitrate;
+            }
+
+            let (codec, payload) = if desired_bitrate == 0 {
+                (AudioCodec::PcmI16, encode_pcm_f32_to_i16(&samples))
+            } else {
+                match opus_encoder
+                    .as_mut()
+                    .and_then(|enc| enc.encode_frame(&samples).ok())
+                {
+                    Some(opus_bytes) => (AudioCodec::Opus, opus_bytes),
+                    None => (AudioCodec::PcmI16, encode_pcm_f32_to_i16(&samples)),
+                }
+            };
+            active_codec = codec;
+
+            let packet = PlainAudioPacket {
+                protocol_major: PROTOCOL_MAJOR,
+                device_id: local_device_id.to_string(),
+                datagram: AudioDatagram {
+                    header: AudioDatagramHeader {
+                        protocol_major: PROTOCOL_MAJOR,
+                        session_id,
+                        stream_id,
+                        sequence: seq,
+                        capture_timestamp_us: u64::try_from(epoch.elapsed().as_micros())
+                            .unwrap_or(u64::MAX),
+                        codec,
+                        channels: DEFAULT_CHANNELS,
+                        sample_rate_khz: (DEFAULT_SAMPLE_RATE_HZ / 1000) as u8,
+                        flags: 0,
+                    },
+                    payload,
+                },
+            };
+            let encoded = packet.encode();
+            let byte_len = encoded.len() as u64;
+            if socket.send_to(&encoded, plain_target).await.is_ok() {
+                seq = seq.wrapping_add(1);
+                packets_sent += 1;
+                bytes_window += byte_len;
+            }
+        }
+
+        let elapsed = last_telemetry.elapsed();
+        let should_emit = (elapsed >= TELEMETRY_INTERVAL && packets_sent > 0)
+            || elapsed >= HEARTBEAT_TELEMETRY_INTERVAL;
+        if should_emit {
+            let bitrate_bps = if bytes_window > 0 {
+                Some(((bytes_window * 8) as f64 / elapsed.as_secs_f64()) as u64)
+            } else {
+                None
+            };
+            emit_telemetry(
+                telemetry_tx,
+                dropped_telemetry,
+                AudioTelemetryUpdate {
+                    peer_addr: target_addr,
+                    peer_device_id: None,
+                    is_incoming: false,
+                    status: AudioConnectionStatus::Connected {
+                        codec: active_codec,
+                    },
+                    level_l: peak_l,
+                    level_r: peak_r,
+                    metrics: AudioMetrics {
+                        latency_ms: None,
+                        bitrate_bps,
+                        packet_loss_ratio: None,
+                        buffer_depth_ms: None,
+                        packets_sent,
+                        packets_received: 0,
+                        packets_dropped: 0,
+                    },
+                },
+            );
+            bytes_window = 0;
+            peak_l = 0.0;
+            peak_r = 0.0;
+            last_telemetry = Instant::now();
+        }
+
+        if !sent_any {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    false
+}
+
+struct PlainPeerDecoderState {
+    session_id: SessionId,
+    opus_decoder: Option<OpusAudioDecoder>,
+    jitter: AudioJitterBuffer,
+    last_played_seq: Option<u32>,
+    bytes_window: u64,
+    last_telemetry: Instant,
+    last_seen: Instant,
+    peak_l: f32,
+    peak_r: f32,
+}
+
+impl PlainPeerDecoderState {
+    fn new(session_id: SessionId, now: Instant) -> Self {
+        Self {
+            session_id,
+            opus_decoder: OpusAudioDecoder::new().ok(),
+            jitter: AudioJitterBuffer::new(JITTER_BUFFER_MAX_FRAMES),
+            last_played_seq: None,
+            bytes_window: 0,
+            last_telemetry: now,
+            last_seen: now,
+            peak_l: 0.0,
+            peak_r: 0.0,
+        }
+    }
+}
+
+/// Receives unencrypted LAN UDP audio packets from any number of paired peers concurrently,
+/// isolating decoder/jitter state per `device_id` and tagging decoded audio with `peer_device_id`.
+async fn run_plain_udp_receiver(
+    socket: TokioUdpSocket,
+    allowed_peers: Arc<RwLock<HashSet<String>>>,
+    playback_sink: Option<Arc<dyn AudioPlaybackSink>>,
+    telemetry_tx: SyncSender<AudioTelemetryUpdate>,
+    dropped_telemetry: Arc<AtomicU64>,
+    debug_counters: Arc<StreamDebugCounters>,
+) {
+    let mut buf = vec![0u8; 2_048];
+    let mut peers: HashMap<String, PlainPeerDecoderState> = HashMap::new();
+    let mut last_evict = Instant::now();
+
+    while let Ok((len, peer_addr)) = socket.recv_from(&mut buf).await {
+        let Ok(packet) = PlainAudioPacket::decode(&buf[..len]) else {
+            debug_counters.decode_errors.fetch_add(1, Ordering::Relaxed);
+            continue;
+        };
+
+        let is_allowed = allowed_peers
+            .read()
+            .map(|set| set.contains(&packet.device_id))
+            .unwrap_or(false);
+        if !is_allowed {
+            let _ = socket
+                .send_to(&AudioSessionAck::RejectedUnpaired.encode(), peer_addr)
+                .await;
+            continue;
+        }
+
+        let now = Instant::now();
+        if last_evict.elapsed() >= Duration::from_secs(5) {
+            peers.retain(|_, st| {
+                now.saturating_duration_since(st.last_seen) < PLAIN_PEER_IDLE_EVICT
+            });
+            last_evict = now;
+        }
+
+        let dgram = packet.datagram;
+        let state = peers
+            .entry(packet.device_id.clone())
+            .or_insert_with(|| PlainPeerDecoderState::new(dgram.header.session_id, now));
+        if state.session_id != dgram.header.session_id {
+            *state = PlainPeerDecoderState::new(dgram.header.session_id, now);
+        }
+        state.last_seen = now;
+        state.bytes_window += len as u64;
+
+        if let Some(prev_seq) = state.last_played_seq
+            && dgram.header.sequence <= prev_seq
+        {
+            debug_counters
+                .out_of_order_drops
+                .fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
+
+        if dgram.header.codec == AudioCodec::Opus
+            && let Some(prev_seq) = state.last_played_seq
+            && let Some(dec) = state.opus_decoder.as_mut()
+        {
+            let gap = dgram
+                .header
+                .sequence
+                .saturating_sub(prev_seq.saturating_add(1));
+            for _ in 0..gap.min(MAX_PLC_CONCEAL_FRAMES) {
+                if let Ok(plc_samples) = dec.conceal_frame() {
+                    debug_counters.plc_frames.fetch_add(1, Ordering::Relaxed);
+                    if let Some(sink) = playback_sink.as_ref() {
+                        let _ = sink.push_peer_interleaved_stereo(&packet.device_id, &plc_samples);
+                    }
+                }
+            }
+        }
+
+        let samples = match dgram.header.codec {
+            AudioCodec::Opus => {
+                let Some(dec) = state.opus_decoder.as_mut() else {
+                    debug_counters.decode_errors.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                };
+                match dec.decode_frame(&dgram.payload) {
+                    Ok(pcm) => pcm,
+                    Err(_) => {
+                        debug_counters.decode_errors.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                }
+            }
+            AudioCodec::PcmI16 => match decode_pcm_i16_to_f32(&dgram.payload) {
+                Ok(pcm) => pcm,
+                Err(_) => {
+                    debug_counters.decode_errors.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+            },
+        };
+
+        let rx_clips = samples.iter().filter(|s| s.abs() >= 0.99).count() as u64;
+        if rx_clips > 0 {
+            debug_counters
+                .rx_clipped_samples
+                .fetch_add(rx_clips, Ordering::Relaxed);
+        }
+        let last_codec = dgram.header.codec;
+
+        state.jitter.push(AudioFrame {
+            sequence: dgram.header.sequence,
+            capture_timestamp_us: dgram.header.capture_timestamp_us,
+            sample_rate_hz: u32::from(dgram.header.sample_rate_khz) * 1000,
+            channels: dgram.header.channels,
+            samples,
+        });
+
+        while let Some(frame) = state.jitter.pop_next() {
+            state.last_played_seq = Some(frame.sequence);
+            let (l, r) = compute_stereo_levels(&frame.samples, frame.channels);
+            state.peak_l = state.peak_l.max(l);
+            state.peak_r = state.peak_r.max(r);
+            if let Some(sink) = playback_sink.as_ref() {
+                let _ = sink.push_peer_interleaved_stereo(&packet.device_id, &frame.samples);
+            }
+        }
+
+        let elapsed = state.last_telemetry.elapsed();
+        if elapsed >= TELEMETRY_INTERVAL {
+            let bitrate_bps = ((state.bytes_window * 8) as f64 / elapsed.as_secs_f64()) as u64;
+            emit_telemetry(
+                &telemetry_tx,
+                &dropped_telemetry,
+                AudioTelemetryUpdate {
+                    peer_addr,
+                    peer_device_id: Some(packet.device_id.clone()),
+                    is_incoming: true,
+                    status: AudioConnectionStatus::Connected { codec: last_codec },
+                    level_l: state.peak_l,
+                    level_r: state.peak_r,
+                    metrics: AudioMetrics {
+                        latency_ms: None,
+                        bitrate_bps: Some(bitrate_bps),
+                        packet_loss_ratio: state.jitter.packet_loss_ratio(),
+                        buffer_depth_ms: Some(state.jitter.buffer_depth_ms(PCM_FRAME_DURATION_MS)),
+                        packets_sent: 0,
+                        packets_received: state.jitter.packets_received(),
+                        packets_dropped: state.jitter.packets_dropped(),
+                    },
+                },
+            );
+            state.bytes_window = 0;
+            state.peak_l = 0.0;
+            state.peak_r = 0.0;
+            state.last_telemetry = Instant::now();
         }
     }
 }
@@ -945,7 +1420,7 @@ async fn handle_incoming_connection(
                 if let Ok(plc_samples) = dec.conceal_frame() {
                     debug_counters.plc_frames.fetch_add(1, Ordering::Relaxed);
                     if let Some(sink) = playback_sink.as_ref() {
-                        let _ = sink.push_interleaved_stereo(&plc_samples);
+                        let _ = sink.push_peer_interleaved_stereo(&hello.device_id, &plc_samples);
                     }
                 }
             }
@@ -996,7 +1471,7 @@ async fn handle_incoming_connection(
             peak_l = peak_l.max(l);
             peak_r = peak_r.max(r);
             if let Some(sink) = playback_sink.as_ref() {
-                let _ = sink.push_interleaved_stereo(&frame.samples);
+                let _ = sink.push_peer_interleaved_stereo(&hello.device_id, &frame.samples);
             }
         }
 
@@ -1215,6 +1690,7 @@ mod tests {
             None,
         )
         .expect("sender QUIC endpoint");
+        sender.set_encrypted_transport(true);
 
         let (frame_tx, frame_rx) = mpsc::sync_channel::<Vec<f32>>(32);
         sender
@@ -1396,5 +1872,104 @@ mod tests {
         peer_a.stop();
         peer_b.stop();
         rogue.stop();
+    }
+
+    #[test]
+    fn streams_plain_lan_udp_from_two_concurrent_peers_independently() {
+        use std::collections::HashMap;
+        use std::sync::Mutex;
+
+        struct PerPeerCountingSink {
+            counts: Mutex<HashMap<String, usize>>,
+        }
+
+        impl AudioPlaybackSink for PerPeerCountingSink {
+            fn push_interleaved_stereo(&self, _samples: &[f32]) -> bool {
+                true
+            }
+
+            fn push_peer_interleaved_stereo(&self, peer_device_id: &str, samples: &[f32]) -> bool {
+                if let Ok(mut guard) = self.counts.lock() {
+                    *guard.entry(peer_device_id.to_string()).or_insert(0) += samples.len();
+                }
+                true
+            }
+
+            fn set_gain(&self, _gain: f32) {}
+            fn set_muted(&self, _muted: bool) {}
+        }
+
+        let peer_a_id = DeviceId::new("ios-iphone-a").unwrap();
+        let peer_b_id = DeviceId::new("win-laptop-b").unwrap();
+        let receiver_id = DeviceId::new("win-studio-rx").unwrap();
+        let sink = Arc::new(PerPeerCountingSink {
+            counts: Mutex::new(HashMap::new()),
+        });
+
+        let receiver = QuinnAudioTransport::start_on(
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            receiver_id.clone(),
+            vec![peer_a_id.clone(), peer_b_id.clone()],
+            Some(Arc::clone(&sink) as Arc<dyn AudioPlaybackSink>),
+        )
+        .expect("receiver endpoint");
+
+        let sender_a = QuinnAudioTransport::start_on(
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            peer_a_id.clone(),
+            vec![receiver_id.clone()],
+            None,
+        )
+        .expect("sender A");
+        let sender_b = QuinnAudioTransport::start_on(
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            peer_b_id.clone(),
+            vec![receiver_id],
+            None,
+        )
+        .expect("sender B");
+
+        assert!(!sender_a.is_encrypted_transport());
+        assert!(!sender_b.is_encrypted_transport());
+
+        let (tx_a, rx_a) = mpsc::sync_channel::<Vec<f32>>(32);
+        let (tx_b, rx_b) = mpsc::sync_channel::<Vec<f32>>(32);
+        sender_a.start_sending(receiver.local_addr(), rx_a).unwrap();
+        sender_b.start_sending(receiver.local_addr(), rx_b).unwrap();
+
+        let frame_len = PCM_SAMPLES_PER_CHANNEL * usize::from(DEFAULT_CHANNELS);
+        let frame_a = vec![0.3f32; frame_len];
+        let frame_b = vec![-0.3f32; frame_len];
+        for _ in 0..15 {
+            let _ = tx_a.send(frame_a.clone());
+            let _ = tx_b.send(frame_b.clone());
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            let ok = sink.counts.lock().is_ok_and(|m| {
+                m.get(peer_a_id.as_str()).copied().unwrap_or(0) >= frame_len * 5
+                    && m.get(peer_b_id.as_str()).copied().unwrap_or(0) >= frame_len * 5
+            });
+            if ok {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        let counts = sink.counts.lock().unwrap();
+        assert!(
+            counts.get(peer_a_id.as_str()).copied().unwrap_or(0) >= frame_len * 5,
+            "peer A plain UDP audio must arrive independently"
+        );
+        assert!(
+            counts.get(peer_b_id.as_str()).copied().unwrap_or(0) >= frame_len * 5,
+            "peer B plain UDP audio must arrive independently"
+        );
+
+        sender_a.stop();
+        sender_b.stop();
+        receiver.stop();
     }
 }

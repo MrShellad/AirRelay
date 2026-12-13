@@ -374,6 +374,25 @@ pub unsafe extern "C" fn airrelay_ios_set_bitrate_kbps(
 }
 
 /// # Safety
+/// `handle` must be null or a live pointer returned by `airrelay_ios_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn airrelay_ios_set_encrypted_transport(
+    handle: *mut AirRelayIosHandle,
+    enabled: bool,
+) -> i32 {
+    if handle.is_null() {
+        return STATUS_ERR_INVALID_ARG;
+    }
+    // SAFETY: Caller guarantees `handle` is live for the duration of this call.
+    let handle_ref = unsafe { &*handle };
+    let Ok(mut engine) = handle_ref.engine.lock() else {
+        return STATUS_ERR_LOCK_POISONED;
+    };
+    engine.set_encrypted_transport(enabled);
+    STATUS_OK
+}
+
+/// # Safety
 /// `handle` must be live and `samples` must point to at least `sample_count` readable `f32` values.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn airrelay_ios_push_audio_f32(
@@ -409,7 +428,7 @@ mod tests {
     use super::{
         STATUS_ERR_INVALID_ARG, STATUS_OK, airrelay_ios_create, airrelay_ios_destroy,
         airrelay_ios_free_string, airrelay_ios_poll_snapshot_json, airrelay_ios_push_audio_f32,
-        airrelay_ios_set_bitrate_kbps,
+        airrelay_ios_set_bitrate_kbps, airrelay_ios_set_encrypted_transport,
     };
 
     #[test]
@@ -435,6 +454,14 @@ mod tests {
             airrelay_ios_free_string(snap_ptr);
 
             assert_eq!(airrelay_ios_set_bitrate_kbps(handle, 192), STATUS_OK);
+            assert_eq!(
+                airrelay_ios_set_encrypted_transport(handle, true),
+                STATUS_OK
+            );
+            assert_eq!(
+                airrelay_ios_set_encrypted_transport(handle, false),
+                STATUS_OK
+            );
             let samples = [0.1f32; 480];
             assert_eq!(
                 airrelay_ios_push_audio_f32(handle, samples.as_ptr(), samples.len()),

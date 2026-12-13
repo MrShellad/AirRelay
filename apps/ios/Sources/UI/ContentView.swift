@@ -132,6 +132,18 @@ struct ContentView: View {
                     Text(preset.label).tag(preset)
                 }
             }
+
+            Toggle(isOn: Binding(
+                get: { coordinator.encryptedTransport },
+                set: { coordinator.updateEncryptedTransport($0) }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("局域网加密传输 (QUIC)")
+                    Text("默认关闭以使用免加密低延迟局域网 UDP 秒连")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
     }
 

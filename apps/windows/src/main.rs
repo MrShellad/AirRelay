@@ -155,6 +155,7 @@ impl DesktopView {
             pairing.service_port(),
         );
         let audio = AudioBridge::start(pairing.service_port(), device_id, allowed_peers);
+        audio.set_encrypted_transport(initial_settings.general.encrypted_transport);
         let mut ui = MediaUiState {
             active_mixer_tab: initial_settings.mixer.parsed_tab(),
             master_bus: view_model::MasterBusState {
@@ -182,6 +183,7 @@ impl DesktopView {
             fps_index: initial_settings.video.fps_index,
             codec_index: initial_settings.video.codec_index,
             allow_remote_control: initial_settings.general.allow_remote_control,
+            encrypted_transport: initial_settings.general.encrypted_transport,
             theme_preset: AppThemePreset::from_str_lossy(&initial_settings.general.theme),
             font_family: initial_settings.general.font_family.clone(),
             ui_scale_pct: initial_settings.general.ui_scale_pct,
@@ -512,6 +514,7 @@ impl DesktopView {
                 allow_remote_control: self.ui.allow_remote_control,
                 ui_scale_pct: self.ui.ui_scale_pct,
                 close_to_tray: self.ui.close_to_tray,
+                encrypted_transport: self.ui.encrypted_transport,
             },
             window: WindowLayoutSettings {
                 x: self.window_x,

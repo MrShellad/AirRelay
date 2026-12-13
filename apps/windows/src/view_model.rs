@@ -414,8 +414,9 @@ pub struct MediaUiState {
     pub pending_remove_device: Option<PendingRemoveDevice>,
     pub pending_rename_device: Option<PendingRenameDevice>,
     pub audio_streaming_target_id: Option<String>,
-    pub incoming_audio_peer_id: Option<String>,
+    pub incoming_audio_peers: Vec<String>,
     pub allow_remote_control: bool,
+    pub encrypted_transport: bool,
     pub remote_peer_states: HashMap<String, PeerAudioStateSnapshot>,
     pub desired_remote_roles: HashMap<String, PeerAudioRole>,
     pub remote_control_notice: Option<String>,
@@ -505,8 +506,9 @@ impl Default for MediaUiState {
             pending_remove_device: None,
             pending_rename_device: None,
             audio_streaming_target_id: None,
-            incoming_audio_peer_id: None,
+            incoming_audio_peers: Vec::new(),
             allow_remote_control: true,
+            encrypted_transport: false,
             remote_peer_states: HashMap::new(),
             desired_remote_roles: HashMap::new(),
             remote_control_notice: None,
@@ -617,6 +619,24 @@ impl MediaUiState {
         }
     }
 
+    /// Adds a known audio source to the mixer without stealing current inspector focus.
+    pub fn ensure_audio_source_track_silent(&mut self, source_id: &str) -> bool {
+        if self.has_track(source_id) {
+            return false;
+        }
+        if let Some(source) = self
+            .audio_sources
+            .iter()
+            .find(|src| src.source_id == source_id)
+            .cloned()
+        {
+            self.mixer_tracks.push(MixerTrack::from_source(&source));
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn remove_audio_track(&mut self, source_id: &str) {
         self.mixer_tracks.retain(|t| t.source_id != source_id);
         if matches!(&self.inspector_target, InspectorTarget::Track(id) if id == source_id) {
@@ -671,6 +691,10 @@ impl MediaUiState {
     /// Resets the master bus fader volume to the configured default preset gain (`0..=150`).
     pub fn reset_master_gain(&mut self) {
         self.master_bus.gain = self.default_preset_gain.min(150);
+    }
+
+    pub fn is_receiving_audio_from(&self, device_id: &str) -> bool {
+        self.incoming_audio_peers.iter().any(|id| id == device_id)
     }
 
     pub fn any_solo(&self) -> bool {

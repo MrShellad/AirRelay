@@ -1,6 +1,7 @@
 #ifndef AIRRELAY_IOS_H
 #define AIRRELAY_IOS_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -76,6 +77,9 @@ int32_t airrelay_ios_stop_mic_stream(AirRelayIosHandle *handle);
 
 /** Updates target outbound audio bitrate in kbps (`0` = lossless PCM, `64/128/192/320` = Opus). */
 int32_t airrelay_ios_set_bitrate_kbps(AirRelayIosHandle *handle, uint16_t bitrate_kbps);
+
+/** Toggles optional QUIC TLS 1.3 encryption for outbound LAN audio (`false` = plain LAN UDP). */
+int32_t airrelay_ios_set_encrypted_transport(AirRelayIosHandle *handle, bool enabled);
 
 /**
  * Hot-path audio ingest for interleaved 48 kHz stereo `float` (`-1.0..=1.0`) microphone samples.

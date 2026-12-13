@@ -24,8 +24,11 @@ final class AirRelayCoordinator: ObservableObject {
     @Published private(set) var bonjourPublishing = false
     @Published private(set) var micPermission: MicPermissionState = .undetermined
     @Published var selectedBitrate: AudioBitratePreset = .opus128
+    @Published var encryptedTransport: Bool = false
     @Published var bannerError: String?
     @Published var showManualConnectSheet = false
+
+    private static let encryptedTransportDefaultsKey = "airrelay.encrypted_transport"
 
     private var bridge: AirRelayCoreBridge?
     private let bonjour = BonjourDiscoveryService()
@@ -34,6 +37,7 @@ final class AirRelayCoordinator: ObservableObject {
     private var isMicCapturing = false
 
     init() {
+        encryptedTransport = UserDefaults.standard.bool(forKey: Self.encryptedTransportDefaultsKey)
         refreshMicPermissionState()
         startEngine()
     }
@@ -50,7 +54,8 @@ final class AirRelayCoordinator: ObservableObject {
             deviceName: UIDevice.current.name,
             storagePath: storagePath,
             preferredPort: 8899,
-            transportHint: "wifi"
+            transportHint: "wifi",
+            encryptedTransport: encryptedTransport
         )
 
         do {
@@ -190,6 +195,13 @@ final class AirRelayCoordinator: ObservableObject {
     func updateBitrate(_ preset: AudioBitratePreset) {
         selectedBitrate = preset
         bridge?.setBitrateKbps(preset.rawValue)
+        pollTick()
+    }
+
+    func updateEncryptedTransport(_ enabled: Bool) {
+        encryptedTransport = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.encryptedTransportDefaultsKey)
+        bridge?.setEncryptedTransport(enabled)
         pollTick()
     }
 

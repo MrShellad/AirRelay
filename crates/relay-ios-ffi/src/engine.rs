@@ -68,6 +68,8 @@ pub struct IosCoreConfig {
     pub preferred_port: u16,
     #[serde(default = "default_transport_hint")]
     pub transport_hint: String,
+    #[serde(default)]
+    pub encrypted_transport: bool,
 }
 
 fn default_preferred_port() -> u16 {
@@ -265,6 +267,7 @@ pub struct IosStreamingStatusView {
     pub target_address: Option<String>,
     pub status: String,
     pub codec: Option<String>,
+    pub encrypted_transport: bool,
     pub bitrate_kbps: u16,
     pub level_l: f32,
     pub level_r: f32,
@@ -321,6 +324,8 @@ pub struct IosAudioEngine {
     streaming_target_device_id: Option<String>,
     streaming_target_addr: Option<SocketAddr>,
     stream_bitrate_kbps: u16,
+    encrypted_transport: bool,
+    last_connection_status: Option<AudioConnectionStatus>,
     last_telemetry: Option<(AudioTelemetryUpdate, Instant)>,
     last_error: Option<String>,
     pending_pairing_events: Vec<PairingTransportEvent>,
@@ -387,6 +392,7 @@ impl IosAudioEngine {
         let audio_transport =
             QuinnAudioTransport::start(service_port, local_device_id.clone(), allowed_peers, None)
                 .map_err(|err| format!("启动 QUIC 音频传输失败：{err}"))?;
+        audio_transport.set_encrypted_transport(config.encrypted_transport);
 
         let transport_hint = TransportHint::from_txt_value(&config.transport_hint);
         let transport_hint = if transport_hint == TransportHint::Unknown {
@@ -410,6 +416,8 @@ impl IosAudioEngine {
             streaming_target_device_id: None,
             streaming_target_addr: None,
             stream_bitrate_kbps: 128,
+            encrypted_transport: config.encrypted_transport,
+            last_connection_status: None,
             last_telemetry: None,
             last_error: None,
             pending_pairing_events: Vec::with_capacity(16),
@@ -747,6 +755,17 @@ impl IosAudioEngine {
 
         self.streaming_target_device_id = Some(paired.device_id.as_str().to_string());
         self.streaming_target_addr = Some(target_addr);
+        self.last_connection_status = Some(if self.encrypted_transport {
+            AudioConnectionStatus::Connecting
+        } else {
+            AudioConnectionStatus::Connected {
+                codec: if self.stream_bitrate_kbps == 0 {
+                    AudioCodec::PcmI16
+                } else {
+                    AudioCodec::Opus
+                },
+            }
+        });
         self.last_telemetry = None;
         self.last_error = None;
         Ok(())
@@ -758,7 +777,14 @@ impl IosAudioEngine {
         self.audio_transport.stop_sending();
         self.streaming_target_device_id = None;
         self.streaming_target_addr = None;
+        self.last_connection_status = None;
         self.last_telemetry = None;
+    }
+
+    /// Toggles optional QUIC TLS 1.3 encryption for outbound LAN audio streams.
+    pub fn set_encrypted_transport(&mut self, enabled: bool) {
+        self.encrypted_transport = enabled;
+        self.audio_transport.set_encrypted_transport(enabled);
     }
 
     /// Updates outbound bitrate in kbps (`0` = lossless PCM, otherwise 32..=510 kbps Opus).
@@ -920,6 +946,7 @@ impl IosAudioEngine {
         let now = Instant::now();
         for update in self.pending_telemetry.drain(..) {
             if !update.is_incoming {
+                self.last_connection_status = Some(update.status);
                 self.last_telemetry = Some((update, now));
             }
         }
@@ -1014,10 +1041,14 @@ impl IosAudioEngine {
             .filter(|(_, ts)| now.saturating_duration_since(*ts) <= TELEMETRY_STALE_TIMEOUT)
             .map(|(t, _)| t);
 
+        let effective_status = fresh_telemetry
+            .map(|t| t.status)
+            .or(self.last_connection_status);
+
         let (status, codec, reconnect_attempt) = if !active {
             ("idle".to_string(), None, None)
-        } else if let Some(t) = fresh_telemetry {
-            match t.status {
+        } else if let Some(st) = effective_status {
+            match st {
                 AudioConnectionStatus::Idle => ("connecting".to_string(), None, None),
                 AudioConnectionStatus::Connecting => ("connecting".to_string(), None, None),
                 AudioConnectionStatus::Connected { codec } => (
@@ -1044,6 +1075,7 @@ impl IosAudioEngine {
             target_address: self.streaming_target_addr.map(|a| a.to_string()),
             status,
             codec,
+            encrypted_transport: self.encrypted_transport,
             bitrate_kbps: self.stream_bitrate_kbps,
             level_l: if active {
                 fresh_telemetry.map(|t| t.level_l).unwrap_or(local_l)
@@ -1140,6 +1172,7 @@ mod tests {
                 storage_path: String::new(),
                 preferred_port: 19410,
                 transport_hint: "wifi".into(),
+                encrypted_transport: false,
             },
             slot,
         )
@@ -1195,6 +1228,7 @@ mod tests {
                 storage_path: String::new(),
                 preferred_port: 19450,
                 transport_hint: "wifi".into(),
+                encrypted_transport: false,
             },
             Arc::clone(&ios_slot),
         )
@@ -1208,6 +1242,7 @@ mod tests {
                 storage_path: String::new(),
                 preferred_port: 19460,
                 transport_hint: "ethernet".into(),
+                encrypted_transport: false,
             },
             pc_slot,
         )

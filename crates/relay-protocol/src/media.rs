@@ -11,6 +11,22 @@ use crate::{PROTOCOL_MAJOR, SessionId, StreamId};
 /// Two-byte magic prefix for AirRelay audio datagrams.
 pub const AUDIO_MAGIC: [u8; 2] = *b"AA";
 
+/// Two-byte magic prefix for unencrypted LAN UDP audio packets (`device_id` + `AudioDatagram`).
+pub const PLAIN_AUDIO_MAGIC: [u8; 2] = *b"AP";
+
+/// Port offset separating optional unencrypted LAN UDP audio from the primary QUIC/TCP service port.
+pub const PLAIN_UDP_PORT_OFFSET: u16 = 1_000;
+
+/// Deterministic unencrypted LAN UDP port derived from a peer's primary service port.
+/// Keeps up to 1,000 local multi-instance ports (8899..9898) collision-free.
+pub const fn plain_udp_port_for(service_port: u16) -> u16 {
+    if service_port <= u16::MAX - PLAIN_UDP_PORT_OFFSET {
+        service_port + PLAIN_UDP_PORT_OFFSET
+    } else {
+        service_port - PLAIN_UDP_PORT_OFFSET
+    }
+}
+
 /// Two-byte magic prefix for QUIC audio session authentication hello.
 pub const AUDIO_HELLO_MAGIC: [u8; 2] = *b"AH";
 
@@ -250,6 +266,57 @@ impl AudioSessionAck {
     }
 }
 
+/// Unencrypted LAN UDP audio packet carrying sender identity alongside a canonical `AudioDatagram`.
+///
+/// Paired-peer trust (`NFR-04`) is still enforced on the receiver via `device_id` allowlist lookup.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlainAudioPacket {
+    pub protocol_major: u16,
+    pub device_id: String,
+    pub datagram: AudioDatagram,
+}
+
+impl PlainAudioPacket {
+    pub fn encode(&self) -> Vec<u8> {
+        let id_bytes = self.device_id.as_bytes();
+        let len = id_bytes.len().min(MAX_SESSION_DEVICE_ID_LEN);
+        let dgram_bytes = self.datagram.encode();
+        let mut buf = Vec::with_capacity(6 + len + dgram_bytes.len());
+        buf.extend_from_slice(&PLAIN_AUDIO_MAGIC);
+        buf.extend_from_slice(&self.protocol_major.to_be_bytes());
+        buf.extend_from_slice(&(len as u16).to_be_bytes());
+        buf.extend_from_slice(&id_bytes[..len]);
+        buf.extend_from_slice(&dgram_bytes);
+        buf
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, MediaCodecError> {
+        if bytes.len() < 6 + AUDIO_HEADER_LEN {
+            return Err(MediaCodecError::PacketTooShort);
+        }
+        if bytes[0..2] != PLAIN_AUDIO_MAGIC {
+            return Err(MediaCodecError::InvalidMagic);
+        }
+        let protocol_major = u16::from_be_bytes([bytes[2], bytes[3]]);
+        if protocol_major != PROTOCOL_MAJOR {
+            return Err(MediaCodecError::UnsupportedProtocolMajor(protocol_major));
+        }
+        let len = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
+        if len == 0 || len > MAX_SESSION_DEVICE_ID_LEN || bytes.len() < 6 + len + AUDIO_HEADER_LEN {
+            return Err(MediaCodecError::PacketTooShort);
+        }
+        let device_id = std::str::from_utf8(&bytes[6..6 + len])
+            .map_err(|_| MediaCodecError::InvalidMagic)?
+            .to_string();
+        let datagram = AudioDatagram::decode(&bytes[6 + len..])?;
+        Ok(Self {
+            protocol_major,
+            device_id,
+            datagram,
+        })
+    }
+}
+
 /// Quantizes normalized `f32` (`-1.0..=1.0`) interleaved samples into little-endian `i16` PCM bytes.
 pub fn encode_pcm_f32_to_i16(samples: &[f32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(samples.len() * 2);
@@ -346,5 +413,39 @@ mod tests {
             AudioDatagram::decode(&raw),
             Err(MediaCodecError::InvalidMagic)
         );
+    }
+
+    #[test]
+    fn plain_udp_packet_round_trips_within_mtu_and_derives_distinct_port() {
+        use super::{PlainAudioPacket, plain_udp_port_for};
+
+        assert_eq!(plain_udp_port_for(8899), 9899);
+        assert_eq!(plain_udp_port_for(65000), 64000);
+
+        let pkt = PlainAudioPacket {
+            protocol_major: PROTOCOL_MAJOR,
+            device_id: "ios-iphone-16pro-a1b2c3d4".into(),
+            datagram: AudioDatagram {
+                header: AudioDatagramHeader {
+                    protocol_major: PROTOCOL_MAJOR,
+                    session_id: SessionId(99),
+                    stream_id: StreamId(1),
+                    sequence: 7,
+                    capture_timestamp_us: 123_456,
+                    codec: AudioCodec::PcmI16,
+                    channels: 2,
+                    sample_rate_khz: 48,
+                    flags: 0,
+                },
+                payload: vec![0u8; 960],
+            },
+        };
+        let encoded = pkt.encode();
+        assert!(
+            encoded.len() < 1200,
+            "plain UDP PCM packet must fit in a single LAN MTU"
+        );
+        let decoded = PlainAudioPacket::decode(&encoded).unwrap();
+        assert_eq!(decoded, pkt);
     }
 }

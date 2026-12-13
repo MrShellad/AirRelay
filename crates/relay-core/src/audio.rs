@@ -292,6 +292,12 @@ pub trait AudioPlaybackSink: Send + Sync {
     /// Returns `false` if samples had to be dropped because the buffer was full.
     fn push_interleaved_stereo(&self, samples: &[f32]) -> bool;
 
+    /// Pushes interleaved 48 kHz stereo `f32` samples tagged with the remote sender's `device_id`
+    /// so multi-device receivers can mix multiple concurrent remote peers without contention.
+    fn push_peer_interleaved_stereo(&self, _peer_device_id: &str, samples: &[f32]) -> bool {
+        self.push_interleaved_stereo(samples)
+    }
+
     /// Updates playback gain (`0.0..=2.0`) atomically without locking audio callbacks.
     fn set_gain(&self, gain: f32);
 
