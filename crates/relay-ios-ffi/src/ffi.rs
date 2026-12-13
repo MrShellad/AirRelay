@@ -18,7 +18,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use crate::engine::{AudioIngestSlot, AudioPushOutcome, IosAudioEngine, IosCoreConfig};
+use crate::engine::{
+    AudioIngestSlot, AudioPushOutcome, AudioReceiveSlot, IosAudioEngine, IosCoreConfig,
+};
 
 pub const STATUS_OK: i32 = 0;
 pub const STATUS_DROPPED_BACKPRESSURE: i32 = 1;
@@ -26,10 +28,11 @@ pub const STATUS_ERR_INVALID_ARG: i32 = -1;
 pub const STATUS_ERR_STATE: i32 = -2;
 pub const STATUS_ERR_LOCK_POISONED: i32 = -3;
 
-/// Opaque FFI handle owning the safe `IosAudioEngine` and hot-path `AudioIngestSlot`.
+/// Opaque FFI handle owning the safe `IosAudioEngine` and lock-avoiding TX/RX audio slots.
 pub struct AirRelayIosHandle {
     engine: Mutex<IosAudioEngine>,
     ingest_slot: Arc<AudioIngestSlot>,
+    receive_slot: Arc<AudioReceiveSlot>,
 }
 
 fn c_str_to_str<'a>(ptr: *const c_char) -> Result<&'a str, i32> {
@@ -92,10 +95,12 @@ pub unsafe extern "C" fn airrelay_ios_create(
     };
 
     let ingest_slot = Arc::new(AudioIngestSlot::new());
-    match IosAudioEngine::start(config, Arc::clone(&ingest_slot)) {
+    let receive_slot = Arc::new(AudioReceiveSlot::new());
+    match IosAudioEngine::start(config, Arc::clone(&ingest_slot), Arc::clone(&receive_slot)) {
         Ok(engine) => Box::into_raw(Box::new(AirRelayIosHandle {
             engine: Mutex::new(engine),
             ingest_slot,
+            receive_slot,
         })),
         Err(err) => {
             write_err_out(err_out, err);
@@ -409,6 +414,80 @@ pub unsafe extern "C" fn airrelay_ios_set_test_tone_enabled(
     };
     engine.set_test_tone_enabled(enabled);
     STATUS_OK
+}
+
+/// # Safety
+/// `handle` must be null or a live pointer returned by `airrelay_ios_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn airrelay_ios_set_playback_enabled(
+    handle: *mut AirRelayIosHandle,
+    enabled: bool,
+) -> i32 {
+    if handle.is_null() {
+        return STATUS_ERR_INVALID_ARG;
+    }
+    // SAFETY: Caller guarantees `handle` is live for the duration of this call.
+    let handle_ref = unsafe { &*handle };
+    let Ok(mut engine) = handle_ref.engine.lock() else {
+        return STATUS_ERR_LOCK_POISONED;
+    };
+    engine.set_playback_enabled(enabled);
+    STATUS_OK
+}
+
+/// # Safety
+/// `handle` must be null or a live pointer returned by `airrelay_ios_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn airrelay_ios_set_playback_muted(
+    handle: *mut AirRelayIosHandle,
+    muted: bool,
+) -> i32 {
+    if handle.is_null() {
+        return STATUS_ERR_INVALID_ARG;
+    }
+    // SAFETY: Caller guarantees `handle` is live for the duration of this call.
+    let handle_ref = unsafe { &*handle };
+    let Ok(mut engine) = handle_ref.engine.lock() else {
+        return STATUS_ERR_LOCK_POISONED;
+    };
+    engine.set_playback_muted(muted);
+    STATUS_OK
+}
+
+/// # Safety
+/// `handle` must be null or a live pointer returned by `airrelay_ios_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn airrelay_ios_set_playback_gain(
+    handle: *mut AirRelayIosHandle,
+    gain: f32,
+) -> i32 {
+    if handle.is_null() {
+        return STATUS_ERR_INVALID_ARG;
+    }
+    // SAFETY: Caller guarantees `handle` is live for the duration of this call.
+    let handle_ref = unsafe { &*handle };
+    let Ok(mut engine) = handle_ref.engine.lock() else {
+        return STATUS_ERR_LOCK_POISONED;
+    };
+    engine.set_playback_gain(gain);
+    STATUS_OK
+}
+
+/// # Safety
+/// `handle` must be live and `out_samples` must point to at least `max_samples` writable `f32` values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn airrelay_ios_pull_audio_f32(
+    handle: *mut AirRelayIosHandle,
+    out_samples: *mut f32,
+    max_samples: usize,
+) -> usize {
+    if handle.is_null() || out_samples.is_null() || max_samples == 0 {
+        return 0;
+    }
+    // SAFETY: Caller guarantees `handle` is live and `out_samples` points to `max_samples` writable floats.
+    let handle_ref = unsafe { &*handle };
+    let dst = unsafe { slice::from_raw_parts_mut(out_samples, max_samples) };
+    handle_ref.receive_slot.pull_interleaved_f32(dst)
 }
 
 /// # Safety

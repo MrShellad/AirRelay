@@ -96,6 +96,25 @@ struct DevicesTabView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+
+                    HIGCardDivider()
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("接收电脑音频")
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            Toggle("", isOn: Binding(
+                                get: { coordinator.playbackEnabled },
+                                set: { coordinator.updatePlaybackEnabled($0) }
+                            ))
+                            .labelsHidden()
+                            .tint(.green)
+                        }
+                        Text("将电脑端音频实时转发至本机扬声器或耳机播放")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }

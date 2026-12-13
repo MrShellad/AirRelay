@@ -139,13 +139,164 @@ final class MicrophoneCaptureService {
     private var pendingMuted: Bool = false
     private var hardwareSampleRateHz: Double = 0
     private var hardwareBufferMs: Double = 0
+    private var preferredPortUID: String?
+    private var preferredDataSourceID: Int?
     private var interruptionObserver: NSObjectProtocol?
     private var routeChangeObserver: NSObjectProtocol?
 
     var onInterrupted: ((String) -> Void)?
+    var onInputsChanged: (() -> Void)?
 
     deinit {
-        stop()
+        stop(deactivateSession: false)
+    }
+
+    /// Ensures the iOS audio session is configured for duplex low-latency 48 kHz audio
+    /// so `availableInputs` exposes built-in, Bluetooth, and USB-C microphones.
+    static func configureSharedDuplexAudioSession(activate: Bool) throws {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(
+                .playAndRecord,
+                mode: .measurement,
+                options: [.allowBluetooth, .defaultToSpeaker, .mixWithOthers]
+            )
+            try session.setPreferredSampleRate(targetSampleRate)
+            try session.setPreferredIOBufferDuration(preferredBufferSeconds)
+            if activate {
+                try session.setActive(true, options: [])
+            }
+        } catch {
+            throw MicrophoneCaptureError.audioSessionFailed(error.localizedDescription)
+        }
+    }
+
+    /// Enumerates all available hardware microphones (built-in mic capsules, AirPods/Bluetooth, USB-C).
+    func availableInputDevices() -> [AudioInputDeviceOption] {
+        try? Self.configureSharedDuplexAudioSession(activate: false)
+        let session = AVAudioSession.sharedInstance()
+        guard let inputs = session.availableInputs else { return [] }
+
+        var options: [AudioInputDeviceOption] = []
+        for port in inputs {
+            let symbol = Self.symbolName(for: port.portType)
+            if port.portType == .builtInMic,
+               let sources = port.dataSources,
+               sources.count > 1 {
+                for ds in sources {
+                    let dsId = ds.dataSourceID.intValue
+                    options.append(
+                        AudioInputDeviceOption(
+                            id: "\(port.uid)#\(dsId)",
+                            portUID: port.uid,
+                            dataSourceID: dsId,
+                            name: "\(port.portName) · \(ds.dataSourceName)",
+                            subtitle: Self.portTypeSubtitle(for: port.portType),
+                            symbolName: symbol
+                        )
+                    )
+                }
+            } else {
+                options.append(
+                    AudioInputDeviceOption(
+                        id: port.uid,
+                        portUID: port.uid,
+                        dataSourceID: nil,
+                        name: port.portName,
+                        subtitle: Self.portTypeSubtitle(for: port.portType),
+                        symbolName: symbol
+                    )
+                )
+            }
+        }
+        return options
+    }
+
+    /// Returns the currently active input device ID matching `availableInputDevices()`.
+    func currentInputDeviceID() -> String? {
+        let session = AVAudioSession.sharedInstance()
+        guard let activePort = session.currentRoute.inputs.first else {
+            if let uid = preferredPortUID {
+                if let dsId = preferredDataSourceID {
+                    return "\(uid)#\(dsId)"
+                }
+                return uid
+            }
+            return nil
+        }
+        if activePort.portType == .builtInMic,
+           let selectedDS = activePort.selectedDataSource,
+           (activePort.dataSources?.count ?? 0) > 1 {
+            return "\(activePort.uid)#\(selectedDS.dataSourceID.intValue)"
+        }
+        return activePort.uid
+    }
+
+    /// Selects a specific microphone hardware port (and optional built-in capsule direction).
+    func selectInputDevice(_ option: AudioInputDeviceOption) throws {
+        try Self.configureSharedDuplexAudioSession(activate: false)
+        let session = AVAudioSession.sharedInstance()
+        guard let port = session.availableInputs?.first(where: { $0.uid == option.portUID }) else {
+            return
+        }
+        do {
+            try session.setPreferredInput(port)
+            if let targetDsId = option.dataSourceID,
+               let ds = port.dataSources?.first(where: { $0.dataSourceID.intValue == targetDsId }) {
+                try port.setPreferredDataSource(ds)
+                try? session.setPreferredInputDataSource(ds)
+            }
+            preferredPortUID = option.portUID
+            preferredDataSourceID = option.dataSourceID
+            hardwareSampleRateHz = session.sampleRate
+            hardwareBufferMs = session.ioBufferDuration * 1000.0
+        } catch {
+            throw MicrophoneCaptureError.audioSessionFailed(error.localizedDescription)
+        }
+    }
+
+    private func applyPreferredInputIfConfigured() {
+        guard let portUID = preferredPortUID else { return }
+        let session = AVAudioSession.sharedInstance()
+        guard let port = session.availableInputs?.first(where: { $0.uid == portUID }) else {
+            return
+        }
+        try? session.setPreferredInput(port)
+        if let targetDsId = preferredDataSourceID,
+           let ds = port.dataSources?.first(where: { $0.dataSourceID.intValue == targetDsId }) {
+            try? port.setPreferredDataSource(ds)
+            try? session.setPreferredInputDataSource(ds)
+        }
+    }
+
+    private static func symbolName(for portType: AVAudioSession.Port) -> String {
+        switch portType {
+        case .builtInMic:
+            return "iphone"
+        case .bluetoothHFP, .bluetoothLE, .bluetoothA2DP:
+            return "airpodspro"
+        case .usbAudio:
+            return "cable.connector"
+        case .headsetMic:
+            return "headphones"
+        default:
+            return "mic.fill"
+        }
+    }
+
+    private static func portTypeSubtitle(for portType: AVAudioSession.Port) -> String {
+        switch portType {
+        case .builtInMic:
+            return "内置麦克风"
+        case .bluetoothHFP, .bluetoothLE, .bluetoothA2DP:
+            return "蓝牙音频输入"
+        case .usbAudio:
+            return "USB 外置麦克风"
+        case .headsetMic:
+            return "有线耳机麦克风"
+        default:
+            return "外部输入设备"
+        }
     }
 
     func setInputGain(_ gain: Float) {
@@ -182,22 +333,12 @@ final class MicrophoneCaptureService {
     }
 
     func start(onSamples: @escaping SamplesHandler) throws {
-        stop()
+        stop(deactivateSession: false)
+
+        try Self.configureSharedDuplexAudioSession(activate: true)
+        applyPreferredInputIfConfigured()
 
         let session = AVAudioSession.sharedInstance()
-        do {
-            try session.setCategory(
-                .playAndRecord,
-                mode: .measurement,
-                options: [.allowBluetooth, .defaultToSpeaker, .mixWithOthers]
-            )
-            try session.setPreferredSampleRate(Self.targetSampleRate)
-            try session.setPreferredIOBufferDuration(Self.preferredBufferSeconds)
-            try session.setActive(true, options: [])
-        } catch {
-            throw MicrophoneCaptureError.audioSessionFailed(error.localizedDescription)
-        }
-
         hardwareSampleRateHz = session.sampleRate
         hardwareBufferMs = session.ioBufferDuration * 1000.0
 
@@ -329,7 +470,7 @@ final class MicrophoneCaptureService {
         }
     }
 
-    func stop() {
+    func stop(deactivateSession: Bool = true) {
         removeAudioSessionObservers()
         if let au = audioUnit {
             // Stop and dispose BEFORE releasing `captureState` so no callback can dereference it.
@@ -341,7 +482,9 @@ final class MicrophoneCaptureService {
         captureState = nil
         hardwareSampleRateHz = 0
         hardwareBufferMs = 0
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        if deactivateSession {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 
     private func checkStatus(_ status: OSStatus, stage: String) throws {
@@ -364,7 +507,7 @@ final class MicrophoneCaptureService {
                 return
             }
             if type == .began {
-                self.stop()
+                self.stop(deactivateSession: false)
                 self.onInterrupted?("系统中断了麦克风采集（例如来电或录音占用），已停止推流")
             }
         }
@@ -375,13 +518,14 @@ final class MicrophoneCaptureService {
             queue: .main
         ) { [weak self] notification in
             guard let self else { return }
+            self.onInputsChanged?()
             guard let userInfo = notification.userInfo,
                   let rawReason = userInfo[AVAudioSessionRouteChangeReasonKey] as? UInt,
                   let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason) else {
                 return
             }
             if reason == .oldDeviceUnavailable {
-                self.stop()
+                self.stop(deactivateSession: false)
                 self.onInterrupted?("外接音频输入设备已断开，已停止麦克风推流")
             }
         }

@@ -1,14 +1,18 @@
 import SwiftUI
 
-/// Tab 1: Stream ("推流") — target summary, high-precision wireless microphone controls, and primary CTA.
+/// Tab 1: Stream ("推流") — target summary, wireless mic (with hardware input selector),
+/// PC-to-iPhone receive playback card, and primary stream button.
 struct StreamTabView: View {
     @ObservedObject var coordinator: AirRelayCoordinator
 
     var body: some View {
         let streaming = coordinator.snapshot?.streaming ?? .empty
+        let receiving = coordinator.snapshot?.receiving ?? .empty
+
         VStack(spacing: 14) {
             targetSummaryCard
             microphoneCard(streaming: streaming)
+            pcAudioReceiveCard(receiving: receiving)
             pipelineSummaryStrip(streaming: streaming)
             primaryStreamButton(streaming: streaming)
         }
@@ -74,7 +78,6 @@ struct StreamTabView: View {
     private func microphoneCard(streaming: IosStreamingStatus) -> some View {
         HIGCard {
             VStack(alignment: .leading, spacing: 14) {
-                // Row 1: Title + Enable/Mute Switch; Row 2: Subtitle + Live dBFS Badge
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 12) {
                         Text("高精度无线麦克风")
@@ -103,6 +106,53 @@ struct StreamTabView: View {
                     }
                 }
 
+                // Hardware Microphone Input Selector (Built-in capsules / AirPods / USB-C mics)
+                HStack(spacing: 10) {
+                    Image(systemName: "mic.badge.plus")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.accentColor)
+                    Text("输入麦克风")
+                        .font(.subheadline.weight(.medium))
+                    Spacer()
+
+                    Menu {
+                        if coordinator.availableInputDevices.isEmpty {
+                            Text("未检测到可选麦克风")
+                        } else {
+                            ForEach(coordinator.availableInputDevices) { option in
+                                Button {
+                                    coordinator.selectInputDevice(option)
+                                } label: {
+                                    Label(
+                                        option.name,
+                                        systemImage: coordinator.selectedInputDeviceId == option.id
+                                            ? "checkmark"
+                                            : option.symbolName
+                                    )
+                                }
+                            }
+                        }
+                        Divider()
+                        Button {
+                            coordinator.refreshInputDevices()
+                        } label: {
+                            Label("刷新麦克风列表", systemImage: "arrow.clockwise")
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(coordinator.selectedInputDeviceName)
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                }
+
                 AudioLevelMeterView(
                     history: coordinator.waveformHistory,
                     levelL: streaming.levelL,
@@ -110,7 +160,6 @@ struct StreamTabView: View {
                     isActive: streaming.active && (coordinator.micEnabled || coordinator.testToneEnabled)
                 )
 
-                // Live input gain slider (real multiplier inside RemoteIO callback)
                 VStack(spacing: 6) {
                     HStack {
                         Text("输入增益调节")
@@ -151,6 +200,127 @@ struct StreamTabView: View {
                 }
             }
         }
+    }
+
+    private func pcAudioReceiveCard(receiving: IosReceivingStatus) -> some View {
+        HIGCard {
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 12) {
+                        HStack(spacing: 8) {
+                            Image(systemName: receiving.active ? "speaker.wave.2.fill" : "speaker.wave.2")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(receiving.active ? .cyan : .secondary)
+                            Text("接收电脑音频")
+                                .font(.headline)
+                        }
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { coordinator.playbackEnabled },
+                            set: { coordinator.updatePlaybackEnabled($0) }
+                        ))
+                        .labelsHidden()
+                        .tint(.green)
+                    }
+
+                    HStack(spacing: 8) {
+                        Text(receiveSubtitle(receiving: receiving))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer()
+                        if receiving.active {
+                            HIGBadgePill(
+                                text: receiving.codec ?? "LIVE",
+                                foreground: .cyan,
+                                background: Color.cyan.opacity(0.15)
+                            )
+                        }
+                    }
+                }
+
+                if coordinator.playbackEnabled {
+                    VStack(spacing: 10) {
+                        if receiving.active {
+                            VStack(spacing: 6) {
+                                receiveChannelRow(label: "L", level: receiving.levelL)
+                                receiveChannelRow(label: "R", level: receiving.levelR)
+                            }
+                        }
+
+                        HStack(spacing: 10) {
+                            Button {
+                                coordinator.updatePlaybackMuted(!coordinator.playbackMuted)
+                            } label: {
+                                Image(systemName: coordinator.playbackMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(coordinator.playbackMuted ? .red : Color.accentColor)
+                                    .frame(width: 32, height: 32)
+                                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+
+                            VStack(spacing: 4) {
+                                HStack {
+                                    Text("监听音量")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text("\(Int(coordinator.playbackGainPercent))% (\(coordinator.playbackGainDbText))")
+                                        .font(.caption.monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(coordinator.playbackMuted ? .red : .cyan)
+                                }
+                                Slider(
+                                    value: Binding(
+                                        get: { coordinator.playbackGainPercent },
+                                        set: { coordinator.updatePlaybackGainPercent($0) }
+                                    ),
+                                    in: 0...150,
+                                    step: 5
+                                )
+                                .tint(.cyan)
+                                .disabled(coordinator.playbackMuted)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func receiveChannelRow(label: String, level: Float) -> some View {
+        let ratio = AudioLevelMeterView.perceptualRatio(for: level)
+        return HStack(spacing: 8) {
+            Text(label)
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
+                .frame(width: 12, alignment: .leading)
+            GeometryReader { proxy in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color(.systemFill))
+                    Capsule()
+                        .fill(Color.cyan)
+                        .frame(width: max(0, proxy.size.width * ratio))
+                        .animation(.linear(duration: 0.08), value: ratio)
+                }
+            }
+            .frame(height: 6)
+            Text(AudioLevelMeterView.dbfsLabel(for: level))
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 48, alignment: .trailing)
+        }
+    }
+
+    private func receiveSubtitle(receiving: IosReceivingStatus) -> String {
+        if !coordinator.playbackEnabled {
+            return "开启后可将电脑音频低延迟播送到 iPhone 扬声器或耳机"
+        }
+        if receiving.active {
+            let source = receiving.sourceDeviceName ?? "已配对电脑"
+            return "正在播放来自 \(source) 的实时音频"
+        }
+        return "已就绪，请在电脑端将该 iPhone 设为「作为输出」或「双向」"
     }
 
     private func pipelineSummaryStrip(streaming: IosStreamingStatus) -> some View {

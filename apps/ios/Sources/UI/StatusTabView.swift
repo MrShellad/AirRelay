@@ -6,11 +6,12 @@ struct StatusTabView: View {
 
     var body: some View {
         let streaming = coordinator.snapshot?.streaming ?? .empty
+        let receiving = coordinator.snapshot?.receiving ?? .empty
         let cap = coordinator.captureDiagnostics
 
         VStack(spacing: 18) {
             telemetryOverviewCard(streaming: streaming)
-            captureDiagnosticsSection(streaming: streaming, cap: cap)
+            captureDiagnosticsSection(streaming: streaming, receiving: receiving, cap: cap)
             permissionChecklistSection
             eventLogSection
         }
@@ -87,6 +88,7 @@ struct StatusTabView: View {
 
     private func captureDiagnosticsSection(
         streaming: IosStreamingStatus,
+        receiving: IosReceivingStatus,
         cap: MicrophoneCaptureDiagnostics
     ) -> some View {
         VStack(spacing: 8) {
@@ -124,6 +126,13 @@ struct StatusTabView: View {
                     diagnosticRow(
                         title: "已发包 / 入队帧 / 渲染错",
                         value: "\(streaming.packetsSent) / \(streaming.pushedFrames) / \(cap.renderErrors)"
+                    )
+                    HIGCardDivider().padding(.leading, 16)
+                    diagnosticRow(
+                        title: "PC 下行 (缓冲 / 收包 / 溢出)",
+                        value: receiving.enabled
+                            ? "\(receiving.bufferDepthMs) ms / \(receiving.packetsReceived) / \(receiving.overflowDrops)"
+                            : "未开启"
                     )
 
                     if streaming.active {

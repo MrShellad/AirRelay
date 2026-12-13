@@ -176,6 +176,57 @@ struct IosStreamingStatus: Decodable, Equatable {
     }
 }
 
+struct IosReceivingStatus: Decodable, Equatable {
+    let enabled: Bool
+    let muted: Bool
+    let gain: Float
+    let active: Bool
+    let sourceDeviceId: String?
+    let sourceDeviceName: String?
+    let codec: String?
+    let levelL: Float
+    let levelR: Float
+    let measuredBitrateBps: UInt64?
+    let packetLossRatio: Float?
+    let bufferDepthMs: UInt32
+    let packetsReceived: UInt64
+    let overflowDrops: UInt64
+
+    enum CodingKeys: String, CodingKey {
+        case enabled
+        case muted
+        case gain
+        case active
+        case sourceDeviceId = "source_device_id"
+        case sourceDeviceName = "source_device_name"
+        case codec
+        case levelL = "level_l"
+        case levelR = "level_r"
+        case measuredBitrateBps = "measured_bitrate_bps"
+        case packetLossRatio = "packet_loss_ratio"
+        case bufferDepthMs = "buffer_depth_ms"
+        case packetsReceived = "packets_received"
+        case overflowDrops = "overflow_drops"
+    }
+
+    static let empty = IosReceivingStatus(
+        enabled: false,
+        muted: false,
+        gain: 1.0,
+        active: false,
+        sourceDeviceId: nil,
+        sourceDeviceName: nil,
+        codec: nil,
+        levelL: 0,
+        levelR: 0,
+        measuredBitrateBps: nil,
+        packetLossRatio: nil,
+        bufferDepthMs: 0,
+        packetsReceived: 0,
+        overflowDrops: 0
+    )
+}
+
 struct IosCoreSnapshot: Decodable, Equatable {
     let localDeviceId: String
     let localDeviceName: String
@@ -187,6 +238,7 @@ struct IosCoreSnapshot: Decodable, Equatable {
     let activePairing: IosActivePairing?
     let lastPairingOutcome: String?
     let streaming: IosStreamingStatus
+    let receiving: IosReceivingStatus
     let lastError: String?
 
     enum CodingKeys: String, CodingKey {
@@ -200,8 +252,18 @@ struct IosCoreSnapshot: Decodable, Equatable {
         case activePairing = "active_pairing"
         case lastPairingOutcome = "last_pairing_outcome"
         case streaming
+        case receiving
         case lastError = "last_error"
     }
+}
+
+struct AudioInputDeviceOption: Identifiable, Equatable {
+    let id: String
+    let portUID: String
+    let dataSourceID: Int?
+    let name: String
+    let subtitle: String
+    let symbolName: String
 }
 
 enum AudioBitratePreset: UInt16, CaseIterable, Identifiable {

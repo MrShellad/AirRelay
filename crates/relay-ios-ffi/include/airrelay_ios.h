@@ -84,6 +84,26 @@ int32_t airrelay_ios_set_encrypted_transport(AirRelayIosHandle *handle, bool ena
 /** Toggles built-in 440 Hz stereo sine test tone for isolating mic capture vs network/playback. */
 int32_t airrelay_ios_set_test_tone_enabled(AirRelayIosHandle *handle, bool enabled);
 
+/** Enables or disables receiving and playing back audio streamed from paired PCs. */
+int32_t airrelay_ios_set_playback_enabled(AirRelayIosHandle *handle, bool enabled);
+
+/** Mutes or unmutes incoming PC audio playback. */
+int32_t airrelay_ios_set_playback_muted(AirRelayIosHandle *handle, bool muted);
+
+/** Updates incoming PC audio playback gain (`0.0..=2.0`). */
+int32_t airrelay_ios_set_playback_gain(AirRelayIosHandle *handle, float gain);
+
+/**
+ * Hot-path non-blocking pull for incoming 48 kHz interleaved stereo `float` PC audio.
+ * Writes up to `max_samples` floats into `out_samples` (zero-filling any shortfall) and returns
+ * the number of live samples written. Never blocks CoreAudio's output render thread.
+ */
+size_t airrelay_ios_pull_audio_f32(
+    AirRelayIosHandle *handle,
+    float *out_samples,
+    size_t max_samples
+);
+
 /**
  * Hot-path audio ingest for interleaved 48 kHz stereo `float` (`-1.0..=1.0`) microphone samples.
  * Never blocks on network I/O or UI polling; drops excess frames on backpressure and returns

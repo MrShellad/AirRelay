@@ -9,7 +9,7 @@
 #![forbid(unsafe_code)]
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     f32::consts::TAU,
     net::{IpAddr, SocketAddr},
     sync::{
@@ -22,7 +22,9 @@ use std::{
 };
 
 use relay_core::{
-    audio::{AudioConnectionStatus, AudioTelemetryUpdate, compute_stereo_levels},
+    audio::{
+        AudioConnectionStatus, AudioPlaybackSink, AudioTelemetryUpdate, compute_stereo_levels,
+    },
     pairing::{
         PairedDeviceRecord, PairedDeviceStore, PairingCodeGenerator, PairingOutcome,
         PairingStateMachine, PairingTarget, PairingTransportEvent, PairingTransportPort,
@@ -30,7 +32,7 @@ use relay_core::{
 };
 use relay_protocol::{
     ProtocolVersion,
-    control::{PeerAudioStateSnapshot, RemoteControlPacket},
+    control::{PeerAudioStateSnapshot, RemoteControlPacket, RemoteOutputDevice},
     discovery::{
         DEFAULT_SERVICE_PORT, DeviceId, DeviceKind, DiscoveryAnnouncement, PeerCapabilities,
         TransportHint,
@@ -224,6 +226,187 @@ impl Default for AudioIngestSlot {
     }
 }
 
+/// Maximum buffered incoming PC playback samples (`40 * 5 ms = 200 ms` stereo ceiling).
+/// Drops oldest samples when full so playback stays low-latency without blocking QUIC/UDP recv.
+const MAX_RX_PLAYBACK_SAMPLES: usize = FRAME_SAMPLES_INTERLEAVED * 40;
+
+/// Pre-buffer threshold (`4 * 5 ms = 20 ms`) before starting playback after underrun to absorb Wi-Fi jitter.
+const RX_PLAYBACK_PREBUFFER_SAMPLES: usize = FRAME_SAMPLES_INTERLEAVED * 4;
+
+/// Lock-avoiding incoming PC audio playback buffer implementing `AudioPlaybackSink`.
+///
+/// Decoupling rule:
+/// - Written by `QuinnAudioTransport` receive tasks (QUIC or plain LAN UDP).
+/// - Read by iOS CoreAudio playback render callback via `pull_interleaved_f32` (`try_lock`, never blocks).
+pub struct AudioReceiveSlot {
+    ring: Mutex<AudioReceiveRing>,
+    enabled: AtomicBool,
+    muted: AtomicBool,
+    gain_bits: AtomicU32,
+    overflow_drops: AtomicU64,
+    level_l_bits: AtomicU32,
+    level_r_bits: AtomicU32,
+}
+
+struct AudioReceiveRing {
+    samples: VecDeque<f32>,
+    buffering: bool,
+}
+
+impl AudioReceiveSlot {
+    pub fn new() -> Self {
+        Self {
+            ring: Mutex::new(AudioReceiveRing {
+                samples: VecDeque::with_capacity(MAX_RX_PLAYBACK_SAMPLES),
+                buffering: true,
+            }),
+            enabled: AtomicBool::new(false),
+            muted: AtomicBool::new(false),
+            gain_bits: AtomicU32::new(1.0f32.to_bits()),
+            overflow_drops: AtomicU64::new(0),
+            level_l_bits: AtomicU32::new(0.0f32.to_bits()),
+            level_r_bits: AtomicU32::new(0.0f32.to_bits()),
+        }
+    }
+
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enabled.store(enabled, Ordering::Release);
+        if !enabled {
+            self.clear();
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Acquire)
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.muted.load(Ordering::Acquire)
+    }
+
+    pub fn gain(&self) -> f32 {
+        f32::from_bits(self.gain_bits.load(Ordering::Relaxed))
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.ring.lock() {
+            guard.samples.clear();
+            guard.buffering = true;
+        }
+        self.level_l_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+        self.level_r_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Hot-path non-blocking pull invoked from CoreAudio's output render thread.
+    /// Writes up to `dst.len()` interleaved 48 kHz stereo `f32` samples and zero-fills any remainder.
+    pub fn pull_interleaved_f32(&self, dst: &mut [f32]) -> usize {
+        dst.fill(0.0);
+        if dst.is_empty() || !self.enabled.load(Ordering::Acquire) {
+            return 0;
+        }
+        let Ok(mut guard) = self.ring.try_lock() else {
+            return 0;
+        };
+        if guard.buffering {
+            if guard.samples.len() < RX_PLAYBACK_PREBUFFER_SAMPLES {
+                return 0;
+            }
+            guard.buffering = false;
+        }
+        let avail = guard.samples.len().min(dst.len()) & !1;
+        if avail == 0 {
+            guard.buffering = true;
+            return 0;
+        }
+        let muted = self.muted.load(Ordering::Relaxed);
+        let gain = if muted {
+            0.0
+        } else {
+            f32::from_bits(self.gain_bits.load(Ordering::Relaxed))
+        };
+        for slot in dst.iter_mut().take(avail) {
+            if let Some(sample) = guard.samples.pop_front() {
+                *slot = (sample * gain).clamp(-1.0, 1.0);
+            }
+        }
+        if guard.samples.is_empty() {
+            guard.buffering = true;
+        }
+        avail
+    }
+
+    pub fn levels(&self) -> (f32, f32) {
+        (
+            f32::from_bits(self.level_l_bits.load(Ordering::Relaxed)),
+            f32::from_bits(self.level_r_bits.load(Ordering::Relaxed)),
+        )
+    }
+
+    pub fn overflow_drops(&self) -> u64 {
+        self.overflow_drops.load(Ordering::Relaxed)
+    }
+
+    pub fn buffered_ms(&self) -> u32 {
+        let Ok(guard) = self.ring.try_lock() else {
+            return 0;
+        };
+        let frames = guard.samples.len() / usize::from(DEFAULT_CHANNELS);
+        u32::try_from(frames / 48).unwrap_or(u32::MAX)
+    }
+}
+
+impl Default for AudioReceiveSlot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AudioPlaybackSink for AudioReceiveSlot {
+    fn push_interleaved_stereo(&self, samples: &[f32]) -> bool {
+        if samples.is_empty() {
+            return true;
+        }
+        let (lvl_l, lvl_r) = compute_stereo_levels(samples, DEFAULT_CHANNELS);
+        self.level_l_bits
+            .store(lvl_l.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.level_r_bits
+            .store(lvl_r.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+
+        if !self.enabled.load(Ordering::Acquire) {
+            return true;
+        }
+
+        let Ok(mut guard) = self.ring.try_lock() else {
+            self.overflow_drops.fetch_add(1, Ordering::Relaxed);
+            return false;
+        };
+
+        let mut ok = true;
+        if guard.samples.len().saturating_add(samples.len()) > MAX_RX_PLAYBACK_SAMPLES {
+            let excess = guard
+                .samples
+                .len()
+                .saturating_add(samples.len())
+                .saturating_sub(MAX_RX_PLAYBACK_SAMPLES);
+            let drop_count = (excess & !1).min(guard.samples.len());
+            guard.samples.drain(..drop_count);
+            self.overflow_drops.fetch_add(1, Ordering::Relaxed);
+            ok = false;
+        }
+        guard.samples.extend(samples.iter().copied());
+        ok
+    }
+
+    fn set_gain(&self, gain: f32) {
+        self.gain_bits
+            .store(gain.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
+    }
+
+    fn set_muted(&self, muted: bool) {
+        self.muted.store(muted, Ordering::Release);
+    }
+}
+
 /// Discovered LAN peer view projected to SwiftUI.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct IosDiscoveredPeerView {
@@ -286,6 +469,25 @@ pub struct IosStreamingStatusView {
     pub reconnect_attempt: Option<u32>,
 }
 
+/// Rate-limited incoming PC-to-iPhone audio playback state projected to SwiftUI.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct IosReceivingStatusView {
+    pub enabled: bool,
+    pub muted: bool,
+    pub gain: f32,
+    pub active: bool,
+    pub source_device_id: Option<String>,
+    pub source_device_name: Option<String>,
+    pub codec: Option<String>,
+    pub level_l: f32,
+    pub level_r: f32,
+    pub measured_bitrate_bps: Option<u64>,
+    pub packet_loss_ratio: Option<f32>,
+    pub buffer_depth_ms: u32,
+    pub packets_received: u64,
+    pub overflow_drops: u64,
+}
+
 /// Immutable state snapshot returned to Swift on every poll tick.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct IosCoreSnapshot {
@@ -299,6 +501,7 @@ pub struct IosCoreSnapshot {
     pub active_pairing: Option<IosActivePairingView>,
     pub last_pairing_outcome: Option<String>,
     pub streaming: IosStreamingStatusView,
+    pub receiving: IosReceivingStatusView,
     pub last_error: Option<String>,
 }
 
@@ -326,6 +529,7 @@ pub struct IosAudioEngine {
     store: Option<JsonPairedDeviceStore>,
     audio_transport: QuinnAudioTransport,
     ingest_slot: Arc<AudioIngestSlot>,
+    receive_slot: Arc<AudioReceiveSlot>,
     discovered: HashMap<String, DiscoveredPeerRecord>,
     streaming_target_device_id: Option<String>,
     streaming_target_addr: Option<SocketAddr>,
@@ -335,6 +539,7 @@ pub struct IosAudioEngine {
     test_tone_worker: Option<JoinHandle<()>>,
     last_connection_status: Option<AudioConnectionStatus>,
     last_telemetry: Option<(AudioTelemetryUpdate, Instant)>,
+    last_incoming_telemetry: Option<(AudioTelemetryUpdate, Instant)>,
     last_error: Option<String>,
     pending_pairing_events: Vec<PairingTransportEvent>,
     pending_telemetry: Vec<AudioTelemetryUpdate>,
@@ -344,7 +549,11 @@ pub struct IosAudioEngine {
 
 impl IosAudioEngine {
     /// Starts the TCP pairing listener and UDP QUIC audio endpoint on a shared service port.
-    pub fn start(config: IosCoreConfig, ingest_slot: Arc<AudioIngestSlot>) -> Result<Self, String> {
+    pub fn start(
+        config: IosCoreConfig,
+        ingest_slot: Arc<AudioIngestSlot>,
+        receive_slot: Arc<AudioReceiveSlot>,
+    ) -> Result<Self, String> {
         let trimmed_name = config.device_name.trim();
         let local_device_name = if trimmed_name.is_empty() {
             "iPhone".to_string()
@@ -397,9 +606,13 @@ impl IosAudioEngine {
             .map(|rec| rec.device_id.clone())
             .collect();
 
-        let audio_transport =
-            QuinnAudioTransport::start(service_port, local_device_id.clone(), allowed_peers, None)
-                .map_err(|err| format!("启动 QUIC 音频传输失败：{err}"))?;
+        let audio_transport = QuinnAudioTransport::start(
+            service_port,
+            local_device_id.clone(),
+            allowed_peers,
+            Some(Arc::clone(&receive_slot) as Arc<dyn AudioPlaybackSink>),
+        )
+        .map_err(|err| format!("启动 QUIC 音频传输失败：{err}"))?;
         audio_transport.set_encrypted_transport(config.encrypted_transport);
 
         let transport_hint = TransportHint::from_txt_value(&config.transport_hint);
@@ -420,6 +633,7 @@ impl IosAudioEngine {
             store,
             audio_transport,
             ingest_slot,
+            receive_slot,
             discovered: HashMap::new(),
             streaming_target_device_id: None,
             streaming_target_addr: None,
@@ -429,6 +643,7 @@ impl IosAudioEngine {
             test_tone_worker: None,
             last_connection_status: None,
             last_telemetry: None,
+            last_incoming_telemetry: None,
             last_error: None,
             pending_pairing_events: Vec::with_capacity(16),
             pending_telemetry: Vec::with_capacity(16),
@@ -471,7 +686,7 @@ impl IosAudioEngine {
             device_name: self.local_device_name.clone(),
             device_kind: DeviceKind::AppleIos,
             listen_port: self.service_port,
-            capabilities: PeerCapabilities::AUDIO_SEND,
+            capabilities: PeerCapabilities::AUDIO_SEND.with(PeerCapabilities::AUDIO_RECV),
             transport_hint: self.transport_hint,
         };
         announcement
@@ -856,17 +1071,41 @@ impl IosAudioEngine {
             .set_target_bitrate_bps(u32::from(normalized) * 1_000);
     }
 
+    /// Enables or disables playing back incoming audio received from paired PCs.
+    pub fn set_playback_enabled(&mut self, enabled: bool) {
+        self.receive_slot.set_enabled(enabled);
+    }
+
+    /// Mutes or unmutes incoming PC audio playback without tearing down the receiver.
+    pub fn set_playback_muted(&mut self, muted: bool) {
+        self.receive_slot.set_muted(muted);
+    }
+
+    /// Adjusts incoming PC audio playback gain (`0.0..=2.0`).
+    pub fn set_playback_gain(&mut self, gain: f32) {
+        self.receive_slot.set_gain(gain);
+    }
+
     fn build_local_control_snapshot(&self) -> PeerAudioStateSnapshot {
+        let playback_enabled = self.receive_slot.is_enabled();
         PeerAudioStateSnapshot {
             device_id: self.local_device_id.as_str().to_string(),
             sending_to_device_id: self.streaming_target_device_id.clone(),
-            playback_enabled: false,
-            playback_muted: true,
-            selected_output_device_ids: Vec::new(),
-            output_devices: Vec::new(),
+            playback_enabled,
+            playback_muted: self.receive_slot.is_muted(),
+            selected_output_device_ids: if playback_enabled {
+                vec!["ios-default".into()]
+            } else {
+                Vec::new()
+            },
+            output_devices: vec![RemoteOutputDevice {
+                id: "ios-default".into(),
+                name: "iPhone 扬声器 / 耳机".into(),
+                is_virtual: false,
+                is_default: true,
+            }],
             capturable_apps: Vec::new(),
-            // iOS microphone activation always requires explicit user action on the phone.
-            allow_remote_control: false,
+            allow_remote_control: true,
             stream_bitrate_kbps: self.stream_bitrate_kbps,
         }
     }
@@ -959,22 +1198,46 @@ impl IosAudioEngine {
                 RemoteControlPacket::QueryState {
                     requester_listen_port,
                 }
-                | RemoteControlPacket::ApplyRole {
-                    requester_listen_port,
-                    ..
-                }
-                | RemoteControlPacket::SetOutputDevice {
-                    requester_listen_port,
-                    ..
-                }
-                | RemoteControlPacket::SetPlaybackMuted {
-                    requester_listen_port,
-                    ..
-                }
                 | RemoteControlPacket::ToggleCaptureApp {
                     requester_listen_port,
                     ..
                 } => {
+                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
+                    let snap = self.build_local_control_snapshot();
+                    let _ = self
+                        .audio_transport
+                        .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
+                }
+                RemoteControlPacket::ApplyRole {
+                    requester_listen_port,
+                    want_peer_play,
+                    ..
+                } => {
+                    // Allow paired PCs to switch iPhone speaker playback (`OutputSpeaker`),
+                    // while keeping microphone capture strictly gated by explicit iOS user action.
+                    self.set_playback_enabled(want_peer_play);
+                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
+                    let snap = self.build_local_control_snapshot();
+                    let _ = self
+                        .audio_transport
+                        .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
+                }
+                RemoteControlPacket::SetOutputDevice {
+                    requester_listen_port,
+                    device_id,
+                } => {
+                    self.set_playback_enabled(device_id.is_some());
+                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
+                    let snap = self.build_local_control_snapshot();
+                    let _ = self
+                        .audio_transport
+                        .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
+                }
+                RemoteControlPacket::SetPlaybackMuted {
+                    requester_listen_port,
+                    muted,
+                } => {
+                    self.set_playback_muted(muted);
                     let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
                     let snap = self.build_local_control_snapshot();
                     let _ = self
@@ -996,13 +1259,15 @@ impl IosAudioEngine {
             }
         }
 
-        // 3. Drain outbound QUIC audio telemetry updates.
+        // 3. Drain outbound & inbound audio telemetry updates.
         self.pending_telemetry.clear();
         self.audio_transport
             .poll_telemetry(&mut self.pending_telemetry);
         let now = Instant::now();
         for update in self.pending_telemetry.drain(..) {
-            if !update.is_incoming {
+            if update.is_incoming {
+                self.last_incoming_telemetry = Some((update, now));
+            } else {
                 self.last_connection_status = Some(update.status);
                 self.last_telemetry = Some((update, now));
             }
@@ -1154,6 +1419,53 @@ impl IosAudioEngine {
             reconnect_attempt,
         };
 
+        let fresh_incoming = self
+            .last_incoming_telemetry
+            .as_ref()
+            .filter(|(_, ts)| now.saturating_duration_since(*ts) <= TELEMETRY_STALE_TIMEOUT)
+            .map(|(t, _)| t);
+
+        let rx_source_id = fresh_incoming.and_then(|t| t.peer_device_id.clone());
+        let rx_source_name = rx_source_id.as_deref().and_then(|id| {
+            self.pairing_state
+                .paired_devices()
+                .iter()
+                .find(|r| r.device_id.as_str() == id)
+                .map(|r| r.display_name().to_string())
+        });
+        let rx_codec = fresh_incoming.and_then(|t| match t.status {
+            AudioConnectionStatus::Connected { codec } => Some(codec_label(codec).to_string()),
+            _ => None,
+        });
+        let (rx_local_l, rx_local_r) = self.receive_slot.levels();
+        let rx_active = fresh_incoming.is_some();
+        let receiving = IosReceivingStatusView {
+            enabled: self.receive_slot.is_enabled(),
+            muted: self.receive_slot.is_muted(),
+            gain: self.receive_slot.gain(),
+            active: rx_active,
+            source_device_id: rx_source_id,
+            source_device_name: rx_source_name,
+            codec: rx_codec,
+            level_l: if rx_active {
+                fresh_incoming.map(|t| t.level_l).unwrap_or(rx_local_l)
+            } else {
+                0.0
+            },
+            level_r: if rx_active {
+                fresh_incoming.map(|t| t.level_r).unwrap_or(rx_local_r)
+            } else {
+                0.0
+            },
+            measured_bitrate_bps: fresh_incoming.and_then(|t| t.metrics.bitrate_bps),
+            packet_loss_ratio: fresh_incoming.and_then(|t| t.metrics.packet_loss_ratio),
+            buffer_depth_ms: self.receive_slot.buffered_ms(),
+            packets_received: fresh_incoming
+                .map(|t| t.metrics.packets_received)
+                .unwrap_or(0),
+            overflow_drops: self.receive_slot.overflow_drops(),
+        };
+
         IosCoreSnapshot {
             local_device_id: self.local_device_id.as_str().to_string(),
             local_device_name: self.local_device_name.clone(),
@@ -1165,6 +1477,7 @@ impl IosAudioEngine {
             active_pairing,
             last_pairing_outcome,
             streaming,
+            receiving,
             last_error: self.last_error.clone(),
         }
     }
@@ -1207,7 +1520,8 @@ mod tests {
     use relay_transport::QuinnAudioTransport;
 
     use super::{
-        AudioIngestSlot, AudioPushOutcome, FRAME_SAMPLES_INTERLEAVED, IosAudioEngine, IosCoreConfig,
+        AudioIngestSlot, AudioPushOutcome, AudioReceiveSlot, FRAME_SAMPLES_INTERLEAVED,
+        IosAudioEngine, IosCoreConfig,
     };
 
     struct CountingSink {
@@ -1230,6 +1544,7 @@ mod tests {
     #[test]
     fn bonjour_txt_upsert_parses_windows_peer_and_ignores_self() {
         let slot = Arc::new(AudioIngestSlot::new());
+        let rx_slot = Arc::new(AudioReceiveSlot::new());
         let mut engine = IosAudioEngine::start(
             IosCoreConfig {
                 device_name: "Test iPhone".into(),
@@ -1239,6 +1554,7 @@ mod tests {
                 encrypted_transport: false,
             },
             slot,
+            rx_slot,
         )
         .expect("iOS engine should start");
 
@@ -1286,6 +1602,7 @@ mod tests {
     #[test]
     fn pairing_and_quic_opus_mic_stream_loopback_end_to_end() {
         let ios_slot = Arc::new(AudioIngestSlot::new());
+        let ios_rx_slot = Arc::new(AudioReceiveSlot::new());
         let mut ios = IosAudioEngine::start(
             IosCoreConfig {
                 device_name: "iPhone 16 Pro".into(),
@@ -1295,11 +1612,13 @@ mod tests {
                 encrypted_transport: false,
             },
             Arc::clone(&ios_slot),
+            ios_rx_slot,
         )
         .expect("iOS engine should start");
 
         // Second engine simulates the paired Windows peer for pairing handshake.
         let pc_slot = Arc::new(AudioIngestSlot::new());
+        let pc_rx_slot = Arc::new(AudioReceiveSlot::new());
         let mut pc = IosAudioEngine::start(
             IosCoreConfig {
                 device_name: "Windows PC".into(),
@@ -1309,6 +1628,7 @@ mod tests {
                 encrypted_transport: false,
             },
             pc_slot,
+            pc_rx_slot,
         )
         .expect("simulated PC engine should start");
 
@@ -1433,5 +1753,36 @@ mod tests {
             received += 1;
         }
         assert_eq!(received, 20);
+    }
+
+    #[test]
+    fn receive_slot_prebuffers_scales_gain_and_pulls_pc_audio_nonblocking() {
+        let rx_slot = AudioReceiveSlot::new();
+        rx_slot.set_enabled(true);
+        rx_slot.set_gain(0.5);
+
+        let frame = vec![0.8f32; FRAME_SAMPLES_INTERLEAVED];
+        // Push 3 frames (15 ms) -> still pre-buffering, pull yields silence.
+        for _ in 0..3 {
+            assert!(rx_slot.push_interleaved_stereo(&frame));
+        }
+        let mut out = vec![0.0f32; FRAME_SAMPLES_INTERLEAVED];
+        assert_eq!(rx_slot.pull_interleaved_f32(&mut out), 0);
+
+        // 4th frame reaches 20 ms pre-buffer -> pull emits scaled 0.4 samples cleanly.
+        assert!(rx_slot.push_interleaved_stereo(&frame));
+        assert_eq!(
+            rx_slot.pull_interleaved_f32(&mut out),
+            FRAME_SAMPLES_INTERLEAVED
+        );
+        assert!((out[0] - 0.4).abs() < 1e-4);
+
+        // Muting outputs zero while continuing to drain the ring buffer.
+        rx_slot.set_muted(true);
+        assert_eq!(
+            rx_slot.pull_interleaved_f32(&mut out),
+            FRAME_SAMPLES_INTERLEAVED
+        );
+        assert!(out.iter().all(|&s| s == 0.0));
     }
 }

@@ -146,8 +146,25 @@ final class AirRelayCoreBridge {
         _ = airrelay_ios_set_test_tone_enabled(handle, enabled)
     }
 
+    func setPlaybackEnabled(_ enabled: Bool) {
+        _ = airrelay_ios_set_playback_enabled(handle, enabled)
+    }
+
+    func setPlaybackMuted(_ muted: Bool) {
+        _ = airrelay_ios_set_playback_muted(handle, muted)
+    }
+
+    func setPlaybackGain(_ gain: Float) {
+        _ = airrelay_ios_set_playback_gain(handle, gain)
+    }
+
     /// Hot-path audio sample push. Safe to invoke from the audio capture queue; never blocks.
     func pushInterleavedAudio(samples: UnsafePointer<Float>, sampleCount: Int) {
         _ = airrelay_ios_push_audio_f32(handle, samples, sampleCount)
+    }
+
+    /// Hot-path incoming PC audio sample pull. Safe to invoke from CoreAudio output render thread; never blocks.
+    func pullInterleavedAudio(into outSamples: UnsafeMutablePointer<Float>, maxSamples: Int) -> Int {
+        airrelay_ios_pull_audio_f32(handle, outSamples, maxSamples)
     }
 }
