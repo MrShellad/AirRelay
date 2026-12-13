@@ -213,13 +213,73 @@ enum AudioBitratePreset: UInt16, CaseIterable, Identifiable {
 
     var id: UInt16 { rawValue }
 
+    var shortLabel: String {
+        switch self {
+        case .opus64: return "64k"
+        case .opus128: return "128k"
+        case .opus192: return "192k"
+        case .opus320: return "320k"
+        case .losslessPcm: return "PCM"
+        }
+    }
+
     var label: String {
         switch self {
-        case .opus64: return "64 kbps (省流)"
-        case .opus128: return "128 kbps (标准)"
-        case .opus192: return "192 kbps (高音质)"
-        case .opus320: return "320 kbps (极高)"
+        case .opus64: return "64 kbps"
+        case .opus128: return "128 kbps"
+        case .opus192: return "192 kbps"
+        case .opus320: return "320 kbps"
         case .losslessPcm: return "无损 PCM"
         }
     }
+}
+
+enum AppTab: String, CaseIterable, Identifiable {
+    case stream
+    case devices
+    case status
+    case settings
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .stream: return "推流"
+        case .devices: return "设备"
+        case .status: return "状态"
+        case .settings: return "设置"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .stream: return "waveform"
+        case .devices: return "desktopcomputer"
+        case .status: return "waveform.path.ecg"
+        case .settings: return "gearshape"
+        }
+    }
+}
+
+enum AppAppearanceMode: String, CaseIterable, Identifiable {
+    case system
+    case dark
+    case light
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .dark: return "深色"
+        case .light: return "浅色"
+        }
+    }
+}
+
+struct IosEventLogEntry: Identifiable, Equatable {
+    let id = UUID()
+    let timestamp: String
+    let message: String
+    let isWarning: Bool
 }

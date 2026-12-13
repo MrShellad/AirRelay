@@ -53,6 +53,8 @@ private final class RemoteIOCaptureState {
     var renderErrors: UInt64 = 0
     var firstCallbackTime: CFAbsoluteTime = 0
     var lastCallbackTime: CFAbsoluteTime = 0
+    var inputGain: Float = 1.0
+    var isMuted: Bool = false
 
     init(maxFrames: Int, onSamples: @escaping MicrophoneCaptureService.SamplesHandler) {
         self.maxFrames = maxFrames
@@ -99,8 +101,9 @@ private func remoteIOInputCallback(
 
     let mono = state.monoBuffer
     let stereo = state.stereoBuffer
+    let gain: Float = state.isMuted ? 0.0 : state.inputGain
     for i in 0..<frameCount {
-        let s = mono[i]
+        let s = max(-1.0, min(1.0, mono[i] * gain))
         stereo[i * 2] = s
         stereo[i * 2 + 1] = s
     }
@@ -132,6 +135,8 @@ final class MicrophoneCaptureService {
 
     private var audioUnit: AudioComponentInstance?
     private var captureState: RemoteIOCaptureState?
+    private var pendingInputGain: Float = 1.0
+    private var pendingMuted: Bool = false
     private var hardwareSampleRateHz: Double = 0
     private var hardwareBufferMs: Double = 0
     private var interruptionObserver: NSObjectProtocol?
@@ -141,6 +146,17 @@ final class MicrophoneCaptureService {
 
     deinit {
         stop()
+    }
+
+    func setInputGain(_ gain: Float) {
+        let clamped = max(0.0, min(gain, 2.0))
+        pendingInputGain = clamped
+        captureState?.inputGain = clamped
+    }
+
+    func setMuted(_ muted: Bool) {
+        pendingMuted = muted
+        captureState?.isMuted = muted
     }
 
     func diagnosticsSnapshot() -> MicrophoneCaptureDiagnostics {
@@ -280,6 +296,8 @@ final class MicrophoneCaptureService {
 
             let state = RemoteIOCaptureState(maxFrames: Self.maxFramesPerSlice, onSamples: onSamples)
             state.audioUnit = au
+            state.inputGain = pendingInputGain
+            state.isMuted = pendingMuted
 
             var callbackStruct = AURenderCallbackStruct(
                 inputProc: remoteIOInputCallback,

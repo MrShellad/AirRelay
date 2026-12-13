@@ -1,0 +1,269 @@
+import SwiftUI
+
+/// Tab 3: Status ("状态") — real-time link telemetry, RemoteIO capture diagnostics, permissions, and live logs.
+struct StatusTabView: View {
+    @ObservedObject var coordinator: AirRelayCoordinator
+
+    var body: some View {
+        let streaming = coordinator.snapshot?.streaming ?? .empty
+        let cap = coordinator.captureDiagnostics
+
+        VStack(spacing: 18) {
+            telemetryOverviewCard(streaming: streaming)
+            captureDiagnosticsSection(streaming: streaming, cap: cap)
+            permissionChecklistSection
+            eventLogSection
+        }
+    }
+
+    private func telemetryOverviewCard(streaming: IosStreamingStatus) -> some View {
+        HIGCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Text("实时链路遥测")
+                        .font(.headline)
+                    Spacer()
+                    HIGBadgePill(
+                        text: streaming.encryptedTransport ? "QUIC Datagram" : "LAN UDP",
+                        foreground: .cyan,
+                        background: Color.cyan.opacity(0.15)
+                    )
+                }
+
+                HStack(spacing: 8) {
+                    statTile(
+                        title: "单程延迟",
+                        value: streaming.latencyMs.map { "\($0) ms" } ?? "—",
+                        tint: streaming.latencyMs == nil ? .secondary : .green
+                    )
+                    statTile(
+                        title: "实时码率",
+                        value: streaming.measuredBitrateBps.map { "\($0 / 1000) kbps" } ?? "—",
+                        tint: .primary
+                    )
+                    statTile(
+                        title: "发送丢弃帧",
+                        value: "\(streaming.droppedTxFrames)",
+                        tint: streaming.droppedTxFrames == 0 ? Color.accentColor : .orange
+                    )
+                }
+
+                HIGCardDivider()
+
+                HStack(spacing: 8) {
+                    Text("当前活动管线")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(pipelineDescription(streaming: streaming))
+                        .font(.caption.monospaced().weight(.medium))
+                        .foregroundStyle(.cyan)
+                        .lineLimit(1)
+                }
+            }
+        }
+    }
+
+    private func statTile(title: String, value: String, tint: Color) -> some View {
+        VStack(spacing: 5) {
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Text(value)
+                .font(.subheadline.bold().monospacedDigit())
+                .foregroundStyle(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 10)
+        .padding(.horizontal, 6)
+        .background(
+            Color(.tertiarySystemFill).opacity(0.7),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+    }
+
+    private func captureDiagnosticsSection(
+        streaming: IosStreamingStatus,
+        cap: MicrophoneCaptureDiagnostics
+    ) -> some View {
+        VStack(spacing: 8) {
+            HIGSectionHeader("音频引擎与调试") {
+                Button {
+                    coordinator.copyDiagnosticsReport()
+                } label: {
+                    Label(
+                        coordinator.copiedDiagnosticsNotice ? "已复制" : "复制报告",
+                        systemImage: coordinator.copiedDiagnosticsNotice ? "checkmark.circle.fill" : "doc.on.doc"
+                    )
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color.accentColor)
+                }
+            }
+
+            HIGCard(padding: 0) {
+                VStack(spacing: 0) {
+                    diagnosticRow(title: "采集引擎", value: cap.backend)
+                    HIGCardDivider().padding(.leading, 16)
+                    diagnosticRow(
+                        title: "硬件采样 / 缓冲",
+                        value: cap.hardwareSampleRateHz > 0
+                            ? "\(Int(cap.hardwareSampleRateHz)) Hz · \(String(format: "%.1f", cap.hardwareBufferMs)) ms"
+                            : "待推流"
+                    )
+                    HIGCardDivider().padding(.leading, 16)
+                    diagnosticRow(
+                        title: "回调帧数 / 平均间隔",
+                        value: cap.callbackCount > 0
+                            ? "\(cap.lastFrameCount) 帧 · \(String(format: "%.1f", cap.avgCallbackIntervalMs)) ms"
+                            : "—"
+                    )
+                    HIGCardDivider().padding(.leading, 16)
+                    diagnosticRow(
+                        title: "已发包 / 入队帧 / 渲染错",
+                        value: "\(streaming.packetsSent) / \(streaming.pushedFrames) / \(cap.renderErrors)"
+                    )
+
+                    if streaming.active {
+                        HIGCardDivider().padding(.leading, 16)
+                        Toggle(isOn: Binding(
+                            get: { coordinator.testToneEnabled },
+                            set: { coordinator.updateTestToneEnabled($0) }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("440Hz 纯音调试源")
+                                    .font(.subheadline.weight(.medium))
+                                Text("绕开麦克风发送标准正弦波，用于快速二分排查")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .tint(.cyan)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+                    }
+                }
+            }
+        }
+    }
+
+    private var permissionChecklistSection: some View {
+        VStack(spacing: 8) {
+            HIGSectionHeader("系统权限与路由自检清单")
+
+            HIGCard(padding: 0) {
+                VStack(spacing: 0) {
+                    HStack(spacing: 8) {
+                        Text("麦克风采集权限")
+                            .font(.subheadline)
+                        Spacer()
+                        if coordinator.micPermission == .denied {
+                            Button("前往设置") {
+                                coordinator.openSystemSettings()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.red)
+                        } else {
+                            HIGBadgePill(
+                                text: coordinator.micPermission.label,
+                                foreground: coordinator.micPermission == .granted ? .green : .secondary,
+                                background: (coordinator.micPermission == .granted ? Color.green : Color.secondary).opacity(0.15)
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+
+                    HIGCardDivider().padding(.leading, 16)
+
+                    HStack(spacing: 8) {
+                        Text("后台音频会话 (AVAudioSession)")
+                            .font(.subheadline)
+                            .lineLimit(1)
+                        Spacer()
+                        HIGBadgePill(
+                            text: "MixWithOthers",
+                            foreground: .green,
+                            background: Color.green.opacity(0.15)
+                        )
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+
+                    HIGCardDivider().padding(.leading, 16)
+
+                    HStack(spacing: 8) {
+                        Text("局域网 Bonjour 广播")
+                            .font(.subheadline)
+                        Spacer()
+                        HIGBadgePill(
+                            text: coordinator.bonjourPublishing ? "已发布 · _airrelay._udp" : "未就绪",
+                            foreground: coordinator.bonjourPublishing ? .green : .orange,
+                            background: (coordinator.bonjourPublishing ? Color.green : Color.orange).opacity(0.15)
+                        )
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                }
+            }
+        }
+    }
+
+    private var eventLogSection: some View {
+        VStack(spacing: 8) {
+            HIGSectionHeader("实时事件诊断日志") {
+                Button("清空") {
+                    coordinator.clearEventLogs()
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Color.accentColor)
+            }
+
+            HIGCard(padding: 14) {
+                if coordinator.eventLogs.isEmpty {
+                    Text("暂无事件日志")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                } else {
+                    VStack(alignment: .leading, spacing: 7) {
+                        ForEach(coordinator.eventLogs.prefix(20)) { entry in
+                            HStack(alignment: .top, spacing: 8) {
+                                Text(entry.timestamp)
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(entry.isWarning ? .orange : .cyan)
+                                Text(entry.message)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(entry.isWarning ? .orange : .secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func diagnosticRow(title: String, value: String) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.subheadline)
+            Spacer()
+            Text(value)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+    }
+
+    private func pipelineDescription(streaming: IosStreamingStatus) -> String {
+        if !streaming.active {
+            return "待机中 · \(coordinator.selectedBitrate.label)"
+        }
+        let source = streaming.testToneEnabled ? "440Hz 纯音" : "RemoteIO 48kHz"
+        let codec = streaming.codec ?? coordinator.selectedBitrate.shortLabel
+        return "\(source) · \(codec)"
+    }
+}
