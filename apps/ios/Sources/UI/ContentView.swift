@@ -1,12 +1,79 @@
 import SwiftUI
 
-/// Root Apple HIG iOS shell using Apple's native `TabView` and `NavigationStack` so iOS 26+
-/// automatically renders native Liquid Glass tab bars and toolbars while iOS 16–18 renders
-/// native translucent system chrome.
+/// Root Apple HIG iOS shell built strictly with Apple's native `TabView`, `Tab`, and `NavigationStack`.
+/// When compiled with Xcode 26 (`iPhoneOS26` SDK), iOS 26 automatically renders the system
+/// Liquid Glass floating island tab bar and scroll-reactive minimization without any custom tab bar.
 struct ContentView: View {
     @ObservedObject var coordinator: AirRelayCoordinator
 
     var body: some View {
+        rootTabView
+            .onChange(of: coordinator.currentTab) { _ in
+                coordinator.notifyTabSelected()
+            }
+            .preferredColorScheme(coordinator.preferredColorScheme)
+            .sheet(item: Binding(
+                get: { coordinator.snapshot?.activePairing },
+                set: { _ in }
+            )) { activePairing in
+                PairingSheetView(
+                    pairing: activePairing,
+                    onConfirm: { coordinator.confirmPairing() },
+                    onReject: { coordinator.rejectPairing() }
+                )
+            }
+    }
+
+    @ViewBuilder
+    private var rootTabView: some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            modernTabView
+                .tabBarMinimizeBehavior(.onScrollDown)
+        } else if #available(iOS 18.0, *) {
+            modernTabView
+        } else {
+            legacyTabView
+        }
+        #else
+        if #available(iOS 18.0, *) {
+            modernTabView
+        } else {
+            legacyTabView
+        }
+        #endif
+    }
+
+    @available(iOS 18.0, *)
+    private var modernTabView: some View {
+        TabView(selection: $coordinator.currentTab) {
+            Tab(AppTab.stream.title, systemImage: AppTab.stream.symbolName, value: AppTab.stream) {
+                tabPage(for: .stream) {
+                    StreamTabView(coordinator: coordinator)
+                }
+            }
+
+            Tab(AppTab.devices.title, systemImage: AppTab.devices.symbolName, value: AppTab.devices) {
+                tabPage(for: .devices) {
+                    DevicesTabView(coordinator: coordinator)
+                }
+            }
+
+            Tab(AppTab.status.title, systemImage: AppTab.status.symbolName, value: AppTab.status) {
+                tabPage(for: .status) {
+                    StatusTabView(coordinator: coordinator)
+                }
+            }
+
+            Tab(AppTab.settings.title, systemImage: AppTab.settings.symbolName, value: AppTab.settings) {
+                tabPage(for: .settings) {
+                    SettingsTabView(coordinator: coordinator)
+                }
+            }
+        }
+    }
+
+    private var legacyTabView: some View {
         TabView(selection: $coordinator.currentTab) {
             tabPage(for: .stream) {
                 StreamTabView(coordinator: coordinator)
@@ -40,20 +107,6 @@ struct ContentView: View {
             }
             .tag(AppTab.settings)
         }
-        .onChange(of: coordinator.currentTab) { _ in
-            coordinator.notifyTabSelected()
-        }
-        .preferredColorScheme(coordinator.preferredColorScheme)
-        .sheet(item: Binding(
-            get: { coordinator.snapshot?.activePairing },
-            set: { _ in }
-        )) { activePairing in
-            PairingSheetView(
-                pairing: activePairing,
-                onConfirm: { coordinator.confirmPairing() },
-                onReject: { coordinator.rejectPairing() }
-            )
-        }
     }
 
     @ViewBuilder
@@ -79,7 +132,7 @@ struct ContentView: View {
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
             .refreshable {
                 coordinator.refreshDiscovery()
-                coordinator.refreshInputDevices()
+                coordinator.refreshInputDevices(configureSessionIfNeeded: false)
             }
             .navigationTitle(tab.title)
             .navigationBarTitleDisplayMode(.large)

@@ -32,7 +32,7 @@ on:
 jobs:
   build-ios:
     name: Build iOS (${{ inputs.build_mode || 'unsigned-ipa' }})
-    runs-on: macos-15
+    runs-on: macos-26
     env:
       BUILD_MODE: ${{ inputs.build_mode || 'unsigned-ipa' }}
       CONFIGURATION: ${{ inputs.configuration || 'Release' }}
@@ -41,6 +41,11 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Print Xcode & iOS SDK version
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos || true
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable

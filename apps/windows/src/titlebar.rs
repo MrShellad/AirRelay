@@ -146,7 +146,7 @@ impl DesktopView {
                     .items_center()
                     .gap_3()
                     .window_control_area(WindowControlArea::Drag)
-                    .child(img(app_logo_image()).size(px(26.0)).rounded(px(radius::MD)))
+                    .child(img(app_logo_image()).size(px(28.0)))
                     .child(
                         div()
                             .flex()

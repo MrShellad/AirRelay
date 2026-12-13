@@ -134,6 +134,18 @@ struct StatusTabView: View {
                             ? "\(receiving.bufferDepthMs) ms / \(receiving.packetsReceived) / \(receiving.overflowDrops)"
                             : "未开启"
                     )
+                    HIGCardDivider().padding(.leading, 16)
+                    diagnosticRow(
+                        title: "播放回调 / 有效帧 / 启动耗时",
+                        value: coordinator.playbackDiagnostics.running
+                            ? "\(coordinator.playbackDiagnostics.callbackCount) / \(coordinator.playbackDiagnostics.nonSilentCallbacks) / \(coordinator.playbackDiagnostics.startDurationMs) ms"
+                            : "未运行"
+                    )
+                    HIGCardDivider().padding(.leading, 16)
+                    diagnosticRow(
+                        title: "主线程轮询 / 路由变更次数",
+                        value: "\(String(format: "%.1f", coordinator.lastPollDurationMs)) ms / \(coordinator.routeChangeCount)"
+                    )
 
                     if streaming.active {
                         HIGCardDivider().padding(.leading, 16)

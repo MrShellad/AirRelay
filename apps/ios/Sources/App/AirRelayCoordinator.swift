@@ -18,7 +18,7 @@ enum MicPermissionState: Equatable {
 }
 
 /// Application orchestration layer connecting Apple HIG SwiftUI views, Rust core bridge,
-/// native Bonjour discovery, and low-latency `RemoteIO` microphone capture.
+/// native Bonjour discovery, low-latency `RemoteIO` mic capture, and PC audio playback.
 @MainActor
 final class AirRelayCoordinator: ObservableObject {
     @Published var currentTab: AppTab = .stream
@@ -26,6 +26,9 @@ final class AirRelayCoordinator: ObservableObject {
     @Published private(set) var bonjourPublishing = false
     @Published private(set) var micPermission: MicPermissionState = .undetermined
     @Published private(set) var captureDiagnostics: MicrophoneCaptureDiagnostics = .idle
+    @Published private(set) var playbackDiagnostics: AudioPlaybackDiagnostics = .idle
+    @Published private(set) var routeChangeCount: UInt64 = 0
+    @Published private(set) var lastPollDurationMs: Double = 0
     @Published private(set) var availableInputDevices: [AudioInputDeviceOption] = []
     @Published private(set) var selectedInputDeviceId: String?
     @Published private(set) var waveformHistory: [Float] = Array(repeating: 0, count: 32)
@@ -46,18 +49,31 @@ final class AirRelayCoordinator: ObservableObject {
     @Published var copiedDiagnosticsNotice: Bool = false
     @Published var isRefreshingDiscovery: Bool = false
 
-    private static let encryptedTransportDefaultsKey = "airrelay.encrypted_transport"
-    private static let selectedTargetDefaultsKey = "airrelay.selected_target_device_id"
-    private static let hapticsDefaultsKey = "airrelay.haptics_enabled"
-    private static let appearanceDefaultsKey = "airrelay.appearance_mode"
-    private static let maxEventLogEntries = 80
+    private enum DefaultsKey {
+        static let encryptedTransport = "airrelay.encrypted_transport"
+        static let selectedTarget = "airrelay.selected_target_device_id"
+        static let selectedBitrate = "airrelay.selected_bitrate_kbps"
+        static let micEnabled = "airrelay.mic_enabled"
+        static let micGainPercent = "airrelay.mic_gain_percent"
+        static let selectedInputDevice = "airrelay.selected_input_device_id"
+        static let playbackEnabled = "airrelay.playback_enabled"
+        static let playbackMuted = "airrelay.playback_muted"
+        static let playbackGainPercent = "airrelay.playback_gain_percent"
+        static let hapticsEnabled = "airrelay.haptics_enabled"
+        static let appearanceMode = "airrelay.appearance_mode"
+    }
 
+    private static let maxEventLogEntries = 80
     private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
         return formatter
     }()
 
+    private let audioControlQueue = DispatchQueue(
+        label: "com.airrelay.ios.audio-control",
+        qos: .userInitiated
+    )
     private var bridge: AirRelayCoreBridge?
     private let bonjour = BonjourDiscoveryService()
     private let micCapture = MicrophoneCaptureService()
@@ -65,23 +81,16 @@ final class AirRelayCoordinator: ObservableObject {
     private var routeObserver: NSObjectProtocol?
     private var pollTimer: Timer?
     private var isMicCapturing = false
+    private var isPlaybackTransitioning = false
+    private var desiredPlaybackRunning = false
     private var knownDiscoveredIds: Set<String> = []
     private var lastObservedPairingOutcome: String?
 
     init() {
-        let defaults = UserDefaults.standard
-        encryptedTransport = defaults.bool(forKey: Self.encryptedTransportDefaultsKey)
-        selectedTargetDeviceId = defaults.string(forKey: Self.selectedTargetDefaultsKey)
-        if defaults.object(forKey: Self.hapticsDefaultsKey) != nil {
-            hapticsEnabled = defaults.bool(forKey: Self.hapticsDefaultsKey)
-        }
-        if let rawMode = defaults.string(forKey: Self.appearanceDefaultsKey),
-           let parsedMode = AppAppearanceMode(rawValue: rawMode) {
-            appearanceMode = parsedMode
-        }
-
+        loadPersistedPreferences()
         refreshMicPermissionState()
-        refreshInputDevices()
+        refreshInputDevices(configureSessionIfNeeded: true)
+        restoreSelectedInputDevice()
         installGlobalRouteObserver()
         startEngine()
     }
@@ -94,6 +103,48 @@ final class AirRelayCoordinator: ObservableObject {
         audioPlayback.stop(deactivateSession: false)
         micCapture.stop(deactivateSession: false)
         bonjour.stop()
+    }
+
+    private func loadPersistedPreferences() {
+        let defaults = UserDefaults.standard
+        encryptedTransport = defaults.bool(forKey: DefaultsKey.encryptedTransport)
+        selectedTargetDeviceId = defaults.string(forKey: DefaultsKey.selectedTarget)
+        selectedInputDeviceId = defaults.string(forKey: DefaultsKey.selectedInputDevice)
+
+        if defaults.object(forKey: DefaultsKey.selectedBitrate) != nil {
+            let raw = UInt16(clamping: defaults.integer(forKey: DefaultsKey.selectedBitrate))
+            selectedBitrate = AudioBitratePreset(rawValue: raw) ?? .opus128
+        }
+        if defaults.object(forKey: DefaultsKey.micEnabled) != nil {
+            micEnabled = defaults.bool(forKey: DefaultsKey.micEnabled)
+        }
+        if defaults.object(forKey: DefaultsKey.micGainPercent) != nil {
+            micGainPercent = max(0.0, min(defaults.double(forKey: DefaultsKey.micGainPercent), 150.0))
+        }
+        if defaults.object(forKey: DefaultsKey.playbackEnabled) != nil {
+            playbackEnabled = defaults.bool(forKey: DefaultsKey.playbackEnabled)
+        }
+        if defaults.object(forKey: DefaultsKey.playbackMuted) != nil {
+            playbackMuted = defaults.bool(forKey: DefaultsKey.playbackMuted)
+        }
+        if defaults.object(forKey: DefaultsKey.playbackGainPercent) != nil {
+            playbackGainPercent = max(0.0, min(defaults.double(forKey: DefaultsKey.playbackGainPercent), 150.0))
+        }
+        if defaults.object(forKey: DefaultsKey.hapticsEnabled) != nil {
+            hapticsEnabled = defaults.bool(forKey: DefaultsKey.hapticsEnabled)
+        }
+        if let rawMode = defaults.string(forKey: DefaultsKey.appearanceMode),
+           let parsedMode = AppAppearanceMode(rawValue: rawMode) {
+            appearanceMode = parsedMode
+        }
+    }
+
+    private func restoreSelectedInputDevice() {
+        guard let savedId = selectedInputDeviceId,
+              let option = availableInputDevices.first(where: { $0.id == savedId }) else {
+            return
+        }
+        try? micCapture.selectInputDevice(option)
     }
 
     var selectedInputDeviceName: String {
@@ -174,11 +225,19 @@ final class AirRelayCoordinator: ObservableObject {
             let coreBridge = try AirRelayCoreBridge(config: config)
             self.bridge = coreBridge
 
+            // Push all restored UserDefaults preferences into Rust BEFORE the first pollSnapshot().
+            coreBridge.setBitrateKbps(selectedBitrate.rawValue)
+            coreBridge.setEncryptedTransport(encryptedTransport)
+            coreBridge.setPlaybackEnabled(playbackEnabled)
+            coreBridge.setPlaybackMuted(playbackMuted)
+            coreBridge.setPlaybackGain(Float(playbackGainPercent / 100.0))
+
             if let initial = coreBridge.pollSnapshot() {
                 self.snapshot = initial
-                self.selectedBitrate = AudioBitratePreset(rawValue: initial.streaming.bitrateKbps) ?? .opus128
                 syncSelectedTarget(from: initial.pairedDevices)
-                appendLog("Rust 传输核心就绪，监听端口 \(initial.servicePort)（UDP 免加密端口 \(initial.servicePort + 1000)）")
+                appendLog(
+                    "核心就绪 端口 \(initial.servicePort) · 已加载 \(initial.pairedDevices.count) 台已配对设备 · \(selectedBitrate.shortLabel)"
+                )
                 startBonjour(with: initial)
             }
 
@@ -186,7 +245,7 @@ final class AirRelayCoordinator: ObservableObject {
             micCapture.setMuted(!micEnabled)
             micCapture.onInputsChanged = { [weak self] in
                 Task { @MainActor in
-                    self?.refreshInputDevices()
+                    self?.refreshInputDevices(configureSessionIfNeeded: false)
                 }
             }
             micCapture.onInterrupted = { [weak self] reason in
@@ -196,6 +255,10 @@ final class AirRelayCoordinator: ObservableObject {
                     self.bannerError = reason
                     self.appendLog(reason, isWarning: true)
                 }
+            }
+
+            if playbackEnabled {
+                syncPlaybackEngineAsync(wantEnabled: true, bridge: coreBridge)
             }
 
             pollTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -245,17 +308,20 @@ final class AirRelayCoordinator: ObservableObject {
     }
 
     private func pollTick() {
+        let tickStart = CFAbsoluteTimeGetCurrent()
         guard let bridge, let next = bridge.pollSnapshot() else { return }
-        snapshot = next
+        if snapshot != next {
+            snapshot = next
+        }
 
         syncSelectedTarget(from: next.pairedDevices)
 
         if let preset = AudioBitratePreset(rawValue: next.streaming.bitrateKbps),
            preset != selectedBitrate {
             selectedBitrate = preset
+            UserDefaults.standard.set(Int(preset.rawValue), forKey: DefaultsKey.selectedBitrate)
         }
 
-        // Log newly discovered LAN peers once.
         for peer in next.discoveredPeers {
             if knownDiscoveredIds.insert(peer.deviceId).inserted {
                 appendLog("mDNS 发现局域网设备：\(peer.deviceName) (\(peer.address))")
@@ -266,7 +332,6 @@ final class AirRelayCoordinator: ObservableObject {
             appendLog(outcome)
         }
 
-        // Release microphone hardware immediately if Rust stopped streaming (e.g. remote unpair).
         if isMicCapturing && !next.streaming.active {
             micCapture.stop(deactivateSession: !audioPlayback.isRunning)
             isMicCapturing = false
@@ -276,23 +341,42 @@ final class AirRelayCoordinator: ObservableObject {
             testToneEnabled = false
         }
 
-        // Sync PC-to-iPhone playback engine when toggled locally or remotely from desktop.
-        if next.receiving.enabled != playbackEnabled {
-            playbackEnabled = next.receiving.enabled
+        // Sync PC-to-iPhone playback state when changed remotely from desktop.
+        if !isPlaybackTransitioning {
+            if next.receiving.enabled != playbackEnabled {
+                playbackEnabled = next.receiving.enabled
+                UserDefaults.standard.set(next.receiving.enabled, forKey: DefaultsKey.playbackEnabled)
+            }
+            if next.receiving.muted != playbackMuted {
+                playbackMuted = next.receiving.muted
+                UserDefaults.standard.set(next.receiving.muted, forKey: DefaultsKey.playbackMuted)
+            }
+            if next.receiving.enabled != audioPlayback.isRunning {
+                syncPlaybackEngineAsync(wantEnabled: next.receiving.enabled, bridge: bridge)
+            }
         }
-        if next.receiving.muted != playbackMuted {
-            playbackMuted = next.receiving.muted
+
+        let nextCapDiag = isMicCapturing ? micCapture.diagnosticsSnapshot() : .idle
+        if captureDiagnostics != nextCapDiag {
+            captureDiagnostics = nextCapDiag
         }
-        syncPlaybackEngine(wantEnabled: next.receiving.enabled, bridge: bridge)
+        let nextPbDiag = audioPlayback.diagnosticsSnapshot()
+        if playbackDiagnostics != nextPbDiag {
+            playbackDiagnostics = nextPbDiag
+        }
 
-        captureDiagnostics = isMicCapturing ? micCapture.diagnosticsSnapshot() : .idle
-
-        // Push real peak level into rolling 32-bar voiceprint visualizer.
         let livePeak: Float = next.streaming.active
             ? max(next.streaming.levelL, next.streaming.levelR)
             : 0.0
-        waveformHistory.removeFirst()
-        waveformHistory.append(livePeak)
+        if next.streaming.active || waveformHistory.contains(where: { $0 > 0.001 }) {
+            waveformHistory.removeFirst()
+            waveformHistory.append(livePeak)
+        }
+
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - tickStart) * 1000.0
+        if abs(lastPollDurationMs - elapsedMs) >= 0.2 {
+            lastPollDurationMs = elapsedMs
+        }
     }
 
     private func syncSelectedTarget(from paired: [IosPairedDevice]) {
@@ -300,18 +384,20 @@ final class AirRelayCoordinator: ObservableObject {
            paired.contains(where: { $0.deviceId == current }) {
             return
         }
-        selectedTargetDeviceId = paired.first?.deviceId
-        UserDefaults.standard.set(selectedTargetDeviceId, forKey: Self.selectedTargetDefaultsKey)
+        let fallback = paired.first?.deviceId
+        if selectedTargetDeviceId != fallback {
+            selectedTargetDeviceId = fallback
+            UserDefaults.standard.set(fallback, forKey: DefaultsKey.selectedTarget)
+        }
     }
 
     func selectTargetDevice(_ deviceId: String) {
         triggerHaptic(.light)
         selectedTargetDeviceId = deviceId
-        UserDefaults.standard.set(deviceId, forKey: Self.selectedTargetDefaultsKey)
+        UserDefaults.standard.set(deviceId, forKey: DefaultsKey.selectedTarget)
         if let name = snapshot?.pairedDevices.first(where: { $0.deviceId == deviceId })?.displayName {
             appendLog("已切换推送目标至：\(name)")
         }
-        // If already streaming to another PC, seamlessly switch the stream to the newly selected target.
         if snapshot?.streaming.active == true && snapshot?.streaming.targetDeviceId != deviceId {
             startMicStream(to: deviceId)
         }
@@ -414,6 +500,7 @@ final class AirRelayCoordinator: ObservableObject {
     func updateBitrate(_ preset: AudioBitratePreset) {
         triggerHaptic(.light)
         selectedBitrate = preset
+        UserDefaults.standard.set(Int(preset.rawValue), forKey: DefaultsKey.selectedBitrate)
         bridge?.setBitrateKbps(preset.rawValue)
         appendLog("音频编码已设为：\(preset.label)")
         pollTick()
@@ -422,7 +509,7 @@ final class AirRelayCoordinator: ObservableObject {
     func updateEncryptedTransport(_ enabled: Bool) {
         triggerHaptic(.light)
         encryptedTransport = enabled
-        UserDefaults.standard.set(enabled, forKey: Self.encryptedTransportDefaultsKey)
+        UserDefaults.standard.set(enabled, forKey: DefaultsKey.encryptedTransport)
         bridge?.setEncryptedTransport(enabled)
         appendLog(enabled ? "已开启局域网加密传输 (QUIC TLS 1.3)" : "已切换为免加密局域网 UDP 直连")
         pollTick()
@@ -431,6 +518,7 @@ final class AirRelayCoordinator: ObservableObject {
     func updateMicEnabled(_ enabled: Bool) {
         triggerHaptic(.light)
         micEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: DefaultsKey.micEnabled)
         micCapture.setMuted(!enabled)
         appendLog(enabled ? "麦克风采集通道已开启" : "麦克风采集已静音")
     }
@@ -438,16 +526,22 @@ final class AirRelayCoordinator: ObservableObject {
     func updateMicGainPercent(_ value: Double) {
         let clamped = max(0.0, min(value, 150.0))
         micGainPercent = clamped
+        UserDefaults.standard.set(clamped, forKey: DefaultsKey.micGainPercent)
         micCapture.setInputGain(Float(clamped / 100.0))
     }
 
-    func refreshInputDevices() {
-        availableInputDevices = micCapture.availableInputDevices()
+    func refreshInputDevices(configureSessionIfNeeded: Bool = false) {
+        let latest = micCapture.availableInputDevices(configureSessionIfNeeded: configureSessionIfNeeded)
+        if availableInputDevices != latest {
+            availableInputDevices = latest
+        }
         if let activeId = micCapture.currentInputDeviceID(),
-           availableInputDevices.contains(where: { $0.id == activeId }) {
-            selectedInputDeviceId = activeId
-        } else if selectedInputDeviceId == nil || !availableInputDevices.contains(where: { $0.id == selectedInputDeviceId }) {
-            selectedInputDeviceId = availableInputDevices.first?.id
+           latest.contains(where: { $0.id == activeId }) {
+            if selectedInputDeviceId != activeId {
+                selectedInputDeviceId = activeId
+            }
+        } else if selectedInputDeviceId == nil || !latest.contains(where: { $0.id == selectedInputDeviceId }) {
+            selectedInputDeviceId = latest.first?.id
         }
     }
 
@@ -457,15 +551,15 @@ final class AirRelayCoordinator: ObservableObject {
         do {
             try micCapture.selectInputDevice(option)
             selectedInputDeviceId = option.id
+            UserDefaults.standard.set(option.id, forKey: DefaultsKey.selectedInputDevice)
             appendLog("已切换输入麦克风：\(option.name)")
             if isMicCapturing, let bridge {
-                // Restart RemoteIO cleanly so hardware route & sample rate changes take effect immediately.
                 micCapture.stop(deactivateSession: false)
                 try micCapture.start { samplesPtr, sampleCount in
                     bridge.pushInterleavedAudio(samples: samplesPtr, sampleCount: sampleCount)
                 }
             }
-            refreshInputDevices()
+            refreshInputDevices(configureSessionIfNeeded: false)
         } catch {
             bannerError = error.localizedDescription
             appendLog("切换麦克风失败：\(error.localizedDescription)", isWarning: true)
@@ -475,17 +569,18 @@ final class AirRelayCoordinator: ObservableObject {
     func updatePlaybackEnabled(_ enabled: Bool) {
         triggerHaptic(.light)
         playbackEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: DefaultsKey.playbackEnabled)
         bridge?.setPlaybackEnabled(enabled)
         if let bridge {
-            syncPlaybackEngine(wantEnabled: enabled, bridge: bridge)
+            syncPlaybackEngineAsync(wantEnabled: enabled, bridge: bridge)
         }
-        appendLog(enabled ? "已开启接收电脑音频播放（扬声器 / 耳机）" : "已关闭接收电脑音频播放")
-        pollTick()
+        appendLog(enabled ? "正在开启接收电脑音频播放（后台线程初始化）..." : "正在关闭接收电脑音频播放...")
     }
 
     func updatePlaybackMuted(_ muted: Bool) {
         triggerHaptic(.light)
         playbackMuted = muted
+        UserDefaults.standard.set(muted, forKey: DefaultsKey.playbackMuted)
         bridge?.setPlaybackMuted(muted)
         appendLog(muted ? "电脑接收音频已静音" : "电脑接收音频已取消静音")
         pollTick()
@@ -494,23 +589,63 @@ final class AirRelayCoordinator: ObservableObject {
     func updatePlaybackGainPercent(_ value: Double) {
         let clamped = max(0.0, min(value, 150.0))
         playbackGainPercent = clamped
+        UserDefaults.standard.set(clamped, forKey: DefaultsKey.playbackGainPercent)
         bridge?.setPlaybackGain(Float(clamped / 100.0))
     }
 
-    private func syncPlaybackEngine(wantEnabled: Bool, bridge: AirRelayCoreBridge) {
-        if wantEnabled && !audioPlayback.isRunning {
-            do {
-                try audioPlayback.start { outPtr, maxSamples in
-                    bridge.pullInterleavedAudio(into: outPtr, maxSamples: maxSamples)
+    nonisolated private static func makePlaybackPullHandler(
+        bridge: AirRelayCoreBridge
+    ) -> AudioReceivePlaybackPort.PullSamplesHandler {
+        { outPtr, maxSamples in
+            bridge.pullInterleavedAudio(into: outPtr, maxSamples: maxSamples)
+        }
+    }
+
+    private func syncPlaybackEngineAsync(wantEnabled: Bool, bridge: AirRelayCoreBridge) {
+        desiredPlaybackRunning = wantEnabled
+        guard !isPlaybackTransitioning else { return }
+        isPlaybackTransitioning = true
+
+        let playback = audioPlayback
+        let shouldDeactivate = !isMicCapturing
+        let pullHandler = Self.makePlaybackPullHandler(bridge: bridge)
+
+        audioControlQueue.async { [weak self] in
+            var errorMessage: String?
+            var elapsedMs = 0
+            if wantEnabled {
+                let startTs = CFAbsoluteTimeGetCurrent()
+                do {
+                    try playback.start(pullSamples: pullHandler)
+                    elapsedMs = Int((CFAbsoluteTimeGetCurrent() - startTs) * 1000.0)
+                } catch {
+                    errorMessage = error.localizedDescription
                 }
-            } catch {
-                bannerError = error.localizedDescription
-                playbackEnabled = false
-                bridge.setPlaybackEnabled(false)
-                appendLog("启动 PC 音频播放失败：\(error.localizedDescription)", isWarning: true)
+            } else {
+                playback.stop(deactivateSession: shouldDeactivate)
             }
-        } else if !wantEnabled && audioPlayback.isRunning {
-            audioPlayback.stop(deactivateSession: !isMicCapturing)
+
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isPlaybackTransitioning = false
+                if let errorMessage {
+                    self.bannerError = errorMessage
+                    self.playbackEnabled = false
+                    UserDefaults.standard.set(false, forKey: DefaultsKey.playbackEnabled)
+                    bridge.setPlaybackEnabled(false)
+                    self.appendLog("启动 PC 音频播放失败：\(errorMessage)", isWarning: true)
+                } else if wantEnabled {
+                    self.appendLog("PC 音频播放已就绪（初始化耗时 \(elapsedMs) ms）")
+                } else {
+                    self.appendLog("PC 音频播放已停止")
+                }
+
+                // Reconcile if user toggled again while the previous audio-unit transition was in flight.
+                if self.desiredPlaybackRunning != playback.isRunning, errorMessage == nil {
+                    self.syncPlaybackEngineAsync(wantEnabled: self.desiredPlaybackRunning, bridge: bridge)
+                }
+                self.pollTick()
+            }
         }
     }
 
@@ -519,16 +654,23 @@ final class AirRelayCoordinator: ObservableObject {
             forName: AVAudioSession.routeChangeNotification,
             object: AVAudioSession.sharedInstance(),
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] notification in
+            let reasonRaw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
             Task { @MainActor in
-                self?.refreshInputDevices()
+                guard let self else { return }
+                self.routeChangeCount &+= 1
+                // Never call setCategory inside routeChangeNotification (prevents infinite feedback loop).
+                self.refreshInputDevices(configureSessionIfNeeded: false)
+                if self.routeChangeCount <= 5 || self.routeChangeCount.isMultiple(of: 10) {
+                    self.appendLog("系统音频路由变更 #\(self.routeChangeCount) (reason=\(reasonRaw))")
+                }
             }
         }
     }
 
     func updateHapticsEnabled(_ enabled: Bool) {
         hapticsEnabled = enabled
-        UserDefaults.standard.set(enabled, forKey: Self.hapticsDefaultsKey)
+        UserDefaults.standard.set(enabled, forKey: DefaultsKey.hapticsEnabled)
         if enabled {
             triggerHaptic(.light)
         }
@@ -537,7 +679,7 @@ final class AirRelayCoordinator: ObservableObject {
     func updateAppearanceMode(_ mode: AppAppearanceMode) {
         triggerHaptic(.light)
         appearanceMode = mode
-        UserDefaults.standard.set(mode.rawValue, forKey: Self.appearanceDefaultsKey)
+        UserDefaults.standard.set(mode.rawValue, forKey: DefaultsKey.appearanceMode)
     }
 
     /// Toggles 440 Hz pure sine wave test tone on an active stream to isolate mic vs network/PC.
@@ -587,7 +729,7 @@ final class AirRelayCoordinator: ObservableObject {
         guard let bridge else { return }
         bannerError = nil
         selectedTargetDeviceId = deviceId
-        UserDefaults.standard.set(deviceId, forKey: Self.selectedTargetDefaultsKey)
+        UserDefaults.standard.set(deviceId, forKey: DefaultsKey.selectedTarget)
 
         do {
             try bridge.startMicStream(deviceId: deviceId)
@@ -641,7 +783,9 @@ final class AirRelayCoordinator: ObservableObject {
     func copyDiagnosticsReport() {
         triggerHaptic(.light)
         let s = snapshot?.streaming ?? .empty
+        let r = snapshot?.receiving ?? .empty
         let cap = captureDiagnostics
+        let pb = playbackDiagnostics
         let report = """
         AirRelay iOS Diagnostics
         Device: \(snapshot?.localDeviceName ?? "—") (\(snapshot?.localDeviceId ?? "—"))
@@ -650,9 +794,12 @@ final class AirRelayCoordinator: ObservableObject {
         Status: \(s.statusLabel) | Encrypted: \(s.encryptedTransport) | TestTone: \(s.testToneEnabled)
         Codec: \(s.codec ?? "—") | TargetBitrate: \(s.bitrateKbps) kbps | Measured: \(s.measuredBitrateBps.map { "\($0 / 1000) kbps" } ?? "—")
         PacketsSent: \(s.packetsSent) | PushedFrames: \(s.pushedFrames) | DroppedTxFrames: \(s.droppedTxFrames)
-        Levels L/R: \(String(format: "%.3f / %.3f", s.levelL, s.levelR)) | MicGain: \(Int(micGainPercent))% | MicMuted: \(!micEnabled)
+        Levels L/R: \(String(format: "%.3f / %.3f", s.levelL, s.levelR)) | MicInput: \(selectedInputDeviceName) | Gain: \(Int(micGainPercent))% | Muted: \(!micEnabled)
         Capture: \(cap.backend) | HW \(Int(cap.hardwareSampleRateHz)) Hz / \(String(format: "%.2f", cap.hardwareBufferMs)) ms
-        Callbacks: \(cap.callbackCount) | LastFrames: \(cap.lastFrameCount) | AvgInterval: \(String(format: "%.2f", cap.avgCallbackIntervalMs)) ms | RenderErr: \(cap.renderErrors)
+        CaptureCB: \(cap.callbackCount) | LastFrames: \(cap.lastFrameCount) | AvgInterval: \(String(format: "%.2f", cap.avgCallbackIntervalMs)) ms | RenderErr: \(cap.renderErrors)
+        Playback: enabled=\(r.enabled) active=\(r.active) running=\(pb.running) startMs=\(pb.startDurationMs)
+        PlaybackCB: \(pb.callbackCount) | NonSilent: \(pb.nonSilentCallbacks) | LastFrames: \(pb.lastFrameCount) | BufMs: \(r.bufferDepthMs) | RxPkts: \(r.packetsReceived) | Overflows: \(r.overflowDrops)
+        MainThread: pollMs=\(String(format: "%.2f", lastPollDurationMs)) | routeChanges=\(routeChangeCount)
         """
         UIPasteboard.general.string = report
         copiedDiagnosticsNotice = true

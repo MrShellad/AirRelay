@@ -2,11 +2,29 @@ import AudioToolbox
 import AVFoundation
 import Foundation
 
+/// Live diagnostics for the PC-to-iPhone CoreAudio output unit (helps isolate UI lag or underruns).
+struct AudioPlaybackDiagnostics: Equatable {
+    let running: Bool
+    let callbackCount: UInt64
+    let nonSilentCallbacks: UInt64
+    let lastFrameCount: Int
+    let startDurationMs: Int
+
+    static let idle = AudioPlaybackDiagnostics(
+        running: false,
+        callbackCount: 0,
+        nonSilentCallbacks: 0,
+        lastFrameCount: 0,
+        startDurationMs: 0
+    )
+}
+
 /// Port boundary for playing back 48 kHz stereo audio received from a paired PC on iOS.
 protocol AudioReceivePlaybackPort: AnyObject {
-    typealias PullSamplesHandler = (UnsafeMutablePointer<Float>, Int) -> Int
+    typealias PullSamplesHandler = @Sendable (UnsafeMutablePointer<Float>, Int) -> Int
 
     var isRunning: Bool { get }
+    func diagnosticsSnapshot() -> AudioPlaybackDiagnostics
     func start(pullSamples: @escaping PullSamplesHandler) throws
     func stop(deactivateSession: Bool)
 }
@@ -27,6 +45,9 @@ enum AudioPlaybackError: LocalizedError {
 
 private final class RemoteIOPlaybackState {
     let pullSamples: AudioReceivePlaybackPort.PullSamplesHandler
+    var callbackCount: UInt64 = 0
+    var nonSilentCallbacks: UInt64 = 0
+    var lastFrameCount: Int = 0
 
     init(pullSamples: @escaping AudioReceivePlaybackPort.PullSamplesHandler) {
         self.pullSamples = pullSamples
@@ -53,7 +74,12 @@ private func remoteIOOutputCallback(
         return noErr
     }
     let floatPtr = rawData.assumingMemoryBound(to: Float.self)
-    _ = state.pullSamples(floatPtr, sampleCount)
+    let pulled = state.pullSamples(floatPtr, sampleCount)
+    state.callbackCount &+= 1
+    state.lastFrameCount = Int(inNumberFrames)
+    if pulled > 0 {
+        state.nonSilentCallbacks &+= 1
+    }
     return noErr
 }
 
@@ -61,16 +87,42 @@ private func remoteIOOutputCallback(
 final class AudioPlaybackService: AudioReceivePlaybackPort {
     private static let targetSampleRate: Double = 48_000
 
+    private let stateLock = NSLock()
     private var audioUnit: AudioComponentInstance?
     private var playbackState: RemoteIOPlaybackState?
+    private var lastStartDurationMs: Int = 0
 
-    var isRunning: Bool { audioUnit != nil }
+    var isRunning: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return audioUnit != nil
+    }
 
     deinit {
         stop(deactivateSession: false)
     }
 
+    func diagnosticsSnapshot() -> AudioPlaybackDiagnostics {
+        stateLock.lock()
+        let running = audioUnit != nil
+        let state = playbackState
+        let startMs = lastStartDurationMs
+        stateLock.unlock()
+
+        guard running, let state else {
+            return .idle
+        }
+        return AudioPlaybackDiagnostics(
+            running: true,
+            callbackCount: state.callbackCount,
+            nonSilentCallbacks: state.nonSilentCallbacks,
+            lastFrameCount: state.lastFrameCount,
+            startDurationMs: startMs
+        )
+    }
+
     func start(pullSamples: @escaping PullSamplesHandler) throws {
+        let startTime = CFAbsoluteTimeGetCurrent()
         stop(deactivateSession: false)
         try MicrophoneCaptureService.configureSharedDuplexAudioSession(activate: true)
 
@@ -161,8 +213,12 @@ final class AudioPlaybackService: AudioReceivePlaybackPort {
             try checkStatus(AudioUnitInitialize(au), stage: "Initialize")
             try checkStatus(AudioOutputUnitStart(au), stage: "Start")
 
+            let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000.0)
+            stateLock.lock()
             self.audioUnit = au
             self.playbackState = state
+            self.lastStartDurationMs = elapsedMs
+            stateLock.unlock()
         } catch {
             AudioOutputUnitStop(au)
             AudioUnitUninitialize(au)
@@ -172,13 +228,21 @@ final class AudioPlaybackService: AudioReceivePlaybackPort {
     }
 
     func stop(deactivateSession: Bool) {
-        if let au = audioUnit {
+        stateLock.lock()
+        let au = audioUnit
+        audioUnit = nil
+        lastStartDurationMs = 0
+        stateLock.unlock()
+
+        if let au {
             AudioOutputUnitStop(au)
             AudioUnitUninitialize(au)
             AudioComponentInstanceDispose(au)
-            audioUnit = nil
         }
+        stateLock.lock()
         playbackState = nil
+        stateLock.unlock()
+
         if deactivateSession {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }

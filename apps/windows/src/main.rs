@@ -25,8 +25,8 @@ use device_sidebar::DeviceCardView;
 use discovery_bridge::DiscoveryBridge;
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Global, KeyBinding, MouseButton, MouseMoveEvent,
-    MouseUpEvent, Role, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, actions,
-    div, point, prelude::*, px, size,
+    MouseUpEvent, QuitMode, Role, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions,
+    actions, div, point, prelude::*, px, size,
 };
 use pairing_bridge::PairingBridge;
 use relay_core::{SessionSnapshot, pairing::PairingTarget};
@@ -1039,119 +1039,128 @@ fn open_main_window_options(
 }
 
 fn main() {
-    gpui_platform::application().run(|cx: &mut App| {
-        let tray = relay_windows::WindowsTray::create(titlebar::app_logo_png_bytes()).ok();
-        cx.set_global(TrayAppHost { view: None, tray });
+    gpui_platform::application()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            let tray = relay_windows::WindowsTray::create(titlebar::app_logo_png_bytes()).ok();
+            cx.set_global(TrayAppHost { view: None, tray });
 
-        cx.on_window_closed(|cx, _window_id| {
-            if cx.windows().is_empty() {
-                let keep_in_tray = cx.try_global::<TrayAppHost>().is_some_and(|host| {
-                    host.tray.is_some()
-                        && host
-                            .view
-                            .as_ref()
-                            .is_some_and(|v| v.read(cx).ui.close_to_tray)
-                });
-                if !keep_in_tray {
-                    cx.quit();
-                }
-            }
-        })
-        .detach();
-        cx.bind_keys([
-            KeyBinding::new("tab", NextFocus, None),
-            KeyBinding::new("shift-tab", PreviousFocus, None),
-            KeyBinding::new("escape", DismissPanels, None),
-            KeyBinding::new("ctrl-=", ZoomIn, None),
-            KeyBinding::new("ctrl-+", ZoomIn, None),
-            KeyBinding::new("ctrl--", ZoomOut, None),
-            KeyBinding::new("ctrl-0", ZoomReset, None),
-        ]);
-        let settings_store = JsonSettingsStore::new(settings::default_settings_path());
-        let initial_settings = settings_store.load_or_default();
-        let options = open_main_window_options(
-            initial_settings.window.x,
-            initial_settings.window.y,
-            initial_settings.window.width,
-            initial_settings.window.height,
-            initial_settings.window.maximized,
-            cx,
-        );
-        let handle = cx
-            .open_window(options, |window, cx| {
-                cx.new(|cx| DesktopView::new(window, settings_store, initial_settings, cx))
-            })
-            .expect("failed to open desktop window");
-
-        if let Ok(view_entity) = handle.entity(cx)
-            && cx.has_global::<TrayAppHost>()
-        {
-            cx.global_mut::<TrayAppHost>().view = Some(view_entity);
-        }
-
-        // Poll system tray clicks & context menu events on the UI executor without blocking.
-        cx.spawn(async move |cx| {
-            let mut actions = Vec::with_capacity(4);
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(100))
-                    .await;
-                let should_exit = cx.update(|cx| {
-                    actions.clear();
-                    if let Some(host) = cx.try_global::<TrayAppHost>()
-                        && let Some(tray) = host.tray.as_ref()
-                    {
-                        tray.poll_actions(&mut actions);
+            cx.on_window_closed(|cx, _window_id| {
+                if cx.windows().is_empty() {
+                    let keep_in_tray = cx.try_global::<TrayAppHost>().is_some_and(|host| {
+                        host.tray.is_some()
+                            && host
+                                .view
+                                .as_ref()
+                                .is_some_and(|v| v.read(cx).ui.close_to_tray)
+                    });
+                    if !keep_in_tray {
+                        if cx.has_global::<TrayAppHost>() {
+                            cx.global_mut::<TrayAppHost>().tray = None;
+                        }
+                        cx.quit();
                     }
-                    for action in actions.drain(..) {
-                        match action {
-                            relay_windows::TrayAction::ShowWindow => {
-                                if let Some(existing) = cx.windows().first().copied() {
-                                    let _ = existing.update(cx, |_, window, _| {
-                                        window.activate_window();
-                                    });
-                                    cx.activate(true);
-                                } else if let Some(view) =
-                                    cx.try_global::<TrayAppHost>().and_then(|h| h.view.clone())
-                                {
-                                    let (x, y, w, h, max) = {
-                                        let v = view.read(cx);
-                                        (
-                                            v.window_x,
-                                            v.window_y,
-                                            v.window_width,
-                                            v.window_height,
-                                            v.window_maximized,
-                                        )
-                                    };
-                                    let opts = open_main_window_options(x, y, w, h, max, cx);
-                                    let _ = cx.open_window(opts, move |window, cx| {
-                                        window.set_window_title("AirRelay");
-                                        let focus = view.read(cx).focus_handle.clone();
-                                        window.focus(&focus, cx);
-                                        view
-                                    });
-                                    cx.activate(true);
+                }
+            })
+            .detach();
+            cx.bind_keys([
+                KeyBinding::new("tab", NextFocus, None),
+                KeyBinding::new("shift-tab", PreviousFocus, None),
+                KeyBinding::new("escape", DismissPanels, None),
+                KeyBinding::new("ctrl-=", ZoomIn, None),
+                KeyBinding::new("ctrl-+", ZoomIn, None),
+                KeyBinding::new("ctrl--", ZoomOut, None),
+                KeyBinding::new("ctrl-0", ZoomReset, None),
+            ]);
+            let settings_store = JsonSettingsStore::new(settings::default_settings_path());
+            let initial_settings = settings_store.load_or_default();
+            let options = open_main_window_options(
+                initial_settings.window.x,
+                initial_settings.window.y,
+                initial_settings.window.width,
+                initial_settings.window.height,
+                initial_settings.window.maximized,
+                cx,
+            );
+            let handle = cx
+                .open_window(options, |window, cx| {
+                    cx.new(|cx| DesktopView::new(window, settings_store, initial_settings, cx))
+                })
+                .expect("failed to open desktop window");
+
+            if let Ok(view_entity) = handle.entity(cx)
+                && cx.has_global::<TrayAppHost>()
+            {
+                cx.global_mut::<TrayAppHost>().view = Some(view_entity);
+            }
+
+            // Poll system tray clicks & context menu events on the UI executor without blocking.
+            cx.spawn(async move |cx| {
+                let mut actions = Vec::with_capacity(4);
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                    let should_exit = cx.update(|cx| {
+                        actions.clear();
+                        if let Some(host) = cx.try_global::<TrayAppHost>()
+                            && let Some(tray) = host.tray.as_ref()
+                        {
+                            tray.poll_actions(&mut actions);
+                        }
+                        for action in actions.drain(..) {
+                            match action {
+                                relay_windows::TrayAction::ShowWindow => {
+                                    if let Some(existing) = cx.windows().first().copied() {
+                                        let _ = existing.update(cx, |_, window, _| {
+                                            window.activate_window();
+                                        });
+                                        cx.activate(true);
+                                    } else if let Some(view) =
+                                        cx.try_global::<TrayAppHost>().and_then(|h| h.view.clone())
+                                    {
+                                        let (x, y, w, h, max, scale_pct) = {
+                                            let v = view.read(cx);
+                                            (
+                                                v.window_x,
+                                                v.window_y,
+                                                v.window_width,
+                                                v.window_height,
+                                                v.window_maximized,
+                                                v.ui.ui_scale_pct,
+                                            )
+                                        };
+                                        let opts = open_main_window_options(x, y, w, h, max, cx);
+                                        let _ = cx.open_window(opts, move |window, cx| {
+                                            window.set_window_title("AirRelay");
+                                            window.set_rem_size(px(
+                                                16.0 * (f32::from(scale_pct) / 100.0)
+                                            ));
+                                            let focus = view.read(cx).focus_handle.clone();
+                                            window.focus(&focus, cx);
+                                            view
+                                        });
+                                        cx.activate(true);
+                                    }
                                 }
-                            }
-                            relay_windows::TrayAction::Quit => {
-                                if cx.has_global::<TrayAppHost>() {
-                                    cx.global_mut::<TrayAppHost>().tray = None;
+                                relay_windows::TrayAction::Quit => {
+                                    if cx.has_global::<TrayAppHost>() {
+                                        cx.global_mut::<TrayAppHost>().tray = None;
+                                    }
+                                    cx.quit();
+                                    return true;
                                 }
-                                cx.quit();
-                                return true;
                             }
                         }
+                        false
+                    });
+                    if should_exit {
+                        return;
                     }
-                    false
-                });
-                if should_exit {
-                    return;
                 }
-            }
-        })
-        .detach();
+            })
+            .detach();
 
-        cx.activate(true);
-    });
+            cx.activate(true);
+        });
 }

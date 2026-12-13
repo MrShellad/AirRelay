@@ -152,17 +152,26 @@ final class MicrophoneCaptureService {
     }
 
     /// Ensures the iOS audio session is configured for duplex low-latency 48 kHz audio
-    /// so `availableInputs` exposes built-in, Bluetooth, and USB-C microphones.
+    /// without redundantly calling `setCategory` on an active session (which would trigger
+    /// infinite `AVAudioSession.routeChangeNotification` feedback loops on iOS).
     static func configureSharedDuplexAudioSession(activate: Bool) throws {
         let session = AVAudioSession.sharedInstance()
+        let desiredOptions: AVAudioSession.CategoryOptions = [.allowBluetooth, .defaultToSpeaker, .mixWithOthers]
         do {
-            try session.setCategory(
-                .playAndRecord,
-                mode: .measurement,
-                options: [.allowBluetooth, .defaultToSpeaker, .mixWithOthers]
-            )
-            try session.setPreferredSampleRate(targetSampleRate)
-            try session.setPreferredIOBufferDuration(preferredBufferSeconds)
+            let needsCategoryUpdate =
+                session.category != .playAndRecord
+                || session.mode != .measurement
+                || !session.categoryOptions.contains(.allowBluetooth)
+                || !session.categoryOptions.contains(.defaultToSpeaker)
+            if needsCategoryUpdate {
+                try session.setCategory(.playAndRecord, mode: .measurement, options: desiredOptions)
+            }
+            if abs(session.preferredSampleRate - targetSampleRate) > 1.0 {
+                try session.setPreferredSampleRate(targetSampleRate)
+            }
+            if abs(session.preferredIOBufferDuration - preferredBufferSeconds) > 0.001 {
+                try session.setPreferredIOBufferDuration(preferredBufferSeconds)
+            }
             if activate {
                 try session.setActive(true, options: [])
             }
@@ -172,9 +181,12 @@ final class MicrophoneCaptureService {
     }
 
     /// Enumerates all available hardware microphones (built-in mic capsules, AirPods/Bluetooth, USB-C).
-    func availableInputDevices() -> [AudioInputDeviceOption] {
-        try? Self.configureSharedDuplexAudioSession(activate: false)
+    /// Pass `configureSessionIfNeeded: false` when called from `routeChangeNotification` to avoid loops.
+    func availableInputDevices(configureSessionIfNeeded: Bool = false) -> [AudioInputDeviceOption] {
         let session = AVAudioSession.sharedInstance()
+        if configureSessionIfNeeded && session.category != .playAndRecord {
+            try? Self.configureSharedDuplexAudioSession(activate: false)
+        }
         guard let inputs = session.availableInputs else { return [] }
 
         var options: [AudioInputDeviceOption] = []

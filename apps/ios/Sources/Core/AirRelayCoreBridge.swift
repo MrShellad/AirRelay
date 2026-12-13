@@ -22,7 +22,7 @@ enum AirRelayCoreError: LocalizedError {
 ///
 /// Decoupling rule: this is the ONLY Swift file permitted to handle raw FFI pointers.
 /// SwiftUI views and platform adapters never import `AirRelayCoreFFI` directly.
-final class AirRelayCoreBridge {
+final class AirRelayCoreBridge: @unchecked Sendable {
     private let handle: OpaquePointer
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
