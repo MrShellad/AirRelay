@@ -1,0 +1,1319 @@
+//! Safe Rust orchestration engine for the AirRelay iOS client.
+//!
+//! Architecture boundaries:
+//! - Reuses `relay-protocol`, `relay-core`, and `relay-transport` (without `mdns-sd`).
+//! - Never depends on UI frameworks or platform-specific Apple APIs.
+//! - Isolates hot-path microphone frame ingest in a dedicated lock-avoiding `AudioIngestSlot`
+//!   so UI snapshot polling never contends with audio capture threads.
+
+#![forbid(unsafe_code)]
+
+use std::{
+    collections::HashMap,
+    net::{IpAddr, SocketAddr},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, AtomicU64, Ordering},
+        mpsc::{self, SyncSender, TrySendError},
+    },
+    time::{Duration, Instant},
+};
+
+use relay_core::{
+    audio::{AudioConnectionStatus, AudioTelemetryUpdate, compute_stereo_levels},
+    pairing::{
+        PairedDeviceRecord, PairedDeviceStore, PairingCodeGenerator, PairingOutcome,
+        PairingStateMachine, PairingTarget, PairingTransportEvent, PairingTransportPort,
+    },
+};
+use relay_protocol::{
+    ProtocolVersion,
+    control::{PeerAudioStateSnapshot, RemoteControlPacket},
+    discovery::{
+        DEFAULT_SERVICE_PORT, DeviceId, DeviceKind, DiscoveryAnnouncement, PeerCapabilities,
+        TransportHint,
+    },
+    media::{AudioCodec, DEFAULT_CHANNELS, PCM_SAMPLES_PER_CHANNEL},
+    pairing::{DEFAULT_PAIRING_TTL_MS, PairingSignal, PeerFingerprint},
+};
+use relay_transport::{
+    JsonPairedDeviceStore, LanPairingTransport, QuinnAudioTransport, RemoteControlInbound,
+    SystemPairingCodeGenerator,
+};
+use serde::{Deserialize, Serialize};
+
+/// Interleaved stereo `f32` samples per 5 ms frame at 48 kHz (`240 * 2 = 480`).
+pub const FRAME_SAMPLES_INTERLEAVED: usize = PCM_SAMPLES_PER_CHANNEL * DEFAULT_CHANNELS as usize;
+
+/// Bounded outbound audio frame queue (`32 * 5 ms = 160 ms` ceiling).
+/// When saturated, incoming frames are dropped rather than accumulating latency or blocking audio capture.
+pub const AUDIO_TX_QUEUE_CAPACITY: usize = 32;
+
+/// Maximum buffered partial samples inside the re-framer before truncating excess input.
+const MAX_PENDING_SAMPLES: usize = FRAME_SAMPLES_INTERLEAVED * 4;
+
+/// Bonjour service type string expected by Apple `NWBrowser` / `NWListener` (without `.local.`).
+pub const APPLE_BONJOUR_SERVICE_TYPE: &str = "_airrelay._udp";
+
+/// Telemetry staleness timeout when no outbound updates arrive.
+const TELEMETRY_STALE_TIMEOUT: Duration = Duration::from_millis(1_000);
+
+/// Startup configuration passed from Swift into `IosAudioEngine`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct IosCoreConfig {
+    pub device_name: String,
+    #[serde(default)]
+    pub storage_path: String,
+    #[serde(default = "default_preferred_port")]
+    pub preferred_port: u16,
+    #[serde(default = "default_transport_hint")]
+    pub transport_hint: String,
+}
+
+fn default_preferred_port() -> u16 {
+    DEFAULT_SERVICE_PORT
+}
+
+fn default_transport_hint() -> String {
+    "wifi".into()
+}
+
+/// Result of pushing microphone samples into the non-blocking ingest slot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AudioPushOutcome {
+    Accepted,
+    DroppedBackpressure,
+}
+
+struct AudioIngestInner {
+    tx: Option<SyncSender<Vec<f32>>>,
+    pending: Vec<f32>,
+}
+
+/// Lock-avoiding microphone frame ingest boundary shared between Swift's audio thread and `IosAudioEngine`.
+pub struct AudioIngestSlot {
+    inner: Mutex<AudioIngestInner>,
+    pushed_frames: AtomicU64,
+    dropped_frames: AtomicU64,
+    level_l_bits: AtomicU32,
+    level_r_bits: AtomicU32,
+}
+
+impl AudioIngestSlot {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(AudioIngestInner {
+                tx: None,
+                pending: Vec::with_capacity(MAX_PENDING_SAMPLES),
+            }),
+            pushed_frames: AtomicU64::new(0),
+            dropped_frames: AtomicU64::new(0),
+            level_l_bits: AtomicU32::new(0.0f32.to_bits()),
+            level_r_bits: AtomicU32::new(0.0f32.to_bits()),
+        }
+    }
+
+    pub fn install_sender(&self, tx: SyncSender<Vec<f32>>) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.pending.clear();
+            guard.tx = Some(tx);
+        }
+        self.dropped_frames.store(0, Ordering::Relaxed);
+        self.pushed_frames.store(0, Ordering::Relaxed);
+    }
+
+    pub fn clear_sender(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.tx = None;
+            guard.pending.clear();
+        }
+        self.level_l_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+        self.level_r_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Hot-path ingest for interleaved 48 kHz stereo `f32` samples.
+    /// Uses `try_lock` and bounded `try_send` so the audio capture thread never blocks.
+    pub fn push_interleaved_f32(&self, samples: &[f32]) -> AudioPushOutcome {
+        if samples.is_empty() {
+            return AudioPushOutcome::Accepted;
+        }
+
+        let (lvl_l, lvl_r) = compute_stereo_levels(samples, DEFAULT_CHANNELS);
+        self.level_l_bits
+            .store(lvl_l.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.level_r_bits
+            .store(lvl_r.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+
+        let Ok(mut guard) = self.inner.try_lock() else {
+            self.dropped_frames.fetch_add(1, Ordering::Relaxed);
+            return AudioPushOutcome::DroppedBackpressure;
+        };
+
+        if guard.tx.is_none() {
+            return AudioPushOutcome::Accepted;
+        }
+
+        if guard.pending.len().saturating_add(samples.len()) > MAX_PENDING_SAMPLES {
+            // Keep the newest audio rather than letting latency accumulate.
+            guard.pending.clear();
+            self.dropped_frames.fetch_add(1, Ordering::Relaxed);
+        }
+
+        let tail = if samples.len() > MAX_PENDING_SAMPLES {
+            &samples[samples.len() - MAX_PENDING_SAMPLES..]
+        } else {
+            samples
+        };
+        guard.pending.extend_from_slice(tail);
+
+        let mut dropped_any = false;
+        while guard.pending.len() >= FRAME_SAMPLES_INTERLEAVED {
+            let frame: Vec<f32> = guard.pending.drain(..FRAME_SAMPLES_INTERLEAVED).collect();
+            let Some(tx) = guard.tx.as_ref() else {
+                break;
+            };
+            match tx.try_send(frame) {
+                Ok(()) => {
+                    self.pushed_frames.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(TrySendError::Full(_)) => {
+                    self.dropped_frames.fetch_add(1, Ordering::Relaxed);
+                    dropped_any = true;
+                }
+                Err(TrySendError::Disconnected(_)) => {
+                    guard.tx = None;
+                    guard.pending.clear();
+                    break;
+                }
+            }
+        }
+
+        if dropped_any {
+            AudioPushOutcome::DroppedBackpressure
+        } else {
+            AudioPushOutcome::Accepted
+        }
+    }
+
+    pub fn levels(&self) -> (f32, f32) {
+        (
+            f32::from_bits(self.level_l_bits.load(Ordering::Relaxed)),
+            f32::from_bits(self.level_r_bits.load(Ordering::Relaxed)),
+        )
+    }
+
+    pub fn pushed_frames(&self) -> u64 {
+        self.pushed_frames.load(Ordering::Relaxed)
+    }
+
+    pub fn dropped_frames(&self) -> u64 {
+        self.dropped_frames.load(Ordering::Relaxed)
+    }
+}
+
+impl Default for AudioIngestSlot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Discovered LAN peer view projected to SwiftUI.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct IosDiscoveredPeerView {
+    pub device_id: String,
+    pub device_name: String,
+    pub device_kind: String,
+    pub address: String,
+    pub transport_badge: String,
+    pub protocol_version: String,
+    pub compatible: bool,
+    pub is_paired: bool,
+    pub can_receive_audio: bool,
+}
+
+/// Persisted paired device view projected to SwiftUI.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct IosPairedDeviceView {
+    pub device_id: String,
+    pub display_name: String,
+    pub device_kind: String,
+    pub address: String,
+    pub transport_badge: String,
+    pub online: bool,
+    pub is_streaming_target: bool,
+}
+
+/// Active first-time 6-digit numeric comparison pairing prompt projected to SwiftUI.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct IosActivePairingView {
+    pub pairing_id: u64,
+    pub peer_device_id: String,
+    pub peer_name: String,
+    pub peer_address: String,
+    pub code_grouped: String,
+    pub local_confirmed: bool,
+    pub remote_confirmed: bool,
+    pub remaining_seconds: u64,
+}
+
+/// Rate-limited outbound microphone streaming metrics projected to SwiftUI.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct IosStreamingStatusView {
+    pub active: bool,
+    pub target_device_id: Option<String>,
+    pub target_device_name: Option<String>,
+    pub target_address: Option<String>,
+    pub status: String,
+    pub codec: Option<String>,
+    pub bitrate_kbps: u16,
+    pub level_l: f32,
+    pub level_r: f32,
+    pub latency_ms: Option<u32>,
+    pub measured_bitrate_bps: Option<u64>,
+    pub packet_loss_ratio: Option<f32>,
+    pub packets_sent: u64,
+    pub pushed_frames: u64,
+    pub dropped_tx_frames: u64,
+    pub reconnect_attempt: Option<u32>,
+}
+
+/// Immutable state snapshot returned to Swift on every poll tick.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct IosCoreSnapshot {
+    pub local_device_id: String,
+    pub local_device_name: String,
+    pub service_port: u16,
+    pub bonjour_service_type: String,
+    pub bonjour_txt_records: HashMap<String, String>,
+    pub discovered_peers: Vec<IosDiscoveredPeerView>,
+    pub paired_devices: Vec<IosPairedDeviceView>,
+    pub active_pairing: Option<IosActivePairingView>,
+    pub last_pairing_outcome: Option<String>,
+    pub streaming: IosStreamingStatusView,
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct DiscoveredPeerRecord {
+    device_id: DeviceId,
+    device_name: String,
+    device_kind: DeviceKind,
+    address: SocketAddr,
+    transport_hint: TransportHint,
+    protocol_version: ProtocolVersion,
+    compatible: bool,
+    capabilities: PeerCapabilities,
+}
+
+/// Safe Rust coordinator owning pairing, persistence, and QUIC audio streaming for iOS.
+pub struct IosAudioEngine {
+    local_device_id: DeviceId,
+    local_device_name: String,
+    service_port: u16,
+    transport_hint: TransportHint,
+    pairing_state: PairingStateMachine,
+    code_generator: SystemPairingCodeGenerator,
+    pairing_transport: LanPairingTransport,
+    store: Option<JsonPairedDeviceStore>,
+    audio_transport: QuinnAudioTransport,
+    ingest_slot: Arc<AudioIngestSlot>,
+    discovered: HashMap<String, DiscoveredPeerRecord>,
+    streaming_target_device_id: Option<String>,
+    streaming_target_addr: Option<SocketAddr>,
+    stream_bitrate_kbps: u16,
+    last_telemetry: Option<(AudioTelemetryUpdate, Instant)>,
+    last_error: Option<String>,
+    pending_pairing_events: Vec<PairingTransportEvent>,
+    pending_telemetry: Vec<AudioTelemetryUpdate>,
+    pending_control: Vec<RemoteControlInbound>,
+    epoch: Instant,
+}
+
+impl IosAudioEngine {
+    /// Starts the TCP pairing listener and UDP QUIC audio endpoint on a shared service port.
+    pub fn start(config: IosCoreConfig, ingest_slot: Arc<AudioIngestSlot>) -> Result<Self, String> {
+        let trimmed_name = config.device_name.trim();
+        let local_device_name = if trimmed_name.is_empty() {
+            "iPhone".to_string()
+        } else {
+            trimmed_name.to_string()
+        };
+
+        let store = if config.storage_path.trim().is_empty() {
+            None
+        } else {
+            Some(JsonPairedDeviceStore::new(config.storage_path.trim()))
+        };
+
+        let local_device_id = if let Some(store_ref) = store.as_ref() {
+            store_ref
+                .load_or_create_local_device_id_with_prefix("ios", &local_device_name)
+                .map_err(|err| format!("加载本机设备标识失败：{err}"))?
+        } else {
+            let mut code_gen = SystemPairingCodeGenerator::new();
+            let suffix = code_gen.next_pairing_id().0 as u32;
+            DeviceId::new(format!("ios-ephemeral-{suffix:08x}"))
+                .map_err(|err| format!("生成临时设备标识失败：{err}"))?
+        };
+
+        let desired_port = if config.preferred_port >= 1024 || config.preferred_port == 0 {
+            config.preferred_port
+        } else {
+            DEFAULT_SERVICE_PORT
+        };
+
+        let pairing_transport = if desired_port == 0 {
+            LanPairingTransport::bind_available(DEFAULT_SERVICE_PORT)
+                .map_err(|err| format!("启动配对监听失败：{err}"))?
+        } else {
+            LanPairingTransport::bind_available(desired_port)
+                .map_err(|err| format!("启动配对监听失败：{err}"))?
+        };
+        let service_port = pairing_transport.listen_port();
+
+        let mut pairing_state = PairingStateMachine::default();
+        if let Some(store_ref) = store.as_ref()
+            && let Ok(records) = store_ref.load()
+        {
+            pairing_state.load_paired_devices(records);
+        }
+
+        let allowed_peers: Vec<DeviceId> = pairing_state
+            .paired_devices()
+            .iter()
+            .map(|rec| rec.device_id.clone())
+            .collect();
+
+        let audio_transport =
+            QuinnAudioTransport::start(service_port, local_device_id.clone(), allowed_peers, None)
+                .map_err(|err| format!("启动 QUIC 音频传输失败：{err}"))?;
+
+        let transport_hint = TransportHint::from_txt_value(&config.transport_hint);
+        let transport_hint = if transport_hint == TransportHint::Unknown {
+            TransportHint::Wifi
+        } else {
+            transport_hint
+        };
+
+        Ok(Self {
+            local_device_id,
+            local_device_name,
+            service_port,
+            transport_hint,
+            pairing_state,
+            code_generator: SystemPairingCodeGenerator::new(),
+            pairing_transport,
+            store,
+            audio_transport,
+            ingest_slot,
+            discovered: HashMap::new(),
+            streaming_target_device_id: None,
+            streaming_target_addr: None,
+            stream_bitrate_kbps: 128,
+            last_telemetry: None,
+            last_error: None,
+            pending_pairing_events: Vec::with_capacity(16),
+            pending_telemetry: Vec::with_capacity(16),
+            pending_control: Vec::with_capacity(16),
+            epoch: Instant::now(),
+        })
+    }
+
+    pub fn service_port(&self) -> u16 {
+        self.service_port
+    }
+
+    pub fn local_device_id(&self) -> &DeviceId {
+        &self.local_device_id
+    }
+
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    fn persist_paired_devices(&self) {
+        if let Some(store) = self.store.as_ref() {
+            let _ = store.save(self.pairing_state.paired_devices());
+        }
+    }
+
+    fn sync_allowed_peers(&self) {
+        let allowed = self
+            .pairing_state
+            .paired_devices()
+            .iter()
+            .map(|rec| rec.device_id.as_str().to_string());
+        self.audio_transport.set_allowed_peers(allowed);
+    }
+
+    fn bonjour_txt_records(&self) -> HashMap<String, String> {
+        let announcement = DiscoveryAnnouncement {
+            protocol_version: ProtocolVersion::CURRENT,
+            device_id: self.local_device_id.clone(),
+            device_name: self.local_device_name.clone(),
+            device_kind: DeviceKind::AppleIos,
+            listen_port: self.service_port,
+            capabilities: PeerCapabilities::AUDIO_SEND,
+            transport_hint: self.transport_hint,
+        };
+        announcement
+            .to_txt_records()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect()
+    }
+
+    /// Parses Bonjour TXT metadata via `relay-protocol` and updates the discovered LAN peer table.
+    pub fn upsert_discovered_peer(
+        &mut self,
+        host_ip: &str,
+        port: u16,
+        txt_records: &HashMap<String, String>,
+    ) -> Result<(), String> {
+        let ip: IpAddr = host_ip
+            .trim()
+            .parse()
+            .map_err(|_| format!("无效的局域网 IP 地址：{host_ip}"))?;
+        let announcement = DiscoveryAnnouncement::from_txt_records(
+            port,
+            txt_records.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+        )
+        .map_err(|err| format!("mDNS TXT 元数据无效：{err}"))?;
+
+        if announcement.device_id == self.local_device_id {
+            return Ok(());
+        }
+
+        let address = SocketAddr::new(ip, announcement.listen_port);
+        let compatible = ProtocolVersion::CURRENT.is_compatible_with(announcement.protocol_version);
+
+        // Keep paired device IP/port fresh when Bonjour resolves an updated LAN endpoint.
+        if self.pairing_state.update_paired_metadata(
+            &announcement.device_id,
+            &announcement.device_name,
+            announcement.device_kind,
+            &address.to_string(),
+            announcement.transport_hint.badge_label(),
+            announcement.capabilities.can_send_video(),
+        ) {
+            self.persist_paired_devices();
+        }
+
+        self.discovered.insert(
+            announcement.device_id.as_str().to_string(),
+            DiscoveredPeerRecord {
+                device_id: announcement.device_id,
+                device_name: announcement.device_name,
+                device_kind: announcement.device_kind,
+                address,
+                transport_hint: announcement.transport_hint,
+                protocol_version: announcement.protocol_version,
+                compatible,
+                capabilities: announcement.capabilities,
+            },
+        );
+        self.last_error = None;
+        Ok(())
+    }
+
+    pub fn remove_discovered_peer(&mut self, device_id: &str) {
+        self.discovered.remove(device_id.trim());
+    }
+
+    /// Starts first-time numeric comparison pairing with a Bonjour-discovered peer.
+    pub fn begin_pairing(&mut self, device_id: &str) -> Result<(), String> {
+        let Some(peer) = self.discovered.get(device_id.trim()).cloned() else {
+            let msg = "未找到该局域网设备，请先刷新发现列表".to_string();
+            self.last_error = Some(msg.clone());
+            return Err(msg);
+        };
+        if !peer.compatible {
+            let msg = "对端协议主版本不兼容，请升级两端 AirRelay".to_string();
+            self.last_error = Some(msg.clone());
+            return Err(msg);
+        }
+        let target = PairingTarget {
+            device_id: peer.device_id,
+            device_name: peer.device_name,
+            device_kind: peer.device_kind,
+            address: peer.address.to_string(),
+            transport_badge: peer.transport_hint.badge_label().to_string(),
+            has_camera: peer.capabilities.can_send_video(),
+        };
+        self.begin_pairing_target(target, peer.address)
+    }
+
+    /// Starts first-time pairing directly against a user-entered `ip:port` (or `ip`, defaulting to 8899).
+    pub fn begin_manual_pairing(&mut self, raw_address: &str) -> Result<(), String> {
+        let trimmed = raw_address.trim();
+        let addr: SocketAddr = if let Ok(parsed) = trimmed.parse::<SocketAddr>() {
+            parsed
+        } else if let Ok(ip) = trimmed.parse::<IpAddr>() {
+            SocketAddr::new(ip, DEFAULT_SERVICE_PORT)
+        } else {
+            let msg = format!("地址格式无效（示例 192.168.1.10:8899）：{trimmed}");
+            self.last_error = Some(msg.clone());
+            return Err(msg);
+        };
+
+        let synthetic_id = format!(
+            "manual-{}-{}",
+            addr.ip().to_string().replace(['.', ':'], "-"),
+            addr.port()
+        );
+        let device_id =
+            DeviceId::new(synthetic_id).map_err(|err| format!("生成手动目标标识失败：{err}"))?;
+        let target = PairingTarget {
+            device_id,
+            device_name: format!("PC ({})", addr.ip()),
+            device_kind: DeviceKind::WindowsDesktop,
+            address: addr.to_string(),
+            transport_badge: self.transport_hint.badge_label().to_string(),
+            has_camera: false,
+        };
+        self.begin_pairing_target(target, addr)
+    }
+
+    fn begin_pairing_target(
+        &mut self,
+        target: PairingTarget,
+        target_addr: SocketAddr,
+    ) -> Result<(), String> {
+        let pairing_id = self.code_generator.next_pairing_id();
+        let code = self.code_generator.generate_code();
+        let now_ms = self.now_ms();
+
+        self.pairing_state
+            .begin_pairing(target, pairing_id, code, now_ms, DEFAULT_PAIRING_TTL_MS);
+
+        let signal = PairingSignal::Request {
+            protocol_major: ProtocolVersion::CURRENT.major,
+            protocol_minor: ProtocolVersion::CURRENT.minor,
+            pairing_id: pairing_id.0,
+            initiator_id: self.local_device_id.as_str().to_string(),
+            initiator_name: self.local_device_name.clone(),
+            initiator_kind: DeviceKind::AppleIos.as_txt_value().to_string(),
+            initiator_service_port: self.service_port,
+            transport_badge: self.transport_hint.badge_label().to_string(),
+            has_camera: false,
+            code_digits: code.as_u32(),
+        };
+
+        self.pairing_transport
+            .send_signal(target_addr, signal)
+            .map_err(|err| {
+                let msg = format!("发送配对请求失败：{err}");
+                self.last_error = Some(msg.clone());
+                msg
+            })?;
+
+        self.last_error = None;
+        Ok(())
+    }
+
+    /// Confirms the active 6-digit pairing code locally and notifies the remote PC.
+    pub fn confirm_pairing(&mut self) -> Result<(), String> {
+        let Some(active) = self.pairing_state.active().cloned() else {
+            let msg = "当前没有待确认的配对请求".to_string();
+            self.last_error = Some(msg.clone());
+            return Err(msg);
+        };
+        let target_addr: SocketAddr = active.target.address.parse().map_err(|_| {
+            let msg = "对端配对地址无效".to_string();
+            self.last_error = Some(msg.clone());
+            msg
+        })?;
+
+        let my_fp = format!(
+            "verified:{}:{}",
+            self.local_device_id.as_str(),
+            active.pairing_id.0
+        );
+        self.pairing_transport
+            .send_signal(
+                target_addr,
+                PairingSignal::Decision {
+                    pairing_id: active.pairing_id.0,
+                    sender_id: self.local_device_id.as_str().to_string(),
+                    sender_name: Some(self.local_device_name.clone()),
+                    sender_kind: DeviceKind::AppleIos.as_txt_value().to_string(),
+                    sender_transport_badge: Some(self.transport_hint.badge_label().to_string()),
+                    accepted: true,
+                    fingerprint: Some(my_fp),
+                },
+            )
+            .map_err(|err| {
+                let msg = format!("发送配对确认失败：{err}");
+                self.last_error = Some(msg.clone());
+                msg
+            })?;
+
+        let now_ms = self.now_ms();
+        if self
+            .pairing_state
+            .confirm_local(active.pairing_id, now_ms)
+            .is_some()
+        {
+            self.persist_paired_devices();
+            self.sync_allowed_peers();
+        }
+        self.last_error = None;
+        Ok(())
+    }
+
+    /// Rejects or cancels the active pairing attempt and notifies the remote PC.
+    pub fn reject_pairing(&mut self) {
+        let Some(active) = self.pairing_state.active().cloned() else {
+            return;
+        };
+        if let Ok(target_addr) = active.target.address.parse::<SocketAddr>() {
+            let _ = self.pairing_transport.send_signal(
+                target_addr,
+                PairingSignal::Decision {
+                    pairing_id: active.pairing_id.0,
+                    sender_id: self.local_device_id.as_str().to_string(),
+                    sender_name: Some(self.local_device_name.clone()),
+                    sender_kind: DeviceKind::AppleIos.as_txt_value().to_string(),
+                    sender_transport_badge: None,
+                    accepted: false,
+                    fingerprint: None,
+                },
+            );
+        }
+        self.pairing_state.reject(active.pairing_id, "已取消配对");
+    }
+
+    /// Revokes a paired PC, stops streaming to it if active, and persists the update.
+    pub fn revoke_pairing(&mut self, device_id: &str) -> Result<(), String> {
+        let id = DeviceId::new(device_id).map_err(|err| format!("无效的设备 ID：{err}"))?;
+        if let Some(removed) = self.pairing_state.revoke_pairing(&id) {
+            if self.streaming_target_device_id.as_deref() == Some(id.as_str()) {
+                self.stop_mic_stream();
+            }
+            if let Ok(addr) = removed.address.parse::<SocketAddr>() {
+                let _ = self.pairing_transport.send_signal(
+                    addr,
+                    PairingSignal::Unpaired {
+                        sender_id: self.local_device_id.as_str().to_string(),
+                    },
+                );
+            }
+            self.persist_paired_devices();
+            self.sync_allowed_peers();
+        }
+        self.last_error = None;
+        Ok(())
+    }
+
+    /// Starts streaming microphone 48 kHz stereo PCM/Opus frames over QUIC to a paired PC.
+    pub fn start_mic_stream(&mut self, device_id: &str) -> Result<(), String> {
+        let target_id = device_id.trim();
+        let Some(paired) = self
+            .pairing_state
+            .paired_devices()
+            .iter()
+            .find(|rec| rec.device_id.as_str() == target_id)
+            .cloned()
+        else {
+            let msg = "目标设备尚未完成配对，无法推流".to_string();
+            self.last_error = Some(msg.clone());
+            return Err(msg);
+        };
+
+        let target_addr: SocketAddr = self
+            .discovered
+            .get(target_id)
+            .map(|peer| peer.address)
+            .or_else(|| paired.address.parse::<SocketAddr>().ok())
+            .ok_or_else(|| {
+                let msg = "无法解析目标电脑的局域网地址".to_string();
+                self.last_error = Some(msg.clone());
+                msg
+            })?;
+
+        self.stop_mic_stream();
+
+        let (tx, rx) = mpsc::sync_channel::<Vec<f32>>(AUDIO_TX_QUEUE_CAPACITY);
+        self.ingest_slot.install_sender(tx);
+        self.audio_transport
+            .set_target_bitrate_bps(u32::from(self.stream_bitrate_kbps) * 1_000);
+
+        if let Err(err) = self.audio_transport.start_sending(target_addr, rx) {
+            self.ingest_slot.clear_sender();
+            let msg = format!("启动麦克风推流失败：{err}");
+            self.last_error = Some(msg.clone());
+            return Err(msg);
+        }
+
+        self.streaming_target_device_id = Some(paired.device_id.as_str().to_string());
+        self.streaming_target_addr = Some(target_addr);
+        self.last_telemetry = None;
+        self.last_error = None;
+        Ok(())
+    }
+
+    /// Stops any active outbound microphone stream immediately.
+    pub fn stop_mic_stream(&mut self) {
+        self.ingest_slot.clear_sender();
+        self.audio_transport.stop_sending();
+        self.streaming_target_device_id = None;
+        self.streaming_target_addr = None;
+        self.last_telemetry = None;
+    }
+
+    /// Updates outbound bitrate in kbps (`0` = lossless PCM, otherwise 32..=510 kbps Opus).
+    pub fn set_bitrate_kbps(&mut self, bitrate_kbps: u16) {
+        let normalized = if bitrate_kbps == 0 {
+            0
+        } else {
+            bitrate_kbps.clamp(32, 510)
+        };
+        self.stream_bitrate_kbps = normalized;
+        self.audio_transport
+            .set_target_bitrate_bps(u32::from(normalized) * 1_000);
+    }
+
+    fn build_local_control_snapshot(&self) -> PeerAudioStateSnapshot {
+        PeerAudioStateSnapshot {
+            device_id: self.local_device_id.as_str().to_string(),
+            sending_to_device_id: self.streaming_target_device_id.clone(),
+            playback_enabled: false,
+            playback_muted: true,
+            selected_output_device_ids: Vec::new(),
+            output_devices: Vec::new(),
+            capturable_apps: Vec::new(),
+            // iOS microphone activation always requires explicit user action on the phone.
+            allow_remote_control: false,
+            stream_bitrate_kbps: self.stream_bitrate_kbps,
+        }
+    }
+
+    /// Drains non-blocking pairing, control, and telemetry queues and builds an immutable UI snapshot.
+    pub fn poll_snapshot(&mut self) -> IosCoreSnapshot {
+        let now_ms = self.now_ms();
+        let _ = self.pairing_state.tick(now_ms);
+
+        // 1. Drain pairing events from TCP signaling worker.
+        self.pending_pairing_events.clear();
+        self.pairing_transport
+            .poll_events(&mut self.pending_pairing_events);
+        let pairing_events: Vec<PairingTransportEvent> =
+            self.pending_pairing_events.drain(..).collect();
+        let mut pairing_changed = false;
+        for event in pairing_events {
+            match event {
+                PairingTransportEvent::IncomingRequest {
+                    pairing_id,
+                    target,
+                    code,
+                } => {
+                    self.pairing_state.begin_pairing(
+                        target,
+                        pairing_id,
+                        code,
+                        now_ms,
+                        DEFAULT_PAIRING_TTL_MS,
+                    );
+                }
+                PairingTransportEvent::RemoteDecision {
+                    pairing_id,
+                    sender_id,
+                    sender_name,
+                    sender_kind,
+                    sender_transport_badge,
+                    accepted,
+                    fingerprint,
+                } => {
+                    self.pairing_state.resolve_active_peer_metadata(
+                        pairing_id,
+                        sender_id,
+                        sender_name,
+                        sender_kind,
+                        sender_transport_badge,
+                    );
+                    if accepted {
+                        let fp = fingerprint.unwrap_or_else(|| {
+                            PeerFingerprint::new(format!("remote-verified:{}", pairing_id.0))
+                                .expect("static fingerprint is valid")
+                        });
+                        if self
+                            .pairing_state
+                            .confirm_remote(pairing_id, fp, now_ms)
+                            .is_some()
+                        {
+                            pairing_changed = true;
+                        }
+                    } else {
+                        self.pairing_state.reject(pairing_id, "对方已拒绝配对");
+                    }
+                }
+                PairingTransportEvent::RemoteUnpaired { device_id } => {
+                    if self.streaming_target_device_id.as_deref() == Some(device_id.as_str()) {
+                        self.stop_mic_stream();
+                    }
+                    if self.pairing_state.revoke_pairing(&device_id).is_some() {
+                        pairing_changed = true;
+                    }
+                }
+                PairingTransportEvent::DeliveryFailed { pairing_id, reason } => {
+                    self.pairing_state.reject(pairing_id, &reason);
+                    self.last_error = Some(reason);
+                }
+            }
+        }
+        if pairing_changed {
+            self.persist_paired_devices();
+            self.sync_allowed_peers();
+        }
+
+        // 2. Drain authenticated remote-control packets from paired PCs.
+        self.pending_control.clear();
+        self.audio_transport
+            .poll_control_events(&mut self.pending_control);
+        let inbound_controls: Vec<RemoteControlInbound> = self.pending_control.drain(..).collect();
+        for inbound in inbound_controls {
+            match inbound.packet {
+                RemoteControlPacket::QueryState {
+                    requester_listen_port,
+                }
+                | RemoteControlPacket::ApplyRole {
+                    requester_listen_port,
+                    ..
+                }
+                | RemoteControlPacket::SetOutputDevice {
+                    requester_listen_port,
+                    ..
+                }
+                | RemoteControlPacket::SetPlaybackMuted {
+                    requester_listen_port,
+                    ..
+                }
+                | RemoteControlPacket::ToggleCaptureApp {
+                    requester_listen_port,
+                    ..
+                } => {
+                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
+                    let snap = self.build_local_control_snapshot();
+                    let _ = self
+                        .audio_transport
+                        .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
+                }
+                RemoteControlPacket::SetStreamBitrate {
+                    requester_listen_port,
+                    bitrate_kbps,
+                } => {
+                    self.set_bitrate_kbps(bitrate_kbps);
+                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
+                    let snap = self.build_local_control_snapshot();
+                    let _ = self
+                        .audio_transport
+                        .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
+                }
+                RemoteControlPacket::StateSnapshot(_) => {}
+            }
+        }
+
+        // 3. Drain outbound QUIC audio telemetry updates.
+        self.pending_telemetry.clear();
+        self.audio_transport
+            .poll_telemetry(&mut self.pending_telemetry);
+        let now = Instant::now();
+        for update in self.pending_telemetry.drain(..) {
+            if !update.is_incoming {
+                self.last_telemetry = Some((update, now));
+            }
+        }
+
+        self.project_snapshot(now_ms, now)
+    }
+
+    fn project_snapshot(&self, now_ms: u64, now: Instant) -> IosCoreSnapshot {
+        let mut discovered_peers: Vec<IosDiscoveredPeerView> = self
+            .discovered
+            .values()
+            .map(|peer| IosDiscoveredPeerView {
+                device_id: peer.device_id.as_str().to_string(),
+                device_name: peer.device_name.clone(),
+                device_kind: peer.device_kind.as_txt_value().to_string(),
+                address: peer.address.to_string(),
+                transport_badge: peer.transport_hint.badge_label().to_string(),
+                protocol_version: format!(
+                    "{}.{}",
+                    peer.protocol_version.major, peer.protocol_version.minor
+                ),
+                compatible: peer.compatible,
+                is_paired: self.pairing_state.is_paired(&peer.device_id),
+                can_receive_audio: peer.capabilities.contains(PeerCapabilities::AUDIO_RECV),
+            })
+            .collect();
+        discovered_peers.sort_by(|a, b| a.device_name.cmp(&b.device_name));
+
+        let paired_devices: Vec<IosPairedDeviceView> = self
+            .pairing_state
+            .paired_devices()
+            .iter()
+            .map(|rec| {
+                let id_str = rec.device_id.as_str();
+                let online_peer = self.discovered.get(id_str);
+                IosPairedDeviceView {
+                    device_id: id_str.to_string(),
+                    display_name: rec.display_name().to_string(),
+                    device_kind: rec.device_kind.as_txt_value().to_string(),
+                    address: online_peer
+                        .map(|p| p.address.to_string())
+                        .unwrap_or_else(|| rec.address.clone()),
+                    transport_badge: online_peer
+                        .map(|p| p.transport_hint.badge_label().to_string())
+                        .unwrap_or_else(|| rec.transport_badge.clone()),
+                    online: online_peer.is_some(),
+                    is_streaming_target: self.streaming_target_device_id.as_deref() == Some(id_str),
+                }
+            })
+            .collect();
+
+        let active_pairing = self
+            .pairing_state
+            .active()
+            .map(|active| IosActivePairingView {
+                pairing_id: active.pairing_id.0,
+                peer_device_id: active.target.device_id.as_str().to_string(),
+                peer_name: active.target.device_name.clone(),
+                peer_address: active.target.address.clone(),
+                code_grouped: active.code.display_grouped(),
+                local_confirmed: active.local_confirmed,
+                remote_confirmed: active.remote_confirmed,
+                remaining_seconds: active.remaining_seconds(now_ms),
+            });
+
+        let last_pairing_outcome = self
+            .pairing_state
+            .last_outcome()
+            .map(|outcome| match outcome {
+                PairingOutcome::Paired { device_name, .. } => {
+                    format!("已与 {device_name} 完成配对")
+                }
+                PairingOutcome::Rejected {
+                    device_name,
+                    reason,
+                } => format!("与 {device_name} 的配对未完成：{reason}"),
+                PairingOutcome::Expired { device_name } => format!("与 {device_name} 的配对已超时"),
+            });
+
+        let active = self.streaming_target_device_id.is_some();
+        let target_device_name = self.streaming_target_device_id.as_deref().and_then(|id| {
+            self.pairing_state
+                .paired_devices()
+                .iter()
+                .find(|r| r.device_id.as_str() == id)
+                .map(|r| r.display_name().to_string())
+        });
+
+        let fresh_telemetry = self
+            .last_telemetry
+            .as_ref()
+            .filter(|(_, ts)| now.saturating_duration_since(*ts) <= TELEMETRY_STALE_TIMEOUT)
+            .map(|(t, _)| t);
+
+        let (status, codec, reconnect_attempt) = if !active {
+            ("idle".to_string(), None, None)
+        } else if let Some(t) = fresh_telemetry {
+            match t.status {
+                AudioConnectionStatus::Idle => ("connecting".to_string(), None, None),
+                AudioConnectionStatus::Connecting => ("connecting".to_string(), None, None),
+                AudioConnectionStatus::Connected { codec } => (
+                    "connected".to_string(),
+                    Some(codec_label(codec).to_string()),
+                    None,
+                ),
+                AudioConnectionStatus::Reconnecting { attempt } => {
+                    ("reconnecting".to_string(), None, Some(attempt))
+                }
+                AudioConnectionStatus::RejectedUnpaired => {
+                    ("rejected_unpaired".to_string(), None, None)
+                }
+            }
+        } else {
+            ("connecting".to_string(), None, None)
+        };
+
+        let (local_l, local_r) = self.ingest_slot.levels();
+        let streaming = IosStreamingStatusView {
+            active,
+            target_device_id: self.streaming_target_device_id.clone(),
+            target_device_name,
+            target_address: self.streaming_target_addr.map(|a| a.to_string()),
+            status,
+            codec,
+            bitrate_kbps: self.stream_bitrate_kbps,
+            level_l: if active {
+                fresh_telemetry.map(|t| t.level_l).unwrap_or(local_l)
+            } else {
+                0.0
+            },
+            level_r: if active {
+                fresh_telemetry.map(|t| t.level_r).unwrap_or(local_r)
+            } else {
+                0.0
+            },
+            latency_ms: fresh_telemetry.and_then(|t| t.metrics.latency_ms),
+            measured_bitrate_bps: fresh_telemetry.and_then(|t| t.metrics.bitrate_bps),
+            packet_loss_ratio: fresh_telemetry.and_then(|t| t.metrics.packet_loss_ratio),
+            packets_sent: fresh_telemetry.map(|t| t.metrics.packets_sent).unwrap_or(0),
+            pushed_frames: self.ingest_slot.pushed_frames(),
+            dropped_tx_frames: self.ingest_slot.dropped_frames(),
+            reconnect_attempt,
+        };
+
+        IosCoreSnapshot {
+            local_device_id: self.local_device_id.as_str().to_string(),
+            local_device_name: self.local_device_name.clone(),
+            service_port: self.service_port,
+            bonjour_service_type: APPLE_BONJOUR_SERVICE_TYPE.to_string(),
+            bonjour_txt_records: self.bonjour_txt_records(),
+            discovered_peers,
+            paired_devices,
+            active_pairing,
+            last_pairing_outcome,
+            streaming,
+            last_error: self.last_error.clone(),
+        }
+    }
+
+    pub fn paired_records(&self) -> &[PairedDeviceRecord] {
+        self.pairing_state.paired_devices()
+    }
+}
+
+fn codec_label(codec: AudioCodec) -> &'static str {
+    match codec {
+        AudioCodec::Opus => "Opus",
+        AudioCodec::PcmI16 => "PCM 16-bit",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::HashMap,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        thread,
+        time::{Duration, Instant},
+    };
+
+    use relay_core::audio::AudioPlaybackSink;
+    use relay_protocol::{
+        ProtocolVersion,
+        discovery::{DeviceId, DeviceKind, DiscoveryAnnouncement, PeerCapabilities, TransportHint},
+    };
+    use relay_transport::QuinnAudioTransport;
+
+    use super::{
+        AudioIngestSlot, AudioPushOutcome, FRAME_SAMPLES_INTERLEAVED, IosAudioEngine, IosCoreConfig,
+    };
+
+    struct CountingSink {
+        frames: Arc<AtomicUsize>,
+    }
+
+    impl AudioPlaybackSink for CountingSink {
+        fn push_interleaved_stereo(&self, samples: &[f32]) -> bool {
+            if !samples.is_empty() {
+                self.frames.fetch_add(1, Ordering::Relaxed);
+            }
+            true
+        }
+
+        fn set_gain(&self, _gain: f32) {}
+
+        fn set_muted(&self, _muted: bool) {}
+    }
+
+    #[test]
+    fn bonjour_txt_upsert_parses_windows_peer_and_ignores_self() {
+        let slot = Arc::new(AudioIngestSlot::new());
+        let mut engine = IosAudioEngine::start(
+            IosCoreConfig {
+                device_name: "Test iPhone".into(),
+                storage_path: String::new(),
+                preferred_port: 19410,
+                transport_hint: "wifi".into(),
+            },
+            slot,
+        )
+        .expect("iOS engine should start");
+
+        let self_snap = engine.poll_snapshot();
+        engine
+            .upsert_discovered_peer(
+                "192.168.1.50",
+                self_snap.service_port,
+                &self_snap.bonjour_txt_records,
+            )
+            .expect("self announcement should be accepted and filtered");
+        assert!(engine.poll_snapshot().discovered_peers.is_empty());
+
+        let win_ann = DiscoveryAnnouncement {
+            protocol_version: ProtocolVersion::CURRENT,
+            device_id: DeviceId::new("win-studio-pc").unwrap(),
+            device_name: "Studio PC".into(),
+            device_kind: DeviceKind::WindowsDesktop,
+            listen_port: 8899,
+            capabilities: PeerCapabilities::AUDIO_SEND.with(PeerCapabilities::AUDIO_RECV),
+            transport_hint: TransportHint::Ethernet,
+        };
+        let txt: HashMap<String, String> = win_ann
+            .to_txt_records()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+
+        engine
+            .upsert_discovered_peer("192.168.1.88", 8899, &txt)
+            .expect("windows TXT should parse cleanly");
+
+        let snap = engine.poll_snapshot();
+        assert_eq!(snap.discovered_peers.len(), 1);
+        assert_eq!(snap.discovered_peers[0].device_id, "win-studio-pc");
+        assert_eq!(snap.discovered_peers[0].device_name, "Studio PC");
+        assert_eq!(snap.discovered_peers[0].address, "192.168.1.88:8899");
+        assert!(snap.discovered_peers[0].compatible);
+        assert!(snap.discovered_peers[0].can_receive_audio);
+
+        engine.remove_discovered_peer("win-studio-pc");
+        assert!(engine.poll_snapshot().discovered_peers.is_empty());
+    }
+
+    #[test]
+    fn pairing_and_quic_opus_mic_stream_loopback_end_to_end() {
+        let ios_slot = Arc::new(AudioIngestSlot::new());
+        let mut ios = IosAudioEngine::start(
+            IosCoreConfig {
+                device_name: "iPhone 16 Pro".into(),
+                storage_path: String::new(),
+                preferred_port: 19450,
+                transport_hint: "wifi".into(),
+            },
+            Arc::clone(&ios_slot),
+        )
+        .expect("iOS engine should start");
+
+        // Second engine simulates the paired Windows peer for pairing handshake.
+        let pc_slot = Arc::new(AudioIngestSlot::new());
+        let mut pc = IosAudioEngine::start(
+            IosCoreConfig {
+                device_name: "Windows PC".into(),
+                storage_path: String::new(),
+                preferred_port: 19460,
+                transport_hint: "ethernet".into(),
+            },
+            pc_slot,
+        )
+        .expect("simulated PC engine should start");
+
+        let pc_addr = format!("127.0.0.1:{}", pc.service_port());
+        ios.begin_manual_pairing(&pc_addr)
+            .expect("manual pairing request should send");
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            let pc_snap = pc.poll_snapshot();
+            if pc_snap.active_pairing.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            pc.poll_snapshot().active_pairing.is_some(),
+            "PC should receive incoming 6-digit pairing request"
+        );
+
+        ios.confirm_pairing().expect("iOS confirm should send");
+        pc.confirm_pairing().expect("PC confirm should send");
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            let ios_snap = ios.poll_snapshot();
+            let pc_snap = pc.poll_snapshot();
+            if !ios_snap.paired_devices.is_empty() && !pc_snap.paired_devices.is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        let paired_pc = ios
+            .poll_snapshot()
+            .paired_devices
+            .into_iter()
+            .next()
+            .expect("iOS should have paired PC");
+        assert_eq!(paired_pc.device_id, pc.local_device_id().as_str());
+
+        // Now attach a real QUIC receiver sink authorized for this iPhone and stream 5 ms mic frames.
+        let received_frames = Arc::new(AtomicUsize::new(0));
+        let sink = Arc::new(CountingSink {
+            frames: Arc::clone(&received_frames),
+        });
+        let rx_transport = QuinnAudioTransport::start(
+            0,
+            DeviceId::new(paired_pc.device_id.clone()).unwrap(),
+            vec![ios.local_device_id().clone()],
+            Some(sink),
+        )
+        .expect("QUIC receiver should start");
+        let rx_port = rx_transport.local_addr().port();
+
+        // Update discovered address for the paired PC to point to the sink receiver port.
+        let rx_ann = DiscoveryAnnouncement {
+            protocol_version: ProtocolVersion::CURRENT,
+            device_id: DeviceId::new(paired_pc.device_id.clone()).unwrap(),
+            device_name: "Windows Receiver".into(),
+            device_kind: DeviceKind::WindowsDesktop,
+            listen_port: rx_port,
+            capabilities: PeerCapabilities::AUDIO_RECV,
+            transport_hint: TransportHint::Ethernet,
+        };
+        let rx_txt: HashMap<String, String> = rx_ann
+            .to_txt_records()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        ios.upsert_discovered_peer("127.0.0.1", rx_port, &rx_txt)
+            .expect("receiver address should update");
+
+        ios.start_mic_stream(&paired_pc.device_id)
+            .expect("mic stream should start");
+
+        // Push 20 frames (100 ms of 440 Hz stereo sine) using arbitrary chunk sizes to exercise reframing.
+        let mut sine_chunk = vec![0.0f32; FRAME_SAMPLES_INTERLEAVED];
+        for i in 0..(FRAME_SAMPLES_INTERLEAVED / 2) {
+            let sample = (i as f32 * 0.05).sin() * 0.25;
+            sine_chunk[i * 2] = sample;
+            sine_chunk[i * 2 + 1] = sample;
+        }
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < deadline && received_frames.load(Ordering::Relaxed) < 5 {
+            let outcome = ios_slot.push_interleaved_f32(&sine_chunk);
+            assert!(matches!(
+                outcome,
+                AudioPushOutcome::Accepted | AudioPushOutcome::DroppedBackpressure
+            ));
+            let _ = ios.poll_snapshot();
+            thread::sleep(Duration::from_millis(6));
+        }
+
+        assert!(
+            received_frames.load(Ordering::Relaxed) >= 5,
+            "PC QUIC receiver should decode streamed iPhone Opus frames"
+        );
+
+        let snap = ios.poll_snapshot();
+        assert!(snap.streaming.active);
+        assert!(snap.streaming.pushed_frames >= 5);
+
+        ios.stop_mic_stream();
+        rx_transport.stop();
+    }
+}

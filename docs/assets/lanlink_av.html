@@ -1,0 +1,1009 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LANLink AV - 跨设备局域网音视频桥接器</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 引入 Lucide 图标库 -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'PingFang SC', 'Microsoft YaHei', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'monospace'],
+                    },
+                    colors: {
+                        dark: {
+                            950: '#090b0f',
+                            900: '#0f1218',
+                            850: '#141820',
+                            800: '#1a202c',
+                            700: '#252d3a',
+                        },
+                        brand: {
+                            500: '#3b82f6',
+                            400: '#60a5fa',
+                            accent: '#06b6d4'
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        /* 自定义滚动条与滑块样式 */
+        ::-webkit-scrollbar {
+            width: 5px;
+            height: 5px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #0f1218;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #252d3a;
+            border-radius: 9999px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #3b82f6;
+        }
+
+        input[type=range] {
+            -webkit-appearance: none;
+            background: transparent;
+        }
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            height: 14px;
+            width: 14px;
+            border-radius: 50%;
+            background: #38bdf8;
+            cursor: pointer;
+            margin-top: -5px;
+            box-shadow: 0 0 8px rgba(56, 189, 248, 0.6);
+            transition: transform 0.1s;
+        }
+        input[type=range]::-webkit-slider-thumb:hover {
+            transform: scale(1.2);
+        }
+        input[type=range]::-webkit-slider-runnable-track {
+            width: 100%;
+            height: 4px;
+            cursor: pointer;
+            background: #252d3a;
+            border-radius: 2px;
+        }
+
+        /* 呼吸灯动画 */
+        @keyframes pulse-glow {
+            0%, 100% { opacity: 1; transform: scale(1); }
+            50% { opacity: 0.4; transform: scale(0.95); }
+        }
+        .animate-pulse-glow {
+            animation: pulse-glow 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+        }
+
+        /* 桌面窗口外阴影 */
+        .app-window {
+            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.08);
+        }
+    </style>
+</head>
+<body class="bg-[#050608] text-slate-200 font-sans min-h-screen flex items-center justify-center p-2 sm:p-4 lg:p-6 select-none overflow-x-hidden">
+
+    <!-- 桌面端主应用窗口容器 -->
+    <div class="app-window w-full max-w-[1440px] bg-dark-900 rounded-2xl overflow-hidden flex flex-col border border-slate-800/80">
+        
+        <!-- 1. 顶部导航与窗口标题栏 -->
+        <header class="h-14 bg-dark-950/90 backdrop-blur-md border-b border-slate-800/80 px-4 flex items-center justify-between gap-4 shrink-0">
+            <!-- 左侧：应用 Logo 与名称 -->
+            <div class="flex items-center gap-3">
+                <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-500 to-cyan-400 flex items-center justify-center shadow-lg shadow-blue-500/20">
+                    <i data-lucide="radio" class="w-4 h-4 text-white"></i>
+                </div>
+                <div class="flex items-center gap-2">
+                    <span class="font-bold text-base tracking-tight text-white">LANLink <span class="text-cyan-400">AV</span></span>
+                    <span class="hidden sm:inline-block text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700/60">Pro v2.4.1</span>
+                </div>
+            </div>
+
+            <!-- 中央：局域网网络环境状态胶囊 -->
+            <div class="hidden md:flex items-center gap-3 bg-dark-850 border border-slate-800 px-3.5 py-1.5 rounded-full text-xs">
+                <div class="flex items-center gap-1.5 text-emerald-400 font-medium">
+                    <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                    <span>Wi-Fi 5GHz 局域网就绪</span>
+                </div>
+                <span class="text-slate-700">|</span>
+                <div class="flex items-center gap-1.5 text-slate-300 font-mono">
+                    <i data-lucide="server" class="w-3.5 h-3.5 text-slate-400"></i>
+                    <span>本机 IP: <strong class="text-white">192.168.1.105</strong></span>
+                </div>
+                <span class="text-slate-700">|</span>
+                <div class="text-slate-400 font-mono">
+                    端口: <span class="text-cyan-400">8899</span>
+                </div>
+                <button onclick="copyIpAddress()" title="复制连接地址" class="ml-1 p-1 hover:bg-slate-700/70 rounded text-slate-400 hover:text-white transition">
+                    <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+                </button>
+            </div>
+
+            <!-- 右侧：快捷操作与模拟窗口控制按钮 -->
+            <div class="flex items-center gap-2">
+                <button onclick="toggleQrModal()" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 text-blue-400 border border-blue-500/30 text-xs font-medium transition">
+                    <i data-lucide="qr-code" class="w-3.5 h-3.5"></i>
+                    <span class="hidden sm:inline">扫码配对</span>
+                </button>
+
+                <button id="pinBtn" onclick="togglePinWindow()" title="窗口置顶" class="p-2 rounded-lg bg-dark-850 hover:bg-slate-800 text-slate-400 hover:text-white border border-slate-800 transition">
+                    <i data-lucide="pin" class="w-4 h-4"></i>
+                </button>
+
+                <button onclick="showToast('已打开全局驱动与网络设置面板')" title="偏好设置" class="p-2 rounded-lg bg-dark-850 hover:bg-slate-800 text-slate-400 hover:text-white border border-slate-800 transition">
+                    <i data-lucide="settings" class="w-4 h-4"></i>
+                </button>
+
+                <!-- 桌面窗口控制按钮 (装饰性交互) -->
+                <div class="hidden lg:flex items-center gap-1.5 ml-3 pl-3 border-l border-slate-800">
+                    <button onclick="showToast('窗口已最小化至系统托盘')" class="w-3 h-3 rounded-full bg-amber-500/80 hover:bg-amber-400 transition" title="最小化"></button>
+                    <button onclick="showToast('已切换全屏/窗口模式')" class="w-3 h-3 rounded-full bg-emerald-500/80 hover:bg-emerald-400 transition" title="最大化"></button>
+                    <button onclick="showToast('虚拟设备仍在后台运行')" class="w-3 h-3 rounded-full bg-rose-500/80 hover:bg-rose-400 transition" title="关闭到托盘"></button>
+                </div>
+            </div>
+        </header>
+
+        <!-- 2. 主工作区：三栏响应式布局 -->
+        <div class="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-[640px]">
+            
+            <!-- 左栏：已发现设备列表 & 快速配对二维码 (占 3 列) -->
+            <aside class="lg:col-span-3 bg-dark-950/50 border-b lg:border-b-0 lg:border-r border-slate-800/80 p-4 flex flex-col justify-between gap-4">
+                <div class="space-y-4">
+                    <div class="flex items-center justify-between">
+                        <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                            <i data-lucide="smartphone" class="w-3.5 h-3.5 text-cyan-400"></i>
+                            局域网设备列表 (2)
+                        </h2>
+                        <button onclick="refreshDevices()" id="refreshBtn" class="text-xs text-slate-400 hover:text-cyan-400 flex items-center gap-1 transition">
+                            <i data-lucide="refresh-cw" class="w-3 h-3"></i>
+                            <span>扫描</span>
+                        </button>
+                    </div>
+
+                    <!-- 设备卡片容器 -->
+                    <div id="deviceList" class="space-y-2.5">
+                        <!-- 设备 1：默认连接 -->
+                        <div onclick="selectDevice('iphone')" id="dev-iphone" class="device-card cursor-pointer p-3 rounded-xl bg-gradient-to-r from-blue-600/15 to-cyan-500/10 border border-blue-500/50 transition-all">
+                            <div class="flex items-start justify-between">
+                                <div class="flex items-center gap-2.5">
+                                    <div class="w-9 h-9 rounded-lg bg-blue-500/20 border border-blue-400/30 flex items-center justify-center text-blue-400">
+                                        <i data-lucide="smartphone" class="w-5 h-5"></i>
+                                    </div>
+                                    <div>
+                                        <div class="text-sm font-semibold text-white flex items-center gap-1.5">
+                                            iPhone 15 Pro
+                                        </div>
+                                        <div class="text-[11px] text-emerald-400 flex items-center gap-1 mt-0.5">
+                                            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                                            推流中 · Wi-Fi 6E
+                                        </div>
+                                    </div>
+                                </div>
+                                <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-500/30">主设备</span>
+                            </div>
+                            <div class="mt-3 pt-2.5 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-400 font-mono">
+                                <span class="flex items-center gap-1"><i data-lucide="wifi" class="w-3 h-3 text-emerald-400"></i> -42 dBm</span>
+                                <span class="flex items-center gap-1"><i data-lucide="battery-charging" class="w-3 h-3 text-emerald-400"></i> 86%</span>
+                                <span>192.168.1.118</span>
+                            </div>
+                        </div>
+
+                        <!-- 设备 2：待机中 -->
+                        <div onclick="selectDevice('xiaomi')" id="dev-xiaomi" class="device-card cursor-pointer p-3 rounded-xl bg-dark-850/80 hover:bg-dark-800 border border-slate-800 transition-all">
+                            <div class="flex items-start justify-between">
+                                <div class="flex items-center gap-2.5">
+                                    <div class="w-9 h-9 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center text-slate-400">
+                                        <i data-lucide="smartphone" class="w-5 h-5"></i>
+                                    </div>
+                                    <div>
+                                        <div class="text-sm font-medium text-slate-200">
+                                            Xiaomi 14 Ultra
+                                        </div>
+                                        <div class="text-[11px] text-slate-400 flex items-center gap-1 mt-0.5">
+                                            <span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
+                                            待机中 · USB 3.2 有线
+                                        </div>
+                                    </div>
+                                </div>
+                                <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">备用</span>
+                            </div>
+                            <div class="mt-3 pt-2.5 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-500 font-mono">
+                                <span class="flex items-center gap-1"><i data-lucide="usb" class="w-3 h-3 text-cyan-400"></i> ADB 直连</span>
+                                <span class="flex items-center gap-1"><i data-lucide="battery" class="w-3 h-3 text-slate-400"></i> 94%</span>
+                                <span>超低延迟</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 底部：快速配对二维码卡片 -->
+                <div class="p-3.5 rounded-xl bg-dark-850/90 border border-slate-800/90 flex flex-col items-center text-center">
+                    <div class="w-full flex items-center justify-between mb-2">
+                        <span class="text-xs font-medium text-slate-300">手机端扫码直连</span>
+                        <span class="text-[10px] text-cyan-400 bg-cyan-500/10 px-1.5 py-0.5 rounded border border-cyan-500/20">免配置</span>
+                    </div>
+                    <!-- 纯 SVG 矢量高清晰二维码 -->
+                    <div class="p-2.5 bg-white rounded-xl shadow-inner my-1">
+                        <svg class="w-28 h-28 text-slate-900" viewBox="0 0 100 100" fill="currentColor">
+                            <!-- 左上定位角 -->
+                            <path d="M10 10h25v25H10V10zm5 5v15h15V15H15zm5 5h5v5h-5v-5z"/>
+                            <!-- 右上定位角 -->
+                            <path d="M65 10h25v25H65V10zm5 5v15h15V15H70zm5 5h5v5h-5v-5z"/>
+                            <!-- 左下定位角 -->
+                            <path d="M10 65h25v25H10V65zm5 5v15h15V70H15zm5 5h5v5h-5v-5z"/>
+                            <!-- 模拟数据点阵 -->
+                            <rect x="42" y="10" width="5" height="5"/><rect x="52" y="10" width="5" height="10"/>
+                            <rect x="42" y="20" width="5" height="10"/><rect x="52" y="25" width="5" height="5"/>
+                            <rect x="10" y="42" width="10" height="5"/><rect x="25" y="42" width="5" height="10"/>
+                            <rect x="15" y="52" width="5" height="5"/><rect x="35" y="45" width="10" height="10"/>
+                            <rect x="50" y="42" width="5" height="5"/><rect x="60" y="42" width="10" height="5"/>
+                            <rect x="75" y="42" width="15" height="5"/><rect x="45" y="55" width="10" height="5"/>
+                            <rect x="65" y="52" width="5" height="10"/><rect x="80" y="52" width="10" height="5"/>
+                            <rect x="42" y="65" width="5" height="15"/><rect x="52" y="70" width="10" height="5"/>
+                            <rect x="65" y="65" width="10" height="10"/><rect x="80" y="70" width="10" height="5"/>
+                            <rect x="52" y="82" width="5" height="8"/><rect x="65" y="82" width="15" height="8"/>
+                            <rect x="85" y="82" width="5" height="8"/>
+                        </svg>
+                    </div>
+                    <p class="text-[11px] text-slate-400 mt-1.5 leading-relaxed">
+                        打开手机 <span class="text-slate-200 font-medium">LANLink App</span> 扫描二维码<br>自动绑定 <span class="font-mono text-cyan-400">192.168.1.105:8899</span>
+                    </p>
+                </div>
+            </aside>
+
+            <!-- 中栏：实时视频预览窗口 + 快捷画面控制 + 实时电平表 (占 6 列) -->
+            <main class="lg:col-span-6 bg-dark-900 p-4 flex flex-col justify-between gap-4">
+                
+                <!-- 16:9 实时摄像头取景预览区 -->
+                <div class="relative w-full aspect-video bg-black rounded-xl overflow-hidden border border-slate-800 shadow-2xl group">
+                    <!-- 动态 Canvas 画面 -->
+                    <canvas id="videoPreviewCanvas" class="w-full h-full object-cover transition-transform duration-300"></canvas>
+
+                    <!-- 暂停/关闭虚拟摄像头时的遮罩层 -->
+                    <div id="cameraOffOverlay" class="hidden absolute inset-0 bg-dark-950/90 backdrop-blur-sm flex flex-col items-center justify-center text-slate-400 gap-2 z-10">
+                        <div class="w-12 h-12 rounded-full bg-slate-800/80 flex items-center justify-center text-slate-500">
+                            <i data-lucide="video-off" class="w-6 h-6"></i>
+                        </div>
+                        <p class="text-sm font-medium text-slate-300">视频流输出已暂停</p>
+                        <p class="text-xs text-slate-500">虚拟摄像头正在输出黑屏占位信号</p>
+                    </div>
+
+                    <!-- 左上角悬浮徽章：输出状态 & 分辨率帧率 -->
+                    <div class="absolute top-3 left-3 flex flex-wrap items-center gap-2 z-20 pointer-events-none">
+                        <div id="liveBadge" class="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-black/65 backdrop-blur-md border border-white/10 text-[11px] font-semibold text-white">
+                            <span id="liveDot" class="w-2 h-2 rounded-full bg-rose-500 animate-pulse-glow"></span>
+                            <span id="liveText">虚拟摄像头输出中</span>
+                        </div>
+                        <div id="resBadge" class="px-2 py-1 rounded-md bg-black/65 backdrop-blur-md border border-white/10 font-mono text-[11px] text-cyan-300 font-medium">
+                            1080P 60FPS
+                        </div>
+                        <div id="codecBadge" class="px-2 py-1 rounded-md bg-black/65 backdrop-blur-md border border-white/10 font-mono text-[11px] text-emerald-400">
+                            NVENC · HEVC
+                        </div>
+                    </div>
+
+                    <!-- 右上角悬浮徽章：当前设备与镜头 -->
+                    <div class="absolute top-3 right-3 flex items-center gap-2 z-20">
+                        <div id="lensBadge" class="px-2.5 py-1 rounded-md bg-black/65 backdrop-blur-md border border-white/10 text-[11px] text-slate-200 flex items-center gap-1.5">
+                            <i data-lucide="aperture" class="w-3.5 h-3.5 text-cyan-400"></i>
+                            <span id="currentDeviceLabel">iPhone 15 Pro · 后置主摄 (24mm)</span>
+                        </div>
+                    </div>
+
+                    <!-- 底部叠加：取景器辅助网格与对焦提示 -->
+                    <div class="absolute bottom-3 left-3 right-3 flex items-center justify-between text-[11px] font-mono text-white/70 pointer-events-none z-20">
+                        <span class="bg-black/50 px-2 py-0.5 rounded backdrop-blur-sm">ISO 160 · 1/120s · f/1.78</span>
+                        <span id="transformStatus" class="bg-black/50 px-2 py-0.5 rounded backdrop-blur-sm">旋转: 0° | 缩放: 1.0x</span>
+                    </div>
+                </div>
+
+                <!-- 视频画面快捷控制工具栏 -->
+                <div class="bg-dark-850 border border-slate-800/90 rounded-xl p-3 space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800/80">
+                        <div class="flex items-center gap-1.5">
+                            <button onclick="rotateVideo()" class="px-2.5 py-1.5 rounded-lg bg-dark-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center gap-1.5 border border-slate-700/60 transition" title="顺时针旋转 90°">
+                                <i data-lucide="rotate-cw" class="w-3.5 h-3.5 text-cyan-400"></i>
+                                <span>旋转 90°</span>
+                            </button>
+                            <button onclick="toggleFlipH()" id="btnFlipH" class="px-2.5 py-1.5 rounded-lg bg-dark-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center gap-1.5 border border-slate-700/60 transition" title="水平镜像翻转">
+                                <i data-lucide="flip-horizontal" class="w-3.5 h-3.5 text-cyan-400"></i>
+                                <span>水平镜像</span>
+                            </button>
+                            <button onclick="toggleFlipV()" id="btnFlipV" class="px-2.5 py-1.5 rounded-lg bg-dark-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center gap-1.5 border border-slate-700/60 transition" title="垂直翻转">
+                                <i data-lucide="flip-vertical" class="w-3.5 h-3.5 text-cyan-400"></i>
+                                <span>垂直翻转</span>
+                            </button>
+                            <button onclick="toggleGrid()" id="btnGrid" class="px-2.5 py-1.5 rounded-lg bg-blue-600/20 text-blue-300 text-xs font-medium flex items-center gap-1.5 border border-blue-500/40 transition" title="显示/隐藏三分法构图网格">
+                                <i data-lucide="grid" class="w-3.5 h-3.5"></i>
+                                <span>参考线</span>
+                            </button>
+                        </div>
+
+                        <button onclick="resetVideoAdjustments()" class="text-xs text-slate-400 hover:text-white flex items-center gap-1 px-2 py-1 rounded hover:bg-slate-800 transition">
+                            <i data-lucide="rotate-ccw" class="w-3 h-3"></i>
+                            <span>重置画面</span>
+                        </button>
+                    </div>
+
+                    <!-- 画面色彩与焦距微调滑块组 -->
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-0.5">
+                        <div class="space-y-1">
+                            <div class="flex justify-between text-[11px]">
+                                <span class="text-slate-400 flex items-center gap-1"><i data-lucide="sun" class="w-3 h-3"></i> 画面亮度</span>
+                                <span id="valBrightness" class="font-mono text-slate-300">100%</span>
+                            </div>
+                            <input type="range" id="sliderBrightness" min="50" max="150" value="100" oninput="updateImageFilters()" class="w-full">
+                        </div>
+                        <div class="space-y-1">
+                            <div class="flex justify-between text-[11px]">
+                                <span class="text-slate-400 flex items-center gap-1"><i data-lucide="contrast" class="w-3 h-3"></i> 对比度</span>
+                                <span id="valContrast" class="font-mono text-slate-300">100%</span>
+                            </div>
+                            <input type="range" id="sliderContrast" min="60" max="140" value="100" oninput="updateImageFilters()" class="w-full">
+                        </div>
+                        <div class="space-y-1">
+                            <div class="flex justify-between text-[11px]">
+                                <span class="text-slate-400 flex items-center gap-1"><i data-lucide="zoom-in" class="w-3 h-3"></i> 数码裁切缩放</span>
+                                <span id="valZoom" class="font-mono text-slate-300">1.0x</span>
+                            </div>
+                            <input type="range" id="sliderZoom" min="10" max="25" value="10" oninput="updateImageFilters()" class="w-full">
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 底部实时音频电平表 (Audio VU Meter) -->
+                <div class="bg-dark-850 border border-slate-800/90 rounded-xl p-3.5">
+                    <div class="flex items-center justify-between mb-2.5">
+                        <div class="flex items-center gap-2">
+                            <button id="muteBtn" onclick="toggleMute()" class="p-1.5 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25 transition" title="静音/取消静音">
+                                <i id="muteIcon" data-lucide="mic" class="w-4 h-4"></i>
+                            </button>
+                            <div>
+                                <div class="text-xs font-semibold text-white flex items-center gap-2">
+                                    <span>手机麦克风输入电平</span>
+                                    <span id="audioStatusTag" class="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">48kHz 立体声</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 麦克风增益控制 -->
+                        <div class="flex items-center gap-2.5 w-44 sm:w-52">
+                            <span class="text-[11px] text-slate-400 shrink-0">增益</span>
+                            <input type="range" id="micGainSlider" min="0" max="150" value="100" oninput="updateMicGain()" class="w-full">
+                            <span id="micGainVal" class="text-[11px] font-mono text-cyan-400 w-9 text-right">+0dB</span>
+                        </div>
+                    </div>
+
+                    <!-- 双声道动态电平条 -->
+                    <div class="space-y-1.5 font-mono text-[10px]">
+                        <div class="flex items-center gap-2">
+                            <span class="text-slate-500 w-3">L</span>
+                            <div class="flex-1 h-2.5 bg-dark-950 rounded-full overflow-hidden p-0.5 border border-slate-800/80 relative">
+                                <div id="vuBarL" class="h-full rounded-full bg-gradient-to-r from-emerald-500 via-amber-400 to-rose-500 transition-all duration-75" style="width: 45%"></div>
+                            </div>
+                            <span id="dbValL" class="text-slate-400 w-11 text-right">-14.2 dB</span>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <span class="text-slate-500 w-3">R</span>
+                            <div class="flex-1 h-2.5 bg-dark-950 rounded-full overflow-hidden p-0.5 border border-slate-800/80 relative">
+                                <div id="vuBarR" class="h-full rounded-full bg-gradient-to-r from-emerald-500 via-amber-400 to-rose-500 transition-all duration-75" style="width: 42%"></div>
+                            </div>
+                            <span id="dbValR" class="text-slate-400 w-11 text-right">-15.0 dB</span>
+                        </div>
+                    </div>
+                </div>
+
+            </main>
+
+            <!-- 右栏：虚拟设备驱动状态 & 音视频流参数设置 (占 3 列) -->
+            <aside class="lg:col-span-3 bg-dark-950/50 border-t lg:border-t-0 lg:border-l border-slate-800/80 p-4 flex flex-col gap-4 overflow-y-auto">
+                
+                <!-- 虚拟设备输出状态卡片组 -->
+                <div class="space-y-2.5">
+                    <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                        <i data-lucide="cpu" class="w-3.5 h-3.5 text-cyan-400"></i>
+                        PC 虚拟驱动输出状态
+                    </h2>
+
+                    <!-- 虚拟摄像头卡片 -->
+                    <div class="p-3 rounded-xl bg-dark-850 border border-slate-800 space-y-2">
+                        <div class="flex items-center justify-between">
+                            <div class="flex items-center gap-2">
+                                <div id="vcamIconBox" class="w-8 h-8 rounded-lg bg-blue-500/20 text-blue-400 flex items-center justify-center">
+                                    <i data-lucide="video" class="w-4 h-4"></i>
+                                </div>
+                                <div>
+                                    <div class="text-xs font-semibold text-white">LANLink Virtual Camera</div>
+                                    <div id="vcamStatusText" class="text-[11px] text-emerald-400">已激活 · 正在被 OBS Studio 调用</div>
+                                </div>
+                            </div>
+                            <!-- 开关按钮 -->
+                            <button id="toggleVcam" onclick="toggleVirtualCam()" class="w-10 h-5 rounded-full bg-blue-600 relative transition-colors focus:outline-none">
+                                <span id="toggleVcamDot" class="w-3.5 h-3.5 rounded-full bg-white absolute top-0.5 left-5 transition-all"></span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- 虚拟麦克风卡片 -->
+                    <div class="p-3 rounded-xl bg-dark-850 border border-slate-800 space-y-2">
+                        <div class="flex items-center justify-between">
+                            <div class="flex items-center gap-2">
+                                <div id="vmicIconBox" class="w-8 h-8 rounded-lg bg-cyan-500/20 text-cyan-400 flex items-center justify-center">
+                                    <i data-lucide="mic" class="w-4 h-4"></i>
+                                </div>
+                                <div>
+                                    <div class="text-xs font-semibold text-white">LANLink Virtual Microphone</div>
+                                    <div id="vmicStatusText" class="text-[11px] text-emerald-400">已激活 · 腾讯会议 / Discord 就绪</div>
+                                </div>
+                            </div>
+                            <!-- 开关按钮 -->
+                            <button id="toggleVmic" onclick="toggleVirtualMic()" class="w-10 h-5 rounded-full bg-cyan-600 relative transition-colors focus:outline-none">
+                                <span id="toggleVmicDot" class="w-3.5 h-3.5 rounded-full bg-white absolute top-0.5 left-5 transition-all"></span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 音视频流参数配置表单 -->
+                <div class="space-y-3 pt-2 border-t border-slate-800/80">
+                    <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                        <i data-lucide="sliders" class="w-3.5 h-3.5 text-cyan-400"></i>
+                        音视频推流参数
+                    </h2>
+
+                    <!-- 摄像头镜头选择 -->
+                    <div class="space-y-1">
+                        <label class="text-[11px] text-slate-400">手机镜头源</label>
+                        <select id="cameraLensSelect" onchange="updateStreamConfig()" class="w-full bg-dark-850 border border-slate-700/80 rounded-lg px-2.5 py-2 text-xs text-slate-200 focus:border-cyan-500 focus:outline-none">
+                            <option value="后置主摄 (24mm)">后置主摄 (24mm f/1.78)</option>
+                            <option value="后置超广角 (13mm)">后置超广角 (13mm f/2.2)</option>
+                            <option value="后置长焦 (77mm)">后置长焦 (77mm 3x 光学)</option>
+                            <option value="前置原深感镜头">前置原深感镜头 (自拍模式)</option>
+                        </select>
+                    </div>
+
+                    <!-- 分辨率与帧率 -->
+                    <div class="grid grid-cols-2 gap-2.5">
+                        <div class="space-y-1">
+                            <label class="text-[11px] text-slate-400">输出分辨率</label>
+                            <select id="resSelect" onchange="updateStreamConfig()" class="w-full bg-dark-850 border border-slate-700/80 rounded-lg px-2.5 py-2 text-xs text-slate-200 focus:border-cyan-500 focus:outline-none">
+                                <option value="720P">1280×720 (720P)</option>
+                                <option value="1080P" selected>1920×1080 (1080P)</option>
+                                <option value="4K">3840×2160 (4K UHD)</option>
+                            </select>
+                        </div>
+                        <div class="space-y-1">
+                            <label class="text-[11px] text-slate-400">目标帧率</label>
+                            <select id="fpsSelect" onchange="updateStreamConfig()" class="w-full bg-dark-850 border border-slate-700/80 rounded-lg px-2.5 py-2 text-xs text-slate-200 focus:border-cyan-500 focus:outline-none">
+                                <option value="30FPS">30 FPS (省电)</option>
+                                <option value="60FPS" selected>60 FPS (丝滑)</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <!-- 视频编码器 -->
+                    <div class="space-y-1">
+                        <label class="text-[11px] text-slate-400">硬件解码与编码格式</label>
+                        <select id="codecSelect" onchange="updateStreamConfig()" class="w-full bg-dark-850 border border-slate-700/80 rounded-lg px-2.5 py-2 text-xs text-slate-200 focus:border-cyan-500 focus:outline-none">
+                            <option value="NVENC · HEVC" selected>H.265 (HEVC) · NVIDIA NVENC 硬件加速</option>
+                            <option value="NVENC · H.264">H.264 (AVC) · 极致兼容性</option>
+                            <option value="AV1 · LowLatency">AV1 · 超低延迟实验模式</option>
+                        </select>
+                    </div>
+
+                    <!-- AI 语音降噪等级 -->
+                    <div class="space-y-1">
+                        <div class="flex justify-between">
+                            <label class="text-[11px] text-slate-400">AI 神经网络语音降噪</label>
+                            <span id="denoiseBadge" class="text-[10px] text-cyan-400 font-medium">RNNoise 强效</span>
+                        </div>
+                        <div class="grid grid-cols-3 gap-1.5 bg-dark-850 p-1 rounded-lg border border-slate-800">
+                            <button onclick="setDenoise('关闭', this)" class="denoise-btn py-1 rounded text-[11px] text-slate-400 hover:text-white transition">关闭</button>
+                            <button onclick="setDenoise('标准', this)" class="denoise-btn py-1 rounded text-[11px] text-slate-400 hover:text-white transition">标准</button>
+                            <button onclick="setDenoise('强效', this)" class="denoise-btn py-1 rounded text-[11px] bg-blue-600 text-white font-medium shadow">强效</button>
+                        </div>
+                    </div>
+
+                    <!-- 超低延迟零缓冲开关 -->
+                    <div class="flex items-center justify-between pt-2">
+                        <div>
+                            <div class="text-xs font-medium text-slate-200">零缓冲超低延迟模式</div>
+                            <div class="text-[10px] text-slate-500">牺牲部分抗抖动以换取 &lt;20ms 响应</div>
+                        </div>
+                        <button id="lowLatencyToggle" onclick="toggleLowLatency()" class="w-9 h-5 rounded-full bg-emerald-600 relative transition-colors">
+                            <span id="lowLatencyDot" class="w-3.5 h-3.5 rounded-full bg-white absolute top-0.5 left-4.5 translate-x-4 transition-all"></span>
+                        </button>
+                    </div>
+                </div>
+            </aside>
+        </div>
+
+        <!-- 3. 底部实时网络遥测状态栏 (Telemetry Bar) -->
+        <footer class="h-9 bg-dark-950 border-t border-slate-800/90 px-4 flex items-center justify-between text-[11px] font-mono text-slate-400 shrink-0">
+            <div class="flex items-center gap-4 sm:gap-6">
+                <div class="flex items-center gap-1.5">
+                    <i data-lucide="activity" class="w-3.5 h-3.5 text-emerald-400"></i>
+                    <span>端到端延迟: <strong id="telLatency" class="text-emerald-400">16 ms</strong></span>
+                </div>
+                <div class="flex items-center gap-1.5">
+                    <i data-lucide="arrow-down-up" class="w-3.5 h-3.5 text-cyan-400"></i>
+                    <span>实时码率: <strong id="telBitrate" class="text-slate-200">14.2 Mbps</strong></span>
+                </div>
+                <div class="hidden sm:flex items-center gap-1.5">
+                    <i data-lucide="shield-check" class="w-3.5 h-3.5 text-blue-400"></i>
+                    <span>丢包率: <strong id="telLoss" class="text-slate-200">0.0%</strong></span>
+                </div>
+            </div>
+
+            <div class="flex items-center gap-4">
+                <span class="hidden md:inline text-slate-500">传输协议: <span class="text-slate-300">UDP / WebRTC Custom</span></span>
+                <span class="text-slate-500">CPU 占用: <span id="telCpu" class="text-slate-300">2.4%</span></span>
+            </div>
+        </footer>
+    </div>
+
+    <!-- 扫码配对大图弹窗 Modal -->
+    <div id="qrModal" class="hidden fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4" onclick="toggleQrModal()">
+        <div class="bg-dark-850 border border-slate-700 rounded-2xl max-w-sm w-full p-6 text-center space-y-4 shadow-2xl" onclick="event.stopPropagation()">
+            <div class="flex items-center justify-between">
+                <h3 class="text-base font-bold text-white">连接移动设备</h3>
+                <button onclick="toggleQrModal()" class="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white">
+                    <i data-lucide="x" class="w-4 h-4"></i>
+                </button>
+            </div>
+            <p class="text-xs text-slate-400">确保手机与当前电脑处于同一局域网 Wi-Fi 下，使用手机端 App 扫描下方二维码即可秒连。</p>
+            <div class="bg-white p-4 rounded-2xl inline-block mx-auto shadow-lg">
+                <svg class="w-44 h-44 text-slate-900" viewBox="0 0 100 100" fill="currentColor">
+                    <path d="M10 10h25v25H10V10zm5 5v15h15V15H15zm5 5h5v5h-5v-5z"/>
+                    <path d="M65 10h25v25H65V10zm5 5v15h15V15H70zm5 5h5v5h-5v-5z"/>
+                    <path d="M10 65h25v25H10V65zm5 5v15h15V70H15zm5 5h5v5h-5v-5z"/>
+                    <rect x="42" y="10" width="5" height="5"/><rect x="52" y="10" width="5" height="10"/>
+                    <rect x="42" y="20" width="5" height="10"/><rect x="52" y="25" width="5" height="5"/>
+                    <rect x="10" y="42" width="10" height="5"/><rect x="25" y="42" width="5" height="10"/>
+                    <rect x="15" y="52" width="5" height="5"/><rect x="35" y="45" width="10" height="10"/>
+                    <rect x="50" y="42" width="5" height="5"/><rect x="60" y="42" width="10" height="5"/>
+                    <rect x="75" y="42" width="15" height="5"/><rect x="45" y="55" width="10" height="5"/>
+                    <rect x="65" y="52" width="5" height="10"/><rect x="80" y="52" width="10" height="5"/>
+                    <rect x="42" y="65" width="5" height="15"/><rect x="52" y="70" width="10" height="5"/>
+                    <rect x="65" y="65" width="10" height="10"/><rect x="80" y="70" width="10" height="5"/>
+                    <rect x="52" y="82" width="5" height="8"/><rect x="65" y="82" width="15" height="8"/>
+                    <rect x="85" y="82" width="5" height="8"/>
+                </svg>
+            </div>
+            <div class="bg-dark-900 border border-slate-800 rounded-xl p-2.5 font-mono text-xs text-cyan-400">
+                ws://192.168.1.105:8899/stream
+            </div>
+        </div>
+    </div>
+
+    <!-- 全局轻量提示 Toast -->
+    <div id="toastBox" class="fixed bottom-12 left-1/2 -translate-x-1/2 bg-slate-800/95 text-white text-xs px-4 py-2 rounded-full border border-slate-700 shadow-xl opacity-0 pointer-events-none transition-opacity duration-300 z-50 flex items-center gap-2">
+        <i data-lucide="info" class="w-3.5 h-3.5 text-cyan-400"></i>
+        <span id="toastMsg">提示信息</span>
+    </div>
+
+    <script>
+        // 初始化 Lucide 图标
+        lucide.createIcons();
+
+        // 全局状态管理
+        const state = {
+            activeDevice: 'iphone',
+            vcamEnabled: true,
+            vmicEnabled: true,
+            isMuted: false,
+            micGain: 100,
+            rotation: 0,
+            flipH: false,
+            flipV: false,
+            showGrid: true,
+            brightness: 100,
+            contrast: 100,
+            zoom: 1.0,
+            lowLatency: true,
+            isPinned: false
+        };
+
+        // 1. 实时模拟摄像头取景器 Canvas 渲染引擎
+        const canvas = document.getElementById('videoPreviewCanvas');
+        const ctx = canvas.getContext('2d');
+        let frameTime = 0;
+
+        function resizeCanvas() {
+            const rect = canvas.parentElement.getBoundingClientRect();
+            canvas.width = rect.width * window.devicePixelRatio;
+            canvas.height = rect.height * window.devicePixelRatio;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        function renderCameraFeed() {
+            frameTime += 0.02;
+            const w = canvas.width;
+            const h = canvas.height;
+
+            ctx.clearRect(0, 0, w, h);
+
+            // 模拟室内专业桌面/工作室柔和渐变背景光影
+            const bgGrad = ctx.createLinearGradient(0, 0, w, h);
+            if (state.activeDevice === 'iphone') {
+                bgGrad.addColorStop(0, '#0f172a');
+                bgGrad.addColorStop(0.5, '#1e293b');
+                bgGrad.addColorStop(1, '#090d16');
+            } else {
+                bgGrad.addColorStop(0, '#111827');
+                bgGrad.addColorStop(0.5, '#1f2937');
+                bgGrad.addColorStop(1, '#0b0f19');
+            }
+            ctx.fillStyle = bgGrad;
+            ctx.fillRect(0, 0, w, h);
+
+            // 动态呼吸光斑（模拟环境散景 Bokeh）
+            const orb1X = w * 0.28 + Math.sin(frameTime * 0.7) * (w * 0.04);
+            const orb1Y = h * 0.35 + Math.cos(frameTime * 0.5) * (h * 0.04);
+            const rad1 = ctx.createRadialGradient(orb1X, orb1Y, 5, orb1X, orb1Y, w * 0.25);
+            rad1.addColorStop(0, state.activeDevice === 'iphone' ? 'rgba(56, 189, 248, 0.24)' : 'rgba(168, 85, 247, 0.24)');
+            rad1.addColorStop(1, 'rgba(56, 189, 248, 0)');
+            ctx.fillStyle = rad1;
+            ctx.fillRect(0, 0, w, h);
+
+            const orb2X = w * 0.72 + Math.cos(frameTime * 0.6) * (w * 0.05);
+            const orb2Y = h * 0.65 + Math.sin(frameTime * 0.8) * (h * 0.04);
+            const rad2 = ctx.createRadialGradient(orb2X, orb2Y, 5, orb2X, orb2Y, w * 0.22);
+            rad2.addColorStop(0, 'rgba(59, 130, 246, 0.2)');
+            rad2.addColorStop(1, 'rgba(59, 130, 246, 0)');
+            ctx.fillStyle = rad2;
+            ctx.fillRect(0, 0, w, h);
+
+            // 模拟主播/拍摄主体轮廓剪影与动态呼吸微动
+            const centerX = w * 0.5 + Math.sin(frameTime * 1.1) * 4;
+            const centerY = h * 0.58 + Math.cos(frameTime * 1.5) * 3;
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.65)';
+            ctx.beginPath();
+            ctx.arc(centerX, centerY - h * 0.14, h * 0.11, 0, Math.PI * 2); // 头部轮廓
+            ctx.fill();
+            ctx.beginPath();
+            ctx.ellipse(centerX, centerY + h * 0.16, w * 0.16, h * 0.22, 0, Math.PI, 0); // 肩部轮廓
+            ctx.fill();
+
+            // 模拟 AI 人脸追踪对焦框（绿/青色动态角标）
+            const boxSize = h * 0.28;
+            const bx = centerX - boxSize / 2;
+            const by = centerY - h * 0.14 - boxSize / 2;
+            const corner = 16;
+            ctx.strokeStyle = 'rgba(34, 211, 238, 0.85)';
+            ctx.lineWidth = 2;
+
+            // 四个角标
+            ctx.beginPath();
+            ctx.moveTo(bx, by + corner); ctx.lineTo(bx, by); ctx.lineTo(bx + corner, by);
+            ctx.moveTo(bx + boxSize - corner, by); ctx.lineTo(bx + boxSize, by); ctx.lineTo(bx + boxSize, by + corner);
+            ctx.moveTo(bx, by + boxSize - corner); ctx.lineTo(bx, by + boxSize); ctx.lineTo(bx + corner, by + boxSize);
+            ctx.moveTo(bx + boxSize - corner, by + boxSize); ctx.lineTo(bx + boxSize, by + boxSize); ctx.lineTo(bx + boxSize, by + boxSize - corner);
+            ctx.stroke();
+
+            // 对焦标签
+            ctx.fillStyle = 'rgba(34, 211, 238, 0.9)';
+            ctx.font = `${11 * window.devicePixelRatio}px "JetBrains Mono", monospace`;
+            ctx.fillText('AF-C · FACE LOCK', bx, by - 6);
+
+            // 三分法构图参考线
+            if (state.showGrid) {
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.moveTo(w / 3, 0); ctx.lineTo(w / 3, h);
+                ctx.moveTo((w * 2) / 3, 0); ctx.lineTo((w * 2) / 3, h);
+                ctx.moveTo(0, h / 3); ctx.lineTo(w, h / 3);
+                ctx.moveTo(0, (h * 2) / 3); ctx.lineTo(w, (h * 2) / 3);
+                ctx.stroke();
+
+                // 中心十字准星
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+                ctx.beginPath();
+                ctx.moveTo(w / 2 - 10, h / 2); ctx.lineTo(w / 2 + 10, h / 2);
+                ctx.moveTo(w / 2, h / 2 - 10); ctx.lineTo(w / 2, h / 2 + 10);
+                ctx.stroke();
+            }
+
+            requestAnimationFrame(renderCameraFeed);
+        }
+        requestAnimationFrame(renderCameraFeed);
+
+        // 2. 实时跳动音频电平表 & 遥测数据模拟
+        setInterval(() => {
+            const barL = document.getElementById('vuBarL');
+            const barR = document.getElementById('vuBarR');
+            const dbL = document.getElementById('dbValL');
+            const dbR = document.getElementById('dbValR');
+
+            if (state.isMuted || !state.vmicEnabled) {
+                barL.style.width = '0%';
+                barR.style.width = '0%';
+                dbL.textContent = '-∞ dB';
+                dbR.textContent = '-∞ dB';
+            } else {
+                // 模拟人声说话波动
+                const speechWave = (Math.sin(Date.now() / 160) + 1) * 0.5;
+                const randomSpike = Math.random() * 0.45;
+                const gainFactor = state.micGain / 100;
+                
+                let levelL = Math.min(96, Math.max(8, (speechWave * 45 + randomSpike * 40) * gainFactor));
+                let levelR = Math.min(96, Math.max(8, (levelL * (0.9 + Math.random() * 0.18))));
+
+                barL.style.width = levelL.toFixed(1) + '%';
+                barR.style.width = levelR.toFixed(1) + '%';
+
+                const dB_L = (-48 + (levelL / 100) * 48).toFixed(1);
+                const dB_R = (-48 + (levelR / 100) * 48).toFixed(1);
+                dbL.textContent = `${dB_L} dB`;
+                dbR.textContent = `${dB_R} dB`;
+            }
+
+            // 遥测数据轻微波动
+            const baseLatency = state.lowLatency ? 15 : 32;
+            const jitter = Math.floor(Math.random() * 4);
+            document.getElementById('telLatency').textContent = `${baseLatency + jitter} ms`;
+
+            const res = document.getElementById('resSelect').value;
+            const baseBitrate = res === '4K' ? 28.5 : (res === '1080P' ? 14.0 : 6.5);
+            const curBitrate = (baseBitrate + (Math.random() * 1.4 - 0.7)).toFixed(1);
+            document.getElementById('telBitrate').textContent = `${curBitrate} Mbps`;
+            document.getElementById('telCpu').textContent = `${(2.1 + Math.random() * 0.8).toFixed(1)}%`;
+        }, 120);
+
+        // 3. 交互控制函数
+        function selectDevice(devKey) {
+            state.activeDevice = devKey;
+            const iphoneCard = document.getElementById('dev-iphone');
+            const xiaomiCard = document.getElementById('dev-xiaomi');
+
+            if (devKey === 'iphone') {
+                iphoneCard.className = 'device-card cursor-pointer p-3 rounded-xl bg-gradient-to-r from-blue-600/15 to-cyan-500/10 border border-blue-500/50 transition-all';
+                xiaomiCard.className = 'device-card cursor-pointer p-3 rounded-xl bg-dark-850/80 hover:bg-dark-800 border border-slate-800 transition-all';
+                document.getElementById('currentDeviceLabel').textContent = `iPhone 15 Pro · ${document.getElementById('cameraLensSelect').value}`;
+                showToast('已切换输入源：iPhone 15 Pro (Wi-Fi 6E)');
+            } else {
+                xiaomiCard.className = 'device-card cursor-pointer p-3 rounded-xl bg-gradient-to-r from-blue-600/15 to-cyan-500/10 border border-blue-500/50 transition-all';
+                iphoneCard.className = 'device-card cursor-pointer p-3 rounded-xl bg-dark-850/80 hover:bg-dark-800 border border-slate-800 transition-all';
+                document.getElementById('currentDeviceLabel').textContent = `Xiaomi 14 Ultra · ${document.getElementById('cameraLensSelect').value}`;
+                showToast('已切换输入源：Xiaomi 14 Ultra (USB 3.2 直连)');
+            }
+        }
+
+        function toggleVirtualCam() {
+            state.vcamEnabled = !state.vcamEnabled;
+            const btn = document.getElementById('toggleVcam');
+            const dot = document.getElementById('toggleVcamDot');
+            const overlay = document.getElementById('cameraOffOverlay');
+            const statusText = document.getElementById('vcamStatusText');
+            const liveText = document.getElementById('liveText');
+            const liveDot = document.getElementById('liveDot');
+
+            if (state.vcamEnabled) {
+                btn.classList.replace('bg-slate-700', 'bg-blue-600');
+                dot.classList.replace('left-1', 'left-5');
+                overlay.classList.add('hidden');
+                statusText.textContent = '已激活 · 正在被 OBS Studio 调用';
+                statusText.className = 'text-[11px] text-emerald-400';
+                liveText.textContent = '虚拟摄像头输出中';
+                liveDot.className = 'w-2 h-2 rounded-full bg-rose-500 animate-pulse-glow';
+                showToast('虚拟摄像头已开启');
+            } else {
+                btn.classList.replace('bg-blue-600', 'bg-slate-700');
+                dot.classList.replace('left-5', 'left-1');
+                overlay.classList.remove('hidden');
+                statusText.textContent = '已禁用 · 虚拟设备输出中断';
+                statusText.className = 'text-[11px] text-slate-500';
+                liveText.textContent = '画面已暂停';
+                liveDot.className = 'w-2 h-2 rounded-full bg-slate-500';
+                showToast('虚拟摄像头已停止输出');
+            }
+        }
+
+        function toggleVirtualMic() {
+            state.vmicEnabled = !state.vmicEnabled;
+            const btn = document.getElementById('toggleVmic');
+            const dot = document.getElementById('toggleVmicDot');
+            const statusText = document.getElementById('vmicStatusText');
+
+            if (state.vmicEnabled) {
+                btn.classList.replace('bg-slate-700', 'bg-cyan-600');
+                dot.classList.replace('left-1', 'left-5');
+                statusText.textContent = '已激活 · 腾讯会议 / Discord 就绪';
+                statusText.className = 'text-[11px] text-emerald-400';
+                showToast('虚拟麦克风已开启');
+            } else {
+                btn.classList.replace('bg-cyan-600', 'bg-slate-700');
+                dot.classList.replace('left-5', 'left-1');
+                statusText.textContent = '已静音 · 虚拟音频设备休眠';
+                statusText.className = 'text-[11px] text-slate-500';
+                showToast('虚拟麦克风已关闭');
+            }
+        }
+
+        function applyCanvasTransform() {
+            const scaleX = (state.flipH ? -1 : 1) * state.zoom;
+            const scaleY = (state.flipV ? -1 : 1) * state.zoom;
+            canvas.style.transform = `rotate(${state.rotation}deg) scale(${scaleX}, ${scaleY})`;
+            canvas.style.filter = `brightness(${state.brightness}%) contrast(${state.contrast}%)`;
+            document.getElementById('transformStatus').textContent = `旋转: ${state.rotation}° | 缩放: ${state.zoom.toFixed(1)}x`;
+        }
+
+        function rotateVideo() {
+            state.rotation = (state.rotation + 90) % 360;
+            applyCanvasTransform();
+        }
+
+        function toggleFlipH() {
+            state.flipH = !state.flipH;
+            document.getElementById('btnFlipH').classList.toggle('border-cyan-500', state.flipH);
+            document.getElementById('btnFlipH').classList.toggle('text-cyan-300', state.flipH);
+            applyCanvasTransform();
+        }
+
+        function toggleFlipV() {
+            state.flipV = !state.flipV;
+            document.getElementById('btnFlipV').classList.toggle('border-cyan-500', state.flipV);
+            document.getElementById('btnFlipV').classList.toggle('text-cyan-300', state.flipV);
+            applyCanvasTransform();
+        }
+
+        function toggleGrid() {
+            state.showGrid = !state.showGrid;
+            const btn = document.getElementById('btnGrid');
+            if (state.showGrid) {
+                btn.className = 'px-2.5 py-1.5 rounded-lg bg-blue-600/20 text-blue-300 text-xs font-medium flex items-center gap-1.5 border border-blue-500/40 transition';
+            } else {
+                btn.className = 'px-2.5 py-1.5 rounded-lg bg-dark-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center gap-1.5 border border-slate-700/60 transition';
+            }
+        }
+
+        function updateImageFilters() {
+            state.brightness = document.getElementById('sliderBrightness').value;
+            state.contrast = document.getElementById('sliderContrast').value;
+            state.zoom = document.getElementById('sliderZoom').value / 10;
+
+            document.getElementById('valBrightness').textContent = `${state.brightness}%`;
+            document.getElementById('valContrast').textContent = `${state.contrast}%`;
+            document.getElementById('valZoom').textContent = `${state.zoom.toFixed(1)}x`;
+            applyCanvasTransform();
+        }
+
+        function resetVideoAdjustments() {
+            state.rotation = 0;
+            state.flipH = false;
+            state.flipV = false;
+            state.brightness = 100;
+            state.contrast = 100;
+            state.zoom = 1.0;
+
+            document.getElementById('sliderBrightness').value = 100;
+            document.getElementById('sliderContrast').value = 100;
+            document.getElementById('sliderZoom').value = 10;
+            document.getElementById('btnFlipH').classList.remove('border-cyan-500', 'text-cyan-300');
+            document.getElementById('btnFlipV').classList.remove('border-cyan-500', 'text-cyan-300');
+
+            updateImageFilters();
+            showToast('画面参数已恢复默认');
+        }
+
+        function toggleMute() {
+            state.isMuted = !state.isMuted;
+            const btn = document.getElementById('muteBtn');
+            const tag = document.getElementById('audioStatusTag');
+
+            if (state.isMuted) {
+                btn.className = 'p-1.5 rounded-lg bg-rose-500/20 text-rose-400 border border-rose-500/40 transition';
+                btn.innerHTML = '<i data-lucide="mic-off" class="w-4 h-4"></i>';
+                tag.textContent = '已静音';
+                tag.className = 'text-[10px] px-1.5 py-0.2 rounded bg-rose-500/15 text-rose-400 border border-rose-500/30';
+            } else {
+                btn.className = 'p-1.5 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25 transition';
+                btn.innerHTML = '<i data-lucide="mic" class="w-4 h-4"></i>';
+                tag.textContent = '48kHz 立体声';
+                tag.className = 'text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20';
+            }
+            lucide.createIcons();
+        }
+
+        function updateMicGain() {
+            state.micGain = document.getElementById('micGainSlider').value;
+            const db = Math.round((state.micGain - 100) / 5);
+            const sign = db > 0 ? '+' : '';
+            document.getElementById('micGainVal').textContent = `${sign}${db}dB`;
+        }
+
+        function updateStreamConfig() {
+            const res = document.getElementById('resSelect').value;
+            const fps = document.getElementById('fpsSelect').value;
+            const codec = document.getElementById('codecSelect').value;
+            const lens = document.getElementById('cameraLensSelect').value;
+            const devName = state.activeDevice === 'iphone' ? 'iPhone 15 Pro' : 'Xiaomi 14 Ultra';
+
+            document.getElementById('resBadge').textContent = `${res} ${fps}`;
+            document.getElementById('codecBadge').textContent = codec;
+            document.getElementById('currentDeviceLabel').textContent = `${devName} · ${lens}`;
+            showToast(`推流规格已更新：${res} ${fps}`);
+        }
+
+        function setDenoise(level, btnEl) {
+            document.querySelectorAll('.denoise-btn').forEach(b => {
+                b.className = 'denoise-btn py-1 rounded text-[11px] text-slate-400 hover:text-white transition';
+            });
+            btnEl.className = 'denoise-btn py-1 rounded text-[11px] bg-blue-600 text-white font-medium shadow';
+            document.getElementById('denoiseBadge').textContent = level === '关闭' ? '直通原声' : `RNNoise ${level}`;
+            showToast(`AI 语音降噪已设为：${level}`);
+        }
+
+        function toggleLowLatency() {
+            state.lowLatency = !state.lowLatency;
+            const btn = document.getElementById('lowLatencyToggle');
+            const dot = document.getElementById('lowLatencyDot');
+            if (state.lowLatency) {
+                btn.classList.replace('bg-slate-700', 'bg-emerald-600');
+                dot.classList.add('translate-x-4');
+                showToast('已开启零缓冲超低延迟模式');
+            } else {
+                btn.classList.replace('bg-emerald-600', 'bg-slate-700');
+                dot.classList.remove('translate-x-4');
+                showToast('已切换至抗抖动平滑缓冲模式');
+            }
+        }
+
+        function toggleQrModal() {
+            document.getElementById('qrModal').classList.toggle('hidden');
+        }
+
+        function togglePinWindow() {
+            state.isPinned = !state.isPinned;
+            const btn = document.getElementById('pinBtn');
+            btn.classList.toggle('text-cyan-400', state.isPinned);
+            btn.classList.toggle('border-cyan-500/50', state.isPinned);
+            showToast(state.isPinned ? '窗口已置顶显示' : '已取消窗口置顶');
+        }
+
+        function refreshDevices() {
+            const icon = document.querySelector('#refreshBtn i');
+            icon.classList.add('animate-spin');
+            setTimeout(() => {
+                icon.classList.remove('animate-spin');
+                showToast('局域网 mDNS 扫描完成，发现 2 台在线设备');
+            }, 600);
+        }
+
+        function copyIpAddress() {
+            const tempInput = document.createElement('input');
+            tempInput.value = '192.168.1.105:8899';
+            document.body.appendChild(tempInput);
+            tempInput.select();
+            document.execCommand('copy');
+            document.body.removeChild(tempInput);
+            showToast('已复制本机局域网推流地址：192.168.1.105:8899');
+        }
+
+        let toastTimer;
+        function showToast(msg) {
+            const box = document.getElementById('toastBox');
+            document.getElementById('toastMsg').textContent = msg;
+            box.classList.remove('opacity-0');
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => {
+                box.classList.add('opacity-0');
+            }, 2400);
+        }
+    </script>
+</body>
+</html>

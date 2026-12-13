@@ -1,0 +1,216 @@
+import Foundation
+
+/// Startup configuration sent as JSON to `airrelay_ios_create`.
+struct IosCoreConfigPayload: Encodable {
+    let deviceName: String
+    let storagePath: String
+    let preferredPort: UInt16
+    let transportHint: String
+
+    enum CodingKeys: String, CodingKey {
+        case deviceName = "device_name"
+        case storagePath = "storage_path"
+        case preferredPort = "preferred_port"
+        case transportHint = "transport_hint"
+    }
+}
+
+struct IosDiscoveredPeer: Decodable, Identifiable, Equatable {
+    let deviceId: String
+    let deviceName: String
+    let deviceKind: String
+    let address: String
+    let transportBadge: String
+    let protocolVersion: String
+    let compatible: Bool
+    let isPaired: Bool
+    let canReceiveAudio: Bool
+
+    var id: String { deviceId }
+
+    enum CodingKeys: String, CodingKey {
+        case deviceId = "device_id"
+        case deviceName = "device_name"
+        case deviceKind = "device_kind"
+        case address
+        case transportBadge = "transport_badge"
+        case protocolVersion = "protocol_version"
+        case compatible
+        case isPaired = "is_paired"
+        case canReceiveAudio = "can_receive_audio"
+    }
+}
+
+struct IosPairedDevice: Decodable, Identifiable, Equatable {
+    let deviceId: String
+    let displayName: String
+    let deviceKind: String
+    let address: String
+    let transportBadge: String
+    let online: Bool
+    let isStreamingTarget: Bool
+
+    var id: String { deviceId }
+
+    enum CodingKeys: String, CodingKey {
+        case deviceId = "device_id"
+        case displayName = "display_name"
+        case deviceKind = "device_kind"
+        case address
+        case transportBadge = "transport_badge"
+        case online
+        case isStreamingTarget = "is_streaming_target"
+    }
+}
+
+struct IosActivePairing: Decodable, Identifiable, Equatable {
+    let pairingId: UInt64
+    let peerDeviceId: String
+    let peerName: String
+    let peerAddress: String
+    let codeGrouped: String
+    let localConfirmed: Bool
+    let remoteConfirmed: Bool
+    let remainingSeconds: UInt64
+
+    var id: UInt64 { pairingId }
+
+    enum CodingKeys: String, CodingKey {
+        case pairingId = "pairing_id"
+        case peerDeviceId = "peer_device_id"
+        case peerName = "peer_name"
+        case peerAddress = "peer_address"
+        case codeGrouped = "code_grouped"
+        case localConfirmed = "local_confirmed"
+        case remoteConfirmed = "remote_confirmed"
+        case remainingSeconds = "remaining_seconds"
+    }
+}
+
+struct IosStreamingStatus: Decodable, Equatable {
+    let active: Bool
+    let targetDeviceId: String?
+    let targetDeviceName: String?
+    let targetAddress: String?
+    let status: String
+    let codec: String?
+    let bitrateKbps: UInt16
+    let levelL: Float
+    let levelR: Float
+    let latencyMs: UInt32?
+    let measuredBitrateBps: UInt64?
+    let packetLossRatio: Float?
+    let packetsSent: UInt64
+    let pushedFrames: UInt64
+    let droppedTxFrames: UInt64
+    let reconnectAttempt: UInt32?
+
+    enum CodingKeys: String, CodingKey {
+        case active
+        case targetDeviceId = "target_device_id"
+        case targetDeviceName = "target_device_name"
+        case targetAddress = "target_address"
+        case status
+        case codec
+        case bitrateKbps = "bitrate_kbps"
+        case levelL = "level_l"
+        case levelR = "level_r"
+        case latencyMs = "latency_ms"
+        case measuredBitrateBps = "measured_bitrate_bps"
+        case packetLossRatio = "packet_loss_ratio"
+        case packetsSent = "packets_sent"
+        case pushedFrames = "pushed_frames"
+        case droppedTxFrames = "dropped_tx_frames"
+        case reconnectAttempt = "reconnect_attempt"
+    }
+
+    static let empty = IosStreamingStatus(
+        active: false,
+        targetDeviceId: nil,
+        targetDeviceName: nil,
+        targetAddress: nil,
+        status: "idle",
+        codec: nil,
+        bitrateKbps: 128,
+        levelL: 0,
+        levelR: 0,
+        latencyMs: nil,
+        measuredBitrateBps: nil,
+        packetLossRatio: nil,
+        packetsSent: 0,
+        pushedFrames: 0,
+        droppedTxFrames: 0,
+        reconnectAttempt: nil
+    )
+
+    var statusLabel: String {
+        switch status {
+        case "idle":
+            return "未推流"
+        case "connecting":
+            return "正在建立加密音频连接..."
+        case "connected":
+            if let codec {
+                return "正在推流（\(codec)）"
+            }
+            return "正在推流"
+        case "reconnecting":
+            if let attempt = reconnectAttempt {
+                return "网络波动，正在第 \(attempt) 次重连..."
+            }
+            return "正在重连..."
+        case "rejected_unpaired":
+            return "对端拒绝连接（未配对）"
+        default:
+            return status
+        }
+    }
+}
+
+struct IosCoreSnapshot: Decodable, Equatable {
+    let localDeviceId: String
+    let localDeviceName: String
+    let servicePort: UInt16
+    let bonjourServiceType: String
+    let bonjourTxtRecords: [String: String]
+    let discoveredPeers: [IosDiscoveredPeer]
+    let pairedDevices: [IosPairedDevice]
+    let activePairing: IosActivePairing?
+    let lastPairingOutcome: String?
+    let streaming: IosStreamingStatus
+    let lastError: String?
+
+    enum CodingKeys: String, CodingKey {
+        case localDeviceId = "local_device_id"
+        case localDeviceName = "local_device_name"
+        case servicePort = "service_port"
+        case bonjourServiceType = "bonjour_service_type"
+        case bonjourTxtRecords = "bonjour_txt_records"
+        case discoveredPeers = "discovered_peers"
+        case pairedDevices = "paired_devices"
+        case activePairing = "active_pairing"
+        case lastPairingOutcome = "last_pairing_outcome"
+        case streaming
+        case lastError = "last_error"
+    }
+}
+
+enum AudioBitratePreset: UInt16, CaseIterable, Identifiable {
+    case opus64 = 64
+    case opus128 = 128
+    case opus192 = 192
+    case opus320 = 320
+    case losslessPcm = 0
+
+    var id: UInt16 { rawValue }
+
+    var label: String {
+        switch self {
+        case .opus64: return "64 kbps (省流)"
+        case .opus128: return "128 kbps (标准)"
+        case .opus192: return "192 kbps (高音质)"
+        case .opus320: return "320 kbps (极高)"
+        case .losslessPcm: return "无损 PCM"
+        }
+    }
+}

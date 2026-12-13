@@ -1,0 +1,4 @@
+module AirRelayCoreFFI {
+    header "airrelay_ios.h"
+    export *
+}

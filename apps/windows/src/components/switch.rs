@@ -1,0 +1,138 @@
+//! Reusable Switch component supporting Off, On, Disabled, and Loading states
+//! with explicit accessible state labeling and full-fill keyboard focus.
+
+use gpui::{App, ClickEvent, Rgba, Role, SharedString, Window, div, prelude::*};
+
+use crate::theme::{Theme, radius, sp as px, typography};
+
+type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+pub struct Switch {
+    id: SharedString,
+    aria_label: SharedString,
+    checked: bool,
+    disabled: bool,
+    loading: bool,
+    show_state_text: bool,
+    active_bg: Option<Rgba>,
+    on_toggle: Option<ClickHandler>,
+}
+
+#[allow(dead_code, reason = "full Switch state builder API")]
+impl Switch {
+    pub fn new(
+        id: impl Into<SharedString>,
+        aria_label: impl Into<SharedString>,
+        checked: bool,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            aria_label: aria_label.into(),
+            checked,
+            disabled: false,
+            loading: false,
+            show_state_text: false,
+            active_bg: None,
+            on_toggle: None,
+        }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
+    }
+
+    pub fn show_state_text(mut self, show: bool) -> Self {
+        self.show_state_text = show;
+        self
+    }
+
+    pub fn active_color(mut self, color: Rgba) -> Self {
+        self.active_bg = Some(color);
+        self
+    }
+
+    pub fn on_toggle(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_toggle = Some(Box::new(handler));
+        self
+    }
+
+    pub fn render(self, theme: Theme) -> gpui::Div {
+        let interactive = !self.disabled && !self.loading;
+        let on_color = self.active_bg.unwrap_or(theme.emerald_600);
+        let track_bg = if !interactive {
+            theme.chrome
+        } else if self.checked {
+            on_color
+        } else {
+            theme.surface_muted
+        };
+        let knob_bg = if interactive {
+            theme.text_on_accent
+        } else {
+            theme.text_dim
+        };
+        let state_text = if self.loading {
+            "切换中"
+        } else if self.disabled {
+            "不可用"
+        } else if self.checked {
+            "开启"
+        } else {
+            "关闭"
+        };
+
+        let mut track = div()
+            .id(self.id)
+            .role(Role::Switch)
+            .aria_label(format!("{}：{}", self.aria_label, state_text))
+            .w(px(40.0))
+            .h(px(20.0))
+            .p(px(3.0))
+            .rounded(px(radius::FULL))
+            .bg(track_bg)
+            .flex()
+            .items_center()
+            .when(self.checked, |el| el.justify_end())
+            .child(div().size(px(14.0)).rounded(px(radius::FULL)).bg(knob_bg));
+
+        if interactive {
+            track = track
+                .focusable()
+                .tab_stop(true)
+                .cursor_pointer()
+                .focus_visible(move |s| s.bg(theme.focus_surface));
+            if let Some(on_toggle) = self.on_toggle {
+                track = track.on_click(on_toggle);
+            }
+        } else {
+            track = track.cursor_default();
+        }
+
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .when(self.show_state_text, |row| {
+                row.child(
+                    div()
+                        .text_size(px(typography::MICRO))
+                        .text_color(if self.checked && interactive {
+                            theme.emerald_400
+                        } else {
+                            theme.text_dim
+                        })
+                        .child(state_text),
+                )
+            })
+            .child(track)
+    }
+}

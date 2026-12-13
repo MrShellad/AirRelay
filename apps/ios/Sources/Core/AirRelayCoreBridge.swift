@@ -1,0 +1,145 @@
+import AirRelayCoreFFI
+import Foundation
+
+enum AirRelayCoreError: LocalizedError {
+    case initializationFailed(String)
+    case encodingFailed
+    case commandFailed(code: Int32)
+
+    var errorDescription: String? {
+        switch self {
+        case .initializationFailed(let detail):
+            return detail
+        case .encodingFailed:
+            return "本地核心参数编码失败"
+        case .commandFailed(let code):
+            return "核心命令执行失败（错误码 \(code)）"
+        }
+    }
+}
+
+/// Narrow Swift wrapper around the Rust C-ABI (`AirRelayCoreFFI`).
+///
+/// Decoupling rule: this is the ONLY Swift file permitted to handle raw FFI pointers.
+/// SwiftUI views and platform adapters never import `AirRelayCoreFFI` directly.
+final class AirRelayCoreBridge {
+    private let handle: OpaquePointer
+    private let encoder = JSONEncoder()
+    private let decoder = JSONDecoder()
+
+    init(config: IosCoreConfigPayload) throws {
+        guard let jsonData = try? encoder.encode(config),
+              let jsonString = String(data: jsonData, encoding: .utf8) else {
+            throw AirRelayCoreError.encodingFailed
+        }
+
+        var errPtr: UnsafeMutablePointer<CChar>?
+        let created = jsonString.withCString { cStr in
+            airrelay_ios_create(cStr, &errPtr)
+        }
+        defer {
+            if let errPtr {
+                airrelay_ios_free_string(errPtr)
+            }
+        }
+
+        guard let created else {
+            let detail = errPtr.map { String(cString: $0) } ?? "无法启动 Rust 核心引擎"
+            throw AirRelayCoreError.initializationFailed(detail)
+        }
+        self.handle = created
+    }
+
+    deinit {
+        airrelay_ios_destroy(handle)
+    }
+
+    func pollSnapshot() -> IosCoreSnapshot? {
+        guard let rawPtr = airrelay_ios_poll_snapshot_json(handle) else {
+            return nil
+        }
+        defer {
+            airrelay_ios_free_string(rawPtr)
+        }
+        let data = Data(String(cString: rawPtr).utf8)
+        return try? decoder.decode(IosCoreSnapshot.self, from: data)
+    }
+
+    func upsertDiscoveredPeer(hostIP: String, port: UInt16, txtRecords: [String: String]) {
+        guard let txtData = try? encoder.encode(txtRecords),
+              let txtJson = String(data: txtData, encoding: .utf8) else {
+            return
+        }
+        _ = hostIP.withCString { ipPtr in
+            txtJson.withCString { txtPtr in
+                airrelay_ios_upsert_discovered_peer(handle, ipPtr, port, txtPtr)
+            }
+        }
+    }
+
+    func removeDiscoveredPeer(deviceId: String) {
+        _ = deviceId.withCString { idPtr in
+            airrelay_ios_remove_discovered_peer(handle, idPtr)
+        }
+    }
+
+    func beginPairing(deviceId: String) throws {
+        let code = deviceId.withCString { idPtr in
+            airrelay_ios_begin_pairing(handle, idPtr)
+        }
+        guard code == Int32(AIRRELAY_IOS_OK.rawValue) else {
+            throw AirRelayCoreError.commandFailed(code: code)
+        }
+    }
+
+    func beginManualPairing(address: String) throws {
+        let code = address.withCString { addrPtr in
+            airrelay_ios_begin_manual_pairing(handle, addrPtr)
+        }
+        guard code == Int32(AIRRELAY_IOS_OK.rawValue) else {
+            throw AirRelayCoreError.commandFailed(code: code)
+        }
+    }
+
+    func confirmPairing() throws {
+        let code = airrelay_ios_confirm_pairing(handle)
+        guard code == Int32(AIRRELAY_IOS_OK.rawValue) else {
+            throw AirRelayCoreError.commandFailed(code: code)
+        }
+    }
+
+    func rejectPairing() {
+        _ = airrelay_ios_reject_pairing(handle)
+    }
+
+    func revokePairing(deviceId: String) throws {
+        let code = deviceId.withCString { idPtr in
+            airrelay_ios_revoke_pairing(handle, idPtr)
+        }
+        guard code == Int32(AIRRELAY_IOS_OK.rawValue) else {
+            throw AirRelayCoreError.commandFailed(code: code)
+        }
+    }
+
+    func startMicStream(deviceId: String) throws {
+        let code = deviceId.withCString { idPtr in
+            airrelay_ios_start_mic_stream(handle, idPtr)
+        }
+        guard code == Int32(AIRRELAY_IOS_OK.rawValue) else {
+            throw AirRelayCoreError.commandFailed(code: code)
+        }
+    }
+
+    func stopMicStream() {
+        _ = airrelay_ios_stop_mic_stream(handle)
+    }
+
+    func setBitrateKbps(_ kbps: UInt16) {
+        _ = airrelay_ios_set_bitrate_kbps(handle, kbps)
+    }
+
+    /// Hot-path audio sample push. Safe to invoke from the audio capture queue; never blocks.
+    func pushInterleavedAudio(samples: UnsafePointer<Float>, sampleCount: Int) {
+        _ = airrelay_ios_push_audio_f32(handle, samples, sampleCount)
+    }
+}

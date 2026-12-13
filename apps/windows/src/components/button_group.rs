@@ -1,0 +1,196 @@
+//! Reusable ButtonGroup (segmented / grouped actions) using recessed surface tracks
+//! and full-fill active/hover/focus/disabled states without borders or dividers.
+
+use gpui::{App, ClickEvent, FontWeight, Role, SharedString, Window, div, prelude::*};
+
+use crate::theme::{Theme, radius, sp as px, typography};
+
+type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(dead_code, reason = "full component orientation API")]
+pub enum ButtonGroupOrientation {
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(dead_code, reason = "full component size API")]
+pub enum ButtonGroupSize {
+    Sm,
+    Md,
+}
+
+pub struct ButtonGroupItem {
+    id: SharedString,
+    label: SharedString,
+    active: bool,
+    disabled: bool,
+    on_click: Option<ClickHandler>,
+}
+
+#[allow(dead_code, reason = "builder API for grouped buttons")]
+impl ButtonGroupItem {
+    pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            active: false,
+            disabled: false,
+            on_click: None,
+        }
+    }
+
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
+    }
+}
+
+pub struct ButtonGroup {
+    id: SharedString,
+    aria_label: SharedString,
+    items: Vec<ButtonGroupItem>,
+    orientation: ButtonGroupOrientation,
+    size: ButtonGroupSize,
+    use_primary_active: bool,
+}
+
+#[allow(dead_code, reason = "builder API for ButtonGroup")]
+impl ButtonGroup {
+    pub fn new(id: impl Into<SharedString>, aria_label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            aria_label: aria_label.into(),
+            items: Vec::new(),
+            orientation: ButtonGroupOrientation::Horizontal,
+            size: ButtonGroupSize::Sm,
+            use_primary_active: true,
+        }
+    }
+
+    pub fn item(mut self, item: ButtonGroupItem) -> Self {
+        self.items.push(item);
+        self
+    }
+
+    pub fn items(mut self, items: impl IntoIterator<Item = ButtonGroupItem>) -> Self {
+        self.items.extend(items);
+        self
+    }
+
+    pub fn orientation(mut self, orientation: ButtonGroupOrientation) -> Self {
+        self.orientation = orientation;
+        self
+    }
+
+    pub fn size(mut self, size: ButtonGroupSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn surface_active_style(mut self) -> Self {
+        self.use_primary_active = false;
+        self
+    }
+
+    pub fn render(self, theme: Theme) -> gpui::Stateful<gpui::Div> {
+        let (py, text_size) = match self.size {
+            ButtonGroupSize::Sm => (5.0, typography::XXS),
+            ButtonGroupSize::Md => (7.0, typography::XS),
+        };
+        let active_bg = if self.use_primary_active {
+            theme.blue_600
+        } else {
+            theme.surface_selected
+        };
+
+        let mut container = div()
+            .id(self.id)
+            .role(Role::Group)
+            .aria_label(self.aria_label)
+            .p_1()
+            .rounded(px(radius::LG))
+            .bg(theme.segmented_track)
+            .flex()
+            .gap_1();
+
+        if self.orientation == ButtonGroupOrientation::Vertical {
+            container = container.flex_col();
+        }
+
+        for item in self.items {
+            let mut btn = div()
+                .id(item.id)
+                .role(Role::Button)
+                .aria_label(item.label.clone())
+                .flex_1()
+                .px_2()
+                .py(px(py))
+                .rounded(px(radius::MD))
+                .text_size(px(text_size))
+                .whitespace_nowrap()
+                .font_weight(if item.active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .flex()
+                .items_center()
+                .justify_center();
+
+            if item.disabled {
+                btn = btn
+                    .bg(theme.segmented_track)
+                    .text_color(theme.text_dim)
+                    .cursor_default();
+            } else {
+                let active_fg = if self.use_primary_active {
+                    theme.text_on_accent
+                } else {
+                    theme.text_white
+                };
+                btn = btn
+                    .focusable()
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .bg(if item.active {
+                        active_bg
+                    } else {
+                        theme.segmented_track
+                    })
+                    .text_color(if item.active {
+                        active_fg
+                    } else {
+                        theme.text_secondary
+                    })
+                    .when(!item.active, |el| {
+                        el.hover(move |s| s.bg(theme.surface_hover).text_color(theme.text_white))
+                    })
+                    .focus_visible(move |s| {
+                        s.bg(theme.focus_surface).text_color(theme.text_on_accent)
+                    });
+                if let Some(on_click) = item.on_click {
+                    btn = btn.on_click(on_click);
+                }
+            }
+
+            container = container.child(btn.child(item.label));
+        }
+
+        container
+    }
+}

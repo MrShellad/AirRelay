@@ -1,0 +1,104 @@
+//! Phosphor Icons (`regular` weight) centralized for the desktop UI.
+
+use gpui::{Rgba, Styled, Svg, Transformation, radians, svg};
+use relay_core::audio::AudioAppCategory;
+use relay_protocol::discovery::DeviceKind;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Icon {
+    DeviceMobile,
+    WindowsLogo,
+    AndroidLogo,
+    AppleLogo,
+    LinuxLogo,
+    Desktop,
+    PlugsConnected,
+    Usb,
+    Refresh,
+    Search,
+    WifiHigh,
+    QrCode,
+    Minimize,
+    Maximize,
+    Close,
+    MusicNotes,
+    Globe,
+    MonitorPlay,
+    ChatCircleDots,
+    SlidersHorizontal,
+    Gear,
+    PushPin,
+}
+
+pub const fn for_device_kind(kind: DeviceKind) -> Icon {
+    match kind {
+        DeviceKind::WindowsDesktop => Icon::WindowsLogo,
+        DeviceKind::AndroidPhone => Icon::AndroidLogo,
+        DeviceKind::AppleIos | DeviceKind::MacOs => Icon::AppleLogo,
+        DeviceKind::LinuxDesktop => Icon::LinuxLogo,
+        DeviceKind::Unknown => Icon::Desktop,
+    }
+}
+
+pub fn for_transport_badge(badge: &str) -> Icon {
+    let lower = badge.to_ascii_lowercase();
+    if lower.contains("usb") {
+        Icon::Usb
+    } else if badge.contains("有线") || lower.contains("ethernet") || lower.contains("lan") {
+        Icon::PlugsConnected
+    } else if lower.contains("wi-fi") || lower.contains("wifi") {
+        Icon::WifiHigh
+    } else {
+        Icon::PlugsConnected
+    }
+}
+
+pub const fn for_audio_app_category(category: AudioAppCategory) -> Icon {
+    match category {
+        AudioAppCategory::Music => Icon::MusicNotes,
+        AudioAppCategory::Browser => Icon::Globe,
+        AudioAppCategory::Video => Icon::MonitorPlay,
+        AudioAppCategory::Communication => Icon::ChatCircleDots,
+        AudioAppCategory::Creative => Icon::SlidersHorizontal,
+    }
+}
+
+fn svg_bytes(icon: Icon) -> &'static [u8] {
+    match icon {
+        Icon::DeviceMobile => include_bytes!("../assets/phosphor/regular/device-mobile.svg"),
+        Icon::WindowsLogo => include_bytes!("../assets/phosphor/regular/windows-logo.svg"),
+        Icon::AndroidLogo => include_bytes!("../assets/phosphor/regular/android-logo.svg"),
+        Icon::AppleLogo => include_bytes!("../assets/phosphor/regular/apple-logo.svg"),
+        Icon::LinuxLogo => include_bytes!("../assets/phosphor/regular/linux-logo.svg"),
+        Icon::Desktop => include_bytes!("../assets/phosphor/regular/desktop.svg"),
+        Icon::PlugsConnected => include_bytes!("../assets/phosphor/regular/plugs-connected.svg"),
+        Icon::Usb => include_bytes!("../assets/phosphor/regular/usb.svg"),
+        Icon::Refresh => include_bytes!("../assets/phosphor/regular/arrow-clockwise.svg"),
+        Icon::Search => include_bytes!("../assets/phosphor/regular/magnifying-glass.svg"),
+        Icon::WifiHigh => include_bytes!("../assets/phosphor/regular/wifi-high.svg"),
+        Icon::QrCode => include_bytes!("../assets/phosphor/regular/qr-code.svg"),
+        Icon::Minimize => include_bytes!("../assets/phosphor/regular/minus.svg"),
+        Icon::Maximize => include_bytes!("../assets/phosphor/regular/square.svg"),
+        Icon::Close => include_bytes!("../assets/phosphor/regular/x.svg"),
+        Icon::MusicNotes => include_bytes!("../assets/phosphor/regular/music-notes.svg"),
+        Icon::Globe => include_bytes!("../assets/phosphor/regular/globe.svg"),
+        Icon::MonitorPlay => include_bytes!("../assets/phosphor/regular/monitor-play.svg"),
+        Icon::ChatCircleDots => include_bytes!("../assets/phosphor/regular/chat-circle-dots.svg"),
+        Icon::SlidersHorizontal => {
+            include_bytes!("../assets/phosphor/regular/sliders-horizontal.svg")
+        }
+        Icon::Gear => include_bytes!("../assets/phosphor/regular/gear.svg"),
+        Icon::PushPin => include_bytes!("../assets/phosphor/regular/push-pin.svg"),
+    }
+}
+
+pub fn render(icon: Icon, size: f32, color: Rgba) -> Svg {
+    svg()
+        .data(svg_bytes(icon))
+        .size(crate::theme::sp(size))
+        .text_color(color)
+}
+
+pub fn render_rotated(icon: Icon, size: f32, color: Rgba, angle_rad: f32) -> Svg {
+    render(icon, size, color).with_transformation(Transformation::rotate(radians(angle_rad)))
+}

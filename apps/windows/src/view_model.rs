@@ -1,0 +1,954 @@
+//! UI state model for the multi-device source pool, OBS-style audio mixer,
+//! virtual microphone master bus, and context-sensitive inspector.
+//!
+//! Strictly decoupled from `relay-core` and GPUI rendering widgets.
+
+use std::collections::{HashMap, VecDeque};
+
+use relay_core::audio::{
+    AudioCaptureTarget, AudioConnectionStatus, AudioOutputDeviceEntry, AudioProcessEntry,
+};
+use relay_protocol::{
+    control::{PeerAudioRole, PeerAudioStateSnapshot},
+    discovery::DeviceKind,
+};
+
+use crate::theme::{AppThemePreset, InstalledFontOption, layout};
+
+/// Default preset fader volume percentage (`0..=150`) restored on double-click.
+/// Reserved as the fallback value until user-configurable presets are added in Settings.
+pub const DEFAULT_PRESET_VOLUME_GAIN: u8 = 100;
+
+/// Responsive layout breakpoint derived from viewport logical width.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LayoutBreakpoint {
+    Compact,
+    Medium,
+    Wide,
+}
+
+impl LayoutBreakpoint {
+    pub fn from_width(width_dp: f32) -> Self {
+        if width_dp < layout::BREAKPOINT_COMPACT {
+            Self::Compact
+        } else if width_dp < layout::BREAKPOINT_WIDE {
+            Self::Medium
+        } else {
+            Self::Wide
+        }
+    }
+}
+
+/// AI neural voice denoise level per audio track.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DenoiseLevel {
+    Off,
+    Standard,
+    Strong,
+}
+
+impl DenoiseLevel {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Standard, Self::Strong];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "关闭",
+            Self::Standard => "标准",
+            Self::Strong => "强效",
+        }
+    }
+
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::Off => "直通原声",
+            Self::Standard => "RNNoise 标准",
+            Self::Strong => "RNNoise 强效",
+        }
+    }
+}
+
+/// Independent toggle routing flags for a mixer track (can enable either, both, or neither).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AudioRouteTarget {
+    pub virtual_mic: bool,
+    pub phone_output: bool,
+}
+
+impl AudioRouteTarget {
+    pub const VIRTUAL_MIC: Self = Self {
+        virtual_mic: true,
+        phone_output: false,
+    };
+
+    pub const BOTH: Self = Self {
+        virtual_mic: true,
+        phone_output: true,
+    };
+
+    pub fn toggle_virtual_mic(&mut self) {
+        self.virtual_mic = !self.virtual_mic;
+    }
+
+    pub fn toggle_phone_output(&mut self) {
+        self.phone_output = !self.phone_output;
+    }
+
+    pub const fn label(self) -> &'static str {
+        match (self.virtual_mic, self.phone_output) {
+            (true, true) => "本地 + 远端",
+            (true, false) => "本地",
+            (false, true) => "远端",
+            (false, false) => "未路由",
+        }
+    }
+
+    pub const fn feeds_virtual_mic(self) -> bool {
+        self.virtual_mic
+    }
+
+    pub const fn feeds_phone_output(self) -> bool {
+        self.phone_output
+    }
+}
+
+/// Channel mapping for a mixer track.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ChannelMode {
+    Stereo,
+    MonoSum,
+}
+
+impl ChannelMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Stereo => "立体声",
+            Self::MonoSum => "单声道合并",
+        }
+    }
+}
+
+/// Active tab at the top of the central audio mixer.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum MixerTab {
+    #[default]
+    Devices,
+    Apps,
+}
+
+/// Origin kind of an audio source in the left source pool.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AudioSourceKind {
+    PhoneMicrophone,
+    DesktopLoopback,
+}
+
+/// An available audio source exposed by a connected device or local Windows host.
+#[derive(Clone, Debug)]
+pub struct AudioSourceEntry {
+    pub source_id: String,
+    pub device_name: String,
+    pub source_label: String,
+    pub kind: AudioSourceKind,
+    pub base_level_l: f32,
+    pub base_level_r: f32,
+}
+
+/// One active channel strip inside the central OBS-style audio mixer.
+#[derive(Clone, Debug)]
+pub struct MixerTrack {
+    pub source_id: String,
+    pub device_name: String,
+    pub source_label: String,
+    pub kind: AudioSourceKind,
+    pub gain: u8,
+    pub muted: bool,
+    pub solo: bool,
+    pub monitoring: bool,
+    pub route: AudioRouteTarget,
+    pub denoise: DenoiseLevel,
+    pub channel_mode: ChannelMode,
+    pub base_level_l: f32,
+    pub base_level_r: f32,
+}
+
+impl MixerTrack {
+    pub fn from_source(source: &AudioSourceEntry) -> Self {
+        let default_route = match source.kind {
+            AudioSourceKind::PhoneMicrophone => AudioRouteTarget::VIRTUAL_MIC,
+            AudioSourceKind::DesktopLoopback => AudioRouteTarget::BOTH,
+        };
+        let default_denoise = match source.kind {
+            AudioSourceKind::PhoneMicrophone => DenoiseLevel::Strong,
+            AudioSourceKind::DesktopLoopback => DenoiseLevel::Off,
+        };
+        Self {
+            source_id: source.source_id.clone(),
+            device_name: source.device_name.clone(),
+            source_label: source.source_label.clone(),
+            kind: source.kind,
+            gain: DEFAULT_PRESET_VOLUME_GAIN,
+            muted: false,
+            solo: false,
+            monitoring: false,
+            route: default_route,
+            denoise: default_denoise,
+            channel_mode: ChannelMode::Stereo,
+            base_level_l: source.base_level_l,
+            base_level_r: source.base_level_r,
+        }
+    }
+}
+
+/// Master output bus feeding the Windows Virtual Microphone and local output sinks.
+#[derive(Clone, Debug)]
+pub struct MasterBusState {
+    pub gain: u8,
+    pub muted: bool,
+    pub limiter_enabled: bool,
+    pub sample_rate_khz: u16,
+    pub stream_bitrate_kbps: u16,
+    pub output_buffer_ms: u16,
+    pub sync_offset_ms: i16,
+}
+
+impl Default for MasterBusState {
+    fn default() -> Self {
+        Self {
+            gain: DEFAULT_PRESET_VOLUME_GAIN,
+            muted: false,
+            limiter_enabled: true,
+            sample_rate_khz: 48,
+            stream_bitrate_kbps: 128,
+            output_buffer_ms: 20,
+            sync_offset_ms: 0,
+        }
+    }
+}
+
+/// A discovered LAN device candidate shown inside the "添加设备" popover.
+#[derive(Clone, Debug)]
+pub struct DiscoveredDevice {
+    pub id: String,
+    pub name: String,
+    pub device_kind: DeviceKind,
+    pub transport_badge: String,
+    pub address: String,
+    pub latency_ms: Option<u32>,
+    pub compatible: bool,
+    pub has_camera: bool,
+}
+
+/// Active first-time Bluetooth-style 6-digit numeric comparison pairing prompt.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ActivePairingView {
+    pub device_name: String,
+    pub grouped_code: String,
+    pub waiting_for_peer: bool,
+}
+
+/// Right-click context menu anchored to a device card in the left source pool.
+#[derive(Clone, Debug)]
+pub struct DeviceContextMenuState {
+    pub device_id: String,
+    pub device_name: String,
+    pub pos_x: f32,
+    pub pos_y: f32,
+}
+
+/// Secondary confirmation prompt before removing and unpairing a device.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingRemoveDevice {
+    pub device_id: String,
+    pub device_name: String,
+}
+
+/// Modal state for assigning a custom display name (alias) to a paired device.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingRenameDevice {
+    pub device_id: String,
+    pub original_name: String,
+    pub draft_name: String,
+}
+
+/// Section tab inside the desktop Settings modal.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    Appearance,
+    Audio,
+    Network,
+}
+
+impl SettingsTab {
+    pub const ALL: [Self; 4] = [Self::General, Self::Appearance, Self::Audio, Self::Network];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::General => "常规",
+            Self::Appearance => "外观",
+            Self::Audio => "音频与串流",
+            Self::Network => "网络与端口",
+        }
+    }
+}
+
+/// Top-level tab of the right sidebar separating track/video settings, local output routing,
+/// and minimal remote-device audio role control.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum InspectorPanelTab {
+    #[default]
+    TrackSettings,
+    Output,
+    RemoteDevice,
+}
+
+/// Drives the context-sensitive right inspector.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum InspectorTarget {
+    Track(String),
+    VideoStage,
+    MasterBus,
+}
+
+pub const LENS_OPTIONS: [&str; 4] = [
+    "后置主摄 (24mm f/1.78)",
+    "后置超广角 (13mm f/2.2)",
+    "后置长焦 (77mm 3x 光学)",
+    "前置原深感镜头 (自拍模式)",
+];
+
+pub const RESOLUTION_OPTIONS: [(&str, &str); 3] = [
+    ("720P", "1280×720 (720P)"),
+    ("1080P", "1920×1080 (1080P)"),
+    ("4K", "3840×2160 (4K UHD)"),
+];
+
+pub const FPS_OPTIONS: [(&str, &str); 2] = [("30FPS", "30 FPS (省电)"), ("60FPS", "60 FPS (丝滑)")];
+
+pub const CODEC_OPTIONS: [(&str, &str); 3] = [
+    ("NVENC · HEVC", "H.265 (HEVC) · NVIDIA NVENC 硬件加速"),
+    ("NVENC · H.264", "H.264 (AVC) · 极致兼容性"),
+    ("AV1 · LowLatency", "AV1 · 超低延迟实验模式"),
+];
+
+pub const SYNC_OFFSETS_MS: [i16; 4] = [0, 20, 40, -20];
+pub const OUTPUT_BUFFER_OPTIONS_MS: [(u16, &str); 3] =
+    [(10, "10 ms"), (20, "20 ms"), (40, "40 ms")];
+pub const AUDIO_BITRATE_OPTIONS_KBPS: [(u16, &str, &str); 5] = [
+    (64, "64k", "省流"),
+    (128, "128k", "标准"),
+    (192, "192k", "高清"),
+    (320, "320k", "极致"),
+    (0, "无损", "PCM"),
+];
+pub const UI_SCALE_OPTIONS_PCT: [(u16, &str); 5] = [
+    (90, "90%"),
+    (100, "100%"),
+    (115, "115%"),
+    (125, "125%"),
+    (140, "140%"),
+];
+
+/// Live status of the built-in acoustic Pulse Ping end-to-end latency calibration.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum LatencyPingStatus {
+    #[default]
+    Idle,
+    Running,
+    Measured {
+        latency_ms: f32,
+        confidence: f32,
+    },
+    Failed(String),
+}
+
+/// Lock-free real-time pipeline counters for isolating capture vs mixer vs playback issues.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct AudioPipelineDebug {
+    pub capture_frames: u64,
+    pub capture_discontinuities: u64,
+    pub capture_dropped: u64,
+    pub mixer_frames_out: u64,
+    pub playback_ring_fill_ms: u32,
+    pub playback_underrun_samples: u64,
+    pub playback_rebuffer_count: u64,
+    pub playback_overflow_count: u64,
+    pub remote_mix_fill_ms: u32,
+    pub remote_mix_underruns: u64,
+    pub remote_mix_trims: u64,
+    pub remote_mix_overflows: u64,
+    pub tx_clipped_samples: u64,
+    pub rx_clipped_samples: u64,
+    pub decode_errors: u64,
+    pub plc_frames: u64,
+    pub out_of_order_drops: u64,
+}
+
+/// Local interactive UI state for the multi-device hub & mixer workspace.
+#[derive(Clone, Debug)]
+pub struct MediaUiState {
+    pub vcam_enabled: bool,
+    pub vmic_enabled: bool,
+    pub rotation_deg: u16,
+    pub flip_h: bool,
+    pub flip_v: bool,
+    pub show_grid: bool,
+    pub brightness: u16,
+    pub contrast: u16,
+    pub zoom_tenths: u16,
+    pub lens_index: usize,
+    pub resolution_index: usize,
+    pub fps_index: usize,
+    pub codec_index: usize,
+    pub is_pinned: bool,
+    pub show_add_device_popover: bool,
+    pub discovered_devices: Vec<DiscoveredDevice>,
+    pub local_ip_text: Option<String>,
+    pub local_port: u16,
+    pub discovery_error: Option<String>,
+    pub active_pairing: Option<ActivePairingView>,
+    pub pairing_notice: Option<String>,
+    pub paired_device_ids: Vec<String>,
+    pub device_context_menu: Option<DeviceContextMenuState>,
+    pub pending_remove_device: Option<PendingRemoveDevice>,
+    pub pending_rename_device: Option<PendingRenameDevice>,
+    pub audio_streaming_target_id: Option<String>,
+    pub incoming_audio_peer_id: Option<String>,
+    pub allow_remote_control: bool,
+    pub remote_peer_states: HashMap<String, PeerAudioStateSnapshot>,
+    pub desired_remote_roles: HashMap<String, PeerAudioRole>,
+    pub remote_control_notice: Option<String>,
+    pub audio_connection_status: AudioConnectionStatus,
+    pub audio_error: Option<String>,
+    pub selected_capture_apps: Vec<AudioCaptureTarget>,
+    pub capturable_apps: Vec<AudioProcessEntry>,
+    pub output_devices: Vec<AudioOutputDeviceEntry>,
+    pub master_output_device_ids: Vec<String>,
+    pub show_capture_source_popover: bool,
+    pub capture_drawer_progress: f32,
+    pub live_latency_ms: Option<u32>,
+    pub latency_history_ms: VecDeque<u32>,
+    pub live_bitrate_bps: Option<u64>,
+    pub live_packet_loss_ratio: Option<f32>,
+    pub live_buffer_depth_ms: Option<u32>,
+    pub live_packets_sent: u64,
+    pub live_packets_received: u64,
+    pub live_packets_dropped: u64,
+    pub show_video_stage: bool,
+    pub show_diagnostics_popover: bool,
+    pub show_settings_modal: bool,
+    pub active_settings_tab: SettingsTab,
+    pub theme_preset: AppThemePreset,
+    /// Empty string means system default (`Segoe UI`).
+    pub font_family: String,
+    /// Lazily populated only when the user opens Settings (never scanned at startup).
+    pub available_fonts: Option<Vec<InstalledFontOption>>,
+    pub ui_scale_pct: u16,
+    pub launch_at_startup: bool,
+    pub close_to_tray: bool,
+    pub custom_device_name: String,
+    pub preferred_service_port: u16,
+    pub port_draft_input: String,
+    pub settings_notice: Option<String>,
+    pub diagnostics_export_notice: Option<String>,
+    pub pipeline_debug: AudioPipelineDebug,
+    pub latency_ping_status: LatencyPingStatus,
+    pub test_tone_active: bool,
+    pub show_manual_connect_popover: bool,
+    pub show_device_search_popover: bool,
+    pub show_add_track_popover: bool,
+    pub is_scanning: bool,
+    pub scan_angle_rad: f32,
+    pub show_camera_drawer: bool,
+    pub open_select_id: Option<String>,
+    pub device_filter: String,
+    pub manual_address: String,
+    pub manual_address_error: Option<String>,
+    pub focused_input_id: Option<String>,
+    pub audio_sources: Vec<AudioSourceEntry>,
+    pub mixer_tracks: Vec<MixerTrack>,
+    pub active_mixer_tab: MixerTab,
+    pub hovered_mixer_track_id: Option<String>,
+    pub default_preset_gain: u8,
+    pub master_bus: MasterBusState,
+    pub inspector_panel_tab: InspectorPanelTab,
+    pub inspector_target: InspectorTarget,
+}
+
+impl Default for MediaUiState {
+    fn default() -> Self {
+        Self {
+            vcam_enabled: true,
+            vmic_enabled: true,
+            rotation_deg: 0,
+            flip_h: false,
+            flip_v: false,
+            show_grid: true,
+            brightness: 100,
+            contrast: 100,
+            zoom_tenths: 10,
+            lens_index: 0,
+            resolution_index: 1,
+            fps_index: 1,
+            codec_index: 0,
+            is_pinned: false,
+            show_add_device_popover: false,
+            discovered_devices: Vec::new(),
+            local_ip_text: None,
+            local_port: relay_protocol::discovery::DEFAULT_SERVICE_PORT,
+            discovery_error: None,
+            active_pairing: None,
+            pairing_notice: None,
+            paired_device_ids: Vec::new(),
+            device_context_menu: None,
+            pending_remove_device: None,
+            pending_rename_device: None,
+            audio_streaming_target_id: None,
+            incoming_audio_peer_id: None,
+            allow_remote_control: true,
+            remote_peer_states: HashMap::new(),
+            desired_remote_roles: HashMap::new(),
+            remote_control_notice: None,
+            audio_connection_status: AudioConnectionStatus::Idle,
+            audio_error: None,
+            selected_capture_apps: Vec::new(),
+            capturable_apps: Vec::new(),
+            output_devices: Vec::new(),
+            master_output_device_ids: Vec::new(),
+            show_capture_source_popover: false,
+            capture_drawer_progress: 0.0,
+            live_latency_ms: None,
+            latency_history_ms: VecDeque::with_capacity(40),
+            live_bitrate_bps: None,
+            live_packet_loss_ratio: None,
+            live_buffer_depth_ms: None,
+            live_packets_sent: 0,
+            live_packets_received: 0,
+            live_packets_dropped: 0,
+            show_video_stage: true,
+            show_diagnostics_popover: false,
+            show_settings_modal: false,
+            active_settings_tab: SettingsTab::General,
+            theme_preset: AppThemePreset::ObsidianDark,
+            font_family: String::new(),
+            available_fonts: None,
+            ui_scale_pct: 115,
+            launch_at_startup: false,
+            close_to_tray: true,
+            custom_device_name: String::new(),
+            preferred_service_port: relay_protocol::discovery::DEFAULT_SERVICE_PORT,
+            port_draft_input: relay_protocol::discovery::DEFAULT_SERVICE_PORT.to_string(),
+            settings_notice: None,
+            diagnostics_export_notice: None,
+            pipeline_debug: AudioPipelineDebug::default(),
+            latency_ping_status: LatencyPingStatus::Idle,
+            test_tone_active: false,
+            show_manual_connect_popover: false,
+            show_device_search_popover: false,
+            show_add_track_popover: false,
+            is_scanning: false,
+            scan_angle_rad: 0.0,
+            show_camera_drawer: false,
+            open_select_id: None,
+            device_filter: String::new(),
+            manual_address: String::new(),
+            manual_address_error: None,
+            focused_input_id: None,
+            audio_sources: Vec::new(),
+            mixer_tracks: Vec::new(),
+            active_mixer_tab: MixerTab::Devices,
+            hovered_mixer_track_id: None,
+            default_preset_gain: DEFAULT_PRESET_VOLUME_GAIN,
+            master_bus: MasterBusState::default(),
+            inspector_panel_tab: InspectorPanelTab::TrackSettings,
+            inspector_target: InspectorTarget::MasterBus,
+        }
+    }
+}
+
+impl MediaUiState {
+    pub fn toggle_select(&mut self, select_id: &str) {
+        if self.open_select_id.as_deref() == Some(select_id) {
+            self.open_select_id = None;
+        } else {
+            self.open_select_id = Some(select_id.to_string());
+        }
+    }
+
+    pub fn validate_manual_address(&mut self) -> bool {
+        let trimmed = self.manual_address.trim();
+        if trimmed.is_empty() || !trimmed.contains(':') {
+            self.manual_address_error =
+                Some("请输入有效的 IP:端口（例如 192.168.1.105:8899）".into());
+            false
+        } else {
+            self.manual_address_error = None;
+            true
+        }
+    }
+
+    pub fn reset_video_adjustments(&mut self) {
+        self.rotation_deg = 0;
+        self.flip_h = false;
+        self.flip_v = false;
+        self.brightness = 100;
+        self.contrast = 100;
+        self.zoom_tenths = 10;
+    }
+
+    pub fn has_track(&self, source_id: &str) -> bool {
+        self.mixer_tracks.iter().any(|t| t.source_id == source_id)
+    }
+
+    pub fn add_audio_source_by_id(&mut self, source_id: &str) {
+        if self.has_track(source_id) {
+            self.inspector_target = InspectorTarget::Track(source_id.to_string());
+            return;
+        }
+        if let Some(source) = self
+            .audio_sources
+            .iter()
+            .find(|src| src.source_id == source_id)
+            .cloned()
+        {
+            self.mixer_tracks.push(MixerTrack::from_source(&source));
+            self.inspector_target = InspectorTarget::Track(source.source_id);
+        }
+    }
+
+    pub fn remove_audio_track(&mut self, source_id: &str) {
+        self.mixer_tracks.retain(|t| t.source_id != source_id);
+        if matches!(&self.inspector_target, InspectorTarget::Track(id) if id == source_id) {
+            self.inspector_target = self
+                .mixer_tracks
+                .first()
+                .map(|t| InspectorTarget::Track(t.source_id.clone()))
+                .unwrap_or(InspectorTarget::MasterBus);
+        }
+    }
+
+    pub fn remove_audio_source(&mut self, source_id: &str) {
+        self.audio_sources.retain(|s| s.source_id != source_id);
+        self.remove_audio_track(source_id);
+    }
+
+    pub fn rename_audio_source_device(&mut self, source_id: &str, new_device_name: &str) {
+        if let Some(src) = self
+            .audio_sources
+            .iter_mut()
+            .find(|s| s.source_id == source_id)
+        {
+            src.device_name = new_device_name.to_string();
+        }
+        if let Some(track) = self
+            .mixer_tracks
+            .iter_mut()
+            .find(|t| t.source_id == source_id)
+        {
+            track.device_name = new_device_name.to_string();
+        }
+    }
+
+    pub fn track_mut(&mut self, source_id: &str) -> Option<&mut MixerTrack> {
+        self.mixer_tracks
+            .iter_mut()
+            .find(|t| t.source_id == source_id)
+    }
+
+    pub fn track(&self, source_id: &str) -> Option<&MixerTrack> {
+        self.mixer_tracks.iter().find(|t| t.source_id == source_id)
+    }
+
+    /// Resets a mixer track's fader volume to the configured default preset gain (`0..=150`).
+    pub fn reset_track_gain(&mut self, source_id: &str) {
+        let preset = self.default_preset_gain.min(150);
+        if let Some(track) = self.track_mut(source_id) {
+            track.gain = preset;
+        }
+    }
+
+    /// Resets the master bus fader volume to the configured default preset gain (`0..=150`).
+    pub fn reset_master_gain(&mut self) {
+        self.master_bus.gain = self.default_preset_gain.min(150);
+    }
+
+    pub fn any_solo(&self) -> bool {
+        self.mixer_tracks.iter().any(|t| t.solo)
+    }
+
+    pub fn effective_track_levels(&self, track: &MixerTrack) -> (f32, f32) {
+        let blocked_by_solo = self.any_solo() && !track.solo;
+        if track.muted || blocked_by_solo {
+            return (0.0, 0.0);
+        }
+        let scale = f32::from(track.gain) / 100.0;
+        let l = (track.base_level_l * scale).clamp(0.0, 1.0);
+        let r = (track.base_level_r * scale).clamp(0.0, 1.0);
+        match track.channel_mode {
+            ChannelMode::Stereo => (l, r),
+            ChannelMode::MonoSum => {
+                let mono = (l + r) * 0.5;
+                (mono, mono)
+            }
+        }
+    }
+
+    pub fn master_levels(&self) -> (f32, f32) {
+        if !self.vmic_enabled || self.master_bus.muted {
+            return (0.0, 0.0);
+        }
+        let mut sum_l = 0.0f32;
+        let mut sum_r = 0.0f32;
+        for track in &self.mixer_tracks {
+            if !track.route.feeds_virtual_mic() {
+                continue;
+            }
+            let (l, r) = self.effective_track_levels(track);
+            sum_l += l;
+            sum_r += r;
+        }
+        let master_scale = f32::from(self.master_bus.gain) / 100.0;
+        let ceiling = if self.master_bus.limiter_enabled {
+            0.92
+        } else {
+            1.0
+        };
+        (
+            (sum_l * master_scale).clamp(0.0, ceiling),
+            (sum_r * master_scale).clamp(0.0, ceiling),
+        )
+    }
+
+    pub fn active_virtual_mic_track_count(&self) -> usize {
+        let solo_active = self.any_solo();
+        self.mixer_tracks
+            .iter()
+            .filter(|t| t.route.feeds_virtual_mic() && !t.muted && (!solo_active || t.solo))
+            .count()
+    }
+
+    /// Nudges a track's gain by `delta` percentage points (clamped `0..=150`).
+    pub fn nudge_track_gain(&mut self, source_id: &str, delta: i16) {
+        if let Some(track) = self.track_mut(source_id) {
+            let next = (i16::from(track.gain) + delta).clamp(0, 150) as u8;
+            track.gain = next;
+            if next > 0 && delta > 0 {
+                track.muted = false;
+            }
+        }
+    }
+
+    /// Nudges the master bus gain by `delta` percentage points (clamped `0..=150`).
+    pub fn nudge_master_gain(&mut self, delta: i16) {
+        let next = (i16::from(self.master_bus.gain) + delta).clamp(0, 150) as u8;
+        self.master_bus.gain = next;
+        if next > 0 && delta > 0 {
+            self.master_bus.muted = false;
+        }
+    }
+
+    pub fn resolution_short(&self) -> &'static str {
+        RESOLUTION_OPTIONS[self.resolution_index % RESOLUTION_OPTIONS.len()].0
+    }
+
+    pub fn resolution_label(&self) -> &'static str {
+        RESOLUTION_OPTIONS[self.resolution_index % RESOLUTION_OPTIONS.len()].1
+    }
+
+    pub fn fps_short(&self) -> &'static str {
+        FPS_OPTIONS[self.fps_index % FPS_OPTIONS.len()].0
+    }
+
+    pub fn fps_label(&self) -> &'static str {
+        FPS_OPTIONS[self.fps_index % FPS_OPTIONS.len()].1
+    }
+
+    pub fn codec_short(&self) -> &'static str {
+        CODEC_OPTIONS[self.codec_index % CODEC_OPTIONS.len()].0
+    }
+
+    pub fn codec_label(&self) -> &'static str {
+        CODEC_OPTIONS[self.codec_index % CODEC_OPTIONS.len()].1
+    }
+
+    pub fn lens_label(&self) -> &'static str {
+        LENS_OPTIONS[self.lens_index % LENS_OPTIONS.len()]
+    }
+
+    pub fn zoom_text(&self) -> String {
+        format!("{:.1}x", f32::from(self.zoom_tenths) / 10.0)
+    }
+
+    pub fn live_latency_text(&self) -> String {
+        match self.live_latency_ms {
+            Some(ms) => format!("{ms} ms"),
+            None => "—".into(),
+        }
+    }
+
+    pub fn is_app_capture_selected(&self, pid: u32) -> bool {
+        self.selected_capture_apps.iter().any(
+            |target| matches!(target, AudioCaptureTarget::Application { pid: p, .. } if *p == pid),
+        )
+    }
+
+    pub fn is_device_paired(&self, device_id: &str) -> bool {
+        self.paired_device_ids.iter().any(|id| id == device_id)
+    }
+
+    pub fn local_address_text(&self) -> Option<String> {
+        self.local_ip_text
+            .as_ref()
+            .map(|ip| format!("{ip}:{}", self.local_port))
+    }
+
+    pub fn push_latency_sample(&mut self, ms: u32) {
+        const MAX_SAMPLES: usize = 40;
+        if self.latency_history_ms.len() >= MAX_SAMPLES {
+            self.latency_history_ms.pop_front();
+        }
+        self.latency_history_ms.push_back(ms);
+    }
+
+    /// Returns `(avg_ms, max_ms)` over the rolling latency history window.
+    pub fn latency_stats(&self) -> Option<(u32, u32)> {
+        if self.latency_history_ms.is_empty() {
+            return None;
+        }
+        let mut sum: u64 = 0;
+        let mut max_v: u32 = 0;
+        for &v in &self.latency_history_ms {
+            sum += u64::from(v);
+            max_v = max_v.max(v);
+        }
+        let avg = (sum / self.latency_history_ms.len() as u64) as u32;
+        Some((avg, max_v))
+    }
+
+    pub fn live_bitrate_text(&self) -> String {
+        match self.live_bitrate_bps {
+            Some(bps) if bps >= 1_000_000 => format!("{:.2} Mbps", bps as f64 / 1_000_000.0),
+            Some(bps) if bps > 0 => format!("{} kbps", bps / 1_000),
+            _ => "—".into(),
+        }
+    }
+
+    pub fn live_packet_loss_text(&self) -> String {
+        match self.live_packet_loss_ratio {
+            Some(ratio) => format!("{:.1}%", ratio * 100.0),
+            None => "—".into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        AudioSourceEntry, AudioSourceKind, InspectorTarget, LayoutBreakpoint, MediaUiState,
+    };
+
+    fn sample_source(source_id: &str, device_name: &str) -> AudioSourceEntry {
+        AudioSourceEntry {
+            source_id: source_id.into(),
+            device_name: device_name.into(),
+            source_label: "手机麦克风".into(),
+            kind: AudioSourceKind::PhoneMicrophone,
+            base_level_l: 0.4,
+            base_level_r: 0.4,
+        }
+    }
+
+    #[test]
+    fn breakpoints_match_window_widths() {
+        assert_eq!(
+            LayoutBreakpoint::from_width(800.0),
+            LayoutBreakpoint::Compact
+        );
+        assert_eq!(
+            LayoutBreakpoint::from_width(1120.0),
+            LayoutBreakpoint::Medium
+        );
+        assert_eq!(LayoutBreakpoint::from_width(1440.0), LayoutBreakpoint::Wide);
+    }
+
+    #[test]
+    fn starts_with_no_hardcoded_sources_or_tracks() {
+        let state = MediaUiState::default();
+        assert!(state.audio_sources.is_empty());
+        assert!(state.mixer_tracks.is_empty());
+        assert!(state.discovered_devices.is_empty());
+        assert_eq!(state.inspector_target, InspectorTarget::MasterBus);
+    }
+
+    #[test]
+    fn adding_and_removing_sources_updates_mixer_and_inspector() {
+        let mut state = MediaUiState::default();
+        state
+            .audio_sources
+            .push(sample_source("dev-a-mic", "Device A"));
+        state
+            .audio_sources
+            .push(sample_source("dev-b-mic", "Device B"));
+
+        state.add_audio_source_by_id("dev-a-mic");
+        assert_eq!(state.mixer_tracks.len(), 1);
+        assert!(!state.has_track("dev-b-mic"));
+
+        state.add_audio_source_by_id("dev-b-mic");
+        assert_eq!(state.mixer_tracks.len(), 2);
+        assert_eq!(
+            state.inspector_target,
+            InspectorTarget::Track("dev-b-mic".into())
+        );
+
+        state.remove_audio_track("dev-b-mic");
+        assert_eq!(state.mixer_tracks.len(), 1);
+        assert_eq!(
+            state.inspector_target,
+            InspectorTarget::Track("dev-a-mic".into())
+        );
+    }
+
+    #[test]
+    fn solo_isolates_selected_track_and_master_mute_silences_bus() {
+        let mut state = MediaUiState::default();
+        state
+            .audio_sources
+            .push(sample_source("dev-a-mic", "Device A"));
+        state
+            .audio_sources
+            .push(sample_source("dev-b-mic", "Device B"));
+        state.add_audio_source_by_id("dev-a-mic");
+        state.add_audio_source_by_id("dev-b-mic");
+        assert_eq!(state.active_virtual_mic_track_count(), 2);
+
+        if let Some(track) = state.track_mut("dev-b-mic") {
+            track.solo = true;
+        }
+        assert_eq!(state.active_virtual_mic_track_count(), 1);
+        let dev_a = state.track("dev-a-mic").unwrap();
+        assert_eq!(state.effective_track_levels(dev_a), (0.0, 0.0));
+
+        state.master_bus.muted = true;
+        assert_eq!(state.master_levels(), (0.0, 0.0));
+    }
+
+    #[test]
+    fn double_click_reset_restores_default_preset_gain() {
+        let mut state = MediaUiState::default();
+        state.audio_sources.push(sample_source("app-42", "Spotify"));
+        state.add_audio_source_by_id("app-42");
+
+        if let Some(track) = state.track_mut("app-42") {
+            track.gain = 142;
+        }
+        state.master_bus.gain = 35;
+
+        state.reset_track_gain("app-42");
+        state.reset_master_gain();
+
+        assert_eq!(state.track("app-42").unwrap().gain, 100);
+        assert_eq!(state.master_bus.gain, 100);
+    }
+}

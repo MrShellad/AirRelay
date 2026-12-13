@@ -1,0 +1,25 @@
+[package]
+name = "airrelay-desktop"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+relay-core = { path = "../../crates/relay-core" }
+relay-protocol = { path = "../../crates/relay-protocol" }
+relay-transport = { path = "../../crates/relay-transport" }
+relay-windows = { path = "../../crates/relay-windows" }
+rtrb = "0.3"
+qrcode = { version = "0.14", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", default-features = false }
+
+[build-dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
+resvg = { version = "0.46", default-features = false }
+winresource = "0.1"
+
+[lints]
+workspace = true

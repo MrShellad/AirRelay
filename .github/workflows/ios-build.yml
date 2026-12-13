@@ -1,0 +1,216 @@
+name: Build iOS App
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: "打包模式：unsigned-ipa（无需苹果开发者账号，可用 Sideloadly/AltStore 侧载）| signed-ipa（需配置证书 Secrets）| simulator-check（仅校验模拟器编译）"
+        required: true
+        default: "unsigned-ipa"
+        type: choice
+        options:
+          - unsigned-ipa
+          - signed-ipa
+          - simulator-check
+      configuration:
+        description: "Xcode 构建配置"
+        required: true
+        default: "Release"
+        type: choice
+        options:
+          - Release
+          - Debug
+      bundle_id:
+        description: "自定义 Bundle Identifier（签名打包时可覆盖为自己的证书 ID）"
+        required: false
+        default: "com.airrelay.ios"
+        type: string
+  push:
+    tags:
+      - "ios-v*"
+
+jobs:
+  build-ios:
+    name: Build iOS (${{ inputs.build_mode || 'unsigned-ipa' }})
+    runs-on: macos-15
+    env:
+      BUILD_MODE: ${{ inputs.build_mode || 'unsigned-ipa' }}
+      CONFIGURATION: ${{ inputs.configuration || 'Release' }}
+      BUNDLE_ID: ${{ inputs.bundle_id || 'com.airrelay.ios' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Rust core & FFI unit tests
+        run: cargo test -p relay-protocol -p relay-core -p relay-ios-ffi
+
+      - name: Build AirRelayCoreFFI.xcframework
+        run: |
+          chmod +x scripts/build-ios-xcframework.sh
+          RUST_PROFILE="release"
+          if [[ "${CONFIGURATION}" == "Debug" ]]; then
+            RUST_PROFILE="debug"
+          fi
+          if [[ "${BUILD_MODE}" == "simulator-check" ]]; then
+            ./scripts/build-ios-xcframework.sh simulator "${RUST_PROFILE}"
+          else
+            ./scripts/build-ios-xcframework.sh device "${RUST_PROFILE}"
+          fi
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: apps/ios
+        run: |
+          xcodegen generate --spec project.yml
+          ls -la AirRelay.xcodeproj
+
+      - name: Build Simulator (Compile Check)
+        if: env.BUILD_MODE == 'simulator-check'
+        working-directory: apps/ios
+        run: |
+          xcodebuild build \
+            -project AirRelay.xcodeproj \
+            -scheme AirRelay \
+            -configuration "${CONFIGURATION}" \
+            -sdk iphonesimulator \
+            -destination "generic/platform=iOS Simulator" \
+            PRODUCT_BUNDLE_IDENTIFIER="${BUNDLE_ID}" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build Unsigned IPA (for Sideloadly / AltStore / SideStore)
+        if: env.BUILD_MODE == 'unsigned-ipa'
+        working-directory: apps/ios
+        run: |
+          DERIVED_DATA="${PWD}/build/DerivedData"
+          rm -rf "${PWD}/build"
+          xcodebuild build \
+            -project AirRelay.xcodeproj \
+            -scheme AirRelay \
+            -configuration "${CONFIGURATION}" \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath "${DERIVED_DATA}" \
+            PRODUCT_BUNDLE_IDENTIFIER="${BUNDLE_ID}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+          APP_PATH="${DERIVED_DATA}/Build/Products/${CONFIGURATION}-iphoneos/AirRelay.app"
+          if [[ ! -d "${APP_PATH}" ]]; then
+            echo "ERROR: AirRelay.app not found at ${APP_PATH}" >&2
+            exit 1
+          fi
+
+          mkdir -p "${PWD}/build/ipa/Payload"
+          cp -R "${APP_PATH}" "${PWD}/build/ipa/Payload/AirRelay.app"
+          (cd "${PWD}/build/ipa" && zip -qry "../AirRelay-ios-unsigned.ipa" Payload)
+          ls -lh "${PWD}/build/AirRelay-ios-unsigned.ipa"
+
+      - name: Build Signed IPA (Apple Developer Certificate Secrets)
+        if: env.BUILD_MODE == 'signed-ipa'
+        working-directory: apps/ios
+        env:
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_EXPORT_METHOD: ${{ secrets.APPLE_EXPORT_METHOD }}
+        run: |
+          if [[ -z "${APPLE_CERT_P12_BASE64}" || -z "${APPLE_PROVISIONING_PROFILE_BASE64}" || -z "${APPLE_TEAM_ID}" ]]; then
+            echo "ERROR: signed-ipa 模式需要配置 Secrets: APPLE_CERT_P12_BASE64, APPLE_CERT_PASSWORD, APPLE_PROVISIONING_PROFILE_BASE64, APPLE_TEAM_ID" >&2
+            exit 1
+          fi
+
+          KEYCHAIN_PATH="${RUNNER_TEMP}/airrelay-signing.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          CERT_PATH="${RUNNER_TEMP}/cert.p12"
+          PROFILE_PATH="${RUNNER_TEMP}/profile.mobileprovision"
+
+          echo "${APPLE_CERT_P12_BASE64}" | base64 --decode > "${CERT_PATH}"
+          echo "${APPLE_PROVISIONING_PROFILE_BASE64}" | base64 --decode > "${PROFILE_PATH}"
+
+          security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+          security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security import "${CERT_PATH}" -P "${APPLE_CERT_PASSWORD}" -A -t cert -f pkcs12 -k "${KEYCHAIN_PATH}"
+          security list-keychain -d user -s "${KEYCHAIN_PATH}"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+
+          mkdir -p "${HOME}/Library/MobileDevice/Provisioning Profiles"
+          PROFILE_UUID="$(/usr/libexec/PlistBuddy -c 'Print UUID' /dev/stdin <<< "$(security cms -D -i "${PROFILE_PATH}")")"
+          PROFILE_NAME="$(/usr/libexec/PlistBuddy -c 'Print Name' /dev/stdin <<< "$(security cms -D -i "${PROFILE_PATH}")")"
+          cp "${PROFILE_PATH}" "${HOME}/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+
+          EXPORT_METHOD="${APPLE_EXPORT_METHOD:-ad-hoc}"
+          ARCHIVE_PATH="${PWD}/build/AirRelay.xcarchive"
+          EXPORT_DIR="${PWD}/build/export"
+          EXPORT_OPTIONS="${PWD}/build/ExportOptions.plist"
+
+          rm -rf "${PWD}/build"
+          mkdir -p "${PWD}/build"
+
+          cat > "${EXPORT_OPTIONS}" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>${EXPORT_METHOD}</string>
+            <key>teamID</key>
+            <string>${APPLE_TEAM_ID}</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>${BUNDLE_ID}</key>
+              <string>${PROFILE_NAME}</string>
+            </dict>
+          </dict>
+          </plist>
+          EOF
+
+          xcodebuild archive \
+            -project AirRelay.xcodeproj \
+            -scheme AirRelay \
+            -configuration "${CONFIGURATION}" \
+            -sdk iphoneos \
+            -archivePath "${ARCHIVE_PATH}" \
+            DEVELOPMENT_TEAM="${APPLE_TEAM_ID}" \
+            PRODUCT_BUNDLE_IDENTIFIER="${BUNDLE_ID}" \
+            CODE_SIGN_STYLE=Manual \
+            PROVISIONING_PROFILE_SPECIFIER="${PROFILE_NAME}"
+
+          xcodebuild -exportArchive \
+            -archivePath "${ARCHIVE_PATH}" \
+            -exportPath "${EXPORT_DIR}" \
+            -exportOptionsPlist "${EXPORT_OPTIONS}"
+
+          cp "${EXPORT_DIR}"/*.ipa "${PWD}/build/AirRelay-ios-signed.ipa"
+          ls -lh "${PWD}/build/AirRelay-ios-signed.ipa"
+
+      - name: Upload Unsigned IPA Artifact
+        if: env.BUILD_MODE == 'unsigned-ipa'
+        uses: actions/upload-artifact@v4
+        with:
+          name: AirRelay-ios-unsigned-ipa
+          path: apps/ios/build/AirRelay-ios-unsigned.ipa
+          retention-days: 14
+
+      - name: Upload Signed IPA Artifact
+        if: env.BUILD_MODE == 'signed-ipa'
+        uses: actions/upload-artifact@v4
+        with:
+          name: AirRelay-ios-signed-ipa
+          path: apps/ios/build/AirRelay-ios-signed.ipa
+          retention-days: 14

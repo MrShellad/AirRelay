@@ -1,0 +1,151 @@
+# ==============================================================================
+# AirRelay .gitignore
+# Covers Rust/Cargo, Windows, iOS/Xcode, Android, signing secrets, IDEs, and OS junk.
+# Note: Cargo.lock is intentionally tracked for reproducible application builds.
+# ==============================================================================
+
+# --- Secrets, Credentials, Certificates & Signing ---
+.env
+.env.*
+!.env.example
+*.secret
+*.secrets
+secrets/
+credentials.*
+*credentials*.json
+
+# TLS / SSH / Apple / Android / Windows code-signing keys & profiles
+*.p12
+*.pfx
+*.p8
+*.pem
+*.key
+*.cer
+*.crt
+*.der
+*.csr
+*.mobileprovision
+*.provisionprofile
+*.jks
+*.keystore
+*.snk
+ExportOptions.plist
+!ExportOptions.example.plist
+
+# --- AirRelay Local Runtime Data & Test Captures ---
+paired_devices.json
+settings.json
+*.local.json
+*.local.toml
+*.wav
+*.pcm
+*.h264
+*.h265
+*.hevc
+*.mp4
+*.mkv
+*.pcap
+*.pcapng
+
+# --- Rust & Cargo ---
+/target/
+**/*.rs.bk
+*.pdb
+*.profraw
+*.profdata
+*.gcda
+*.gcno
+/dist/
+*.exe
+*.msi
+*.msix
+*.dll
+*.lib
+*.a
+*.so
+*.dylib
+*.dmp
+
+# --- iOS / macOS / Xcode / XcodeGen ---
+/apps/ios/AirRelay.xcodeproj/
+/apps/ios/AirRelay.xcworkspace/
+/apps/ios/Frameworks/
+/apps/ios/build/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+xcuserdata/
+*.xcuserstate
+*.moved-aside
+*.xccheckout
+*.hmap
+*.ipa
+*.xcarchive
+*.dSYM.zip
+*.dSYM/
+DerivedData/
+.build/
+.swiftpm/
+Pods/
+Carthage/Build/
+
+# --- Android / Gradle (reserved for future mobile client) ---
+/apps/android/build/
+/apps/android/*/build/
+.gradle/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# --- Logs, Caches & Temporary Files ---
+*.log
+*.log.*
+logs/
+*.tmp
+*.temp
+*.bak
+*.orig
+*.rej
+*.swp
+*.swo
+*~
+.cache/
+/tmp/
+
+# --- IDEs & Editors ---
+.idea/
+.vscode/
+.fleet/
+.vs/
+*.iml
+*.ipr
+*.iws
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+.classpath
+.project
+.settings/
+
+# --- Operating System Junk ---
+# Windows
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# Linux
+.directory
+.Trash-*

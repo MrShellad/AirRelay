@@ -1,0 +1,2080 @@
+//! Application orchestration bridge wiring `relay-windows` (per-app WASAPI Process Loopback
+//! + playback) and `relay-transport` (`QuinnAudioTransport`) into desktop `MediaUiState`.
+//!
+//! Supports selecting multiple whitelisted applications simultaneously (toggle on/off),
+//! mixing their 48 kHz stereo 5 ms PCM frames with soft limiting, and streaming over QUIC.
+
+use std::{
+    collections::{HashMap, VecDeque},
+    f32::consts::TAU,
+    net::SocketAddr,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        mpsc::{self, Receiver, SyncSender},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use gpui::{Image, ImageFormat};
+use relay_core::audio::{
+    AudioCaptureTarget, AudioConnectionStatus, AudioOutputDeviceEntry, AudioPlaybackSink,
+    AudioProcessEntry, AudioTelemetryUpdate, apply_master_bus_dsp, compute_stereo_levels,
+    detect_acoustic_ping_latency, generate_acoustic_ping_chirp,
+};
+use relay_protocol::{
+    control::{
+        PeerAudioRole, PeerAudioStateSnapshot, RemoteAppSource, RemoteControlPacket,
+        RemoteOutputDevice,
+    },
+    discovery::DeviceId,
+    media::{DEFAULT_CHANNELS, PCM_FRAME_DURATION_MS, PCM_SAMPLES_PER_CHANNEL},
+};
+use relay_transport::{QuinnAudioTransport, RemoteControlInbound};
+use relay_windows::{WasapiAudioPlayback, WasapiLoopbackCapture, record_default_mic_for_ping};
+use rtrb::{Consumer, Producer, RingBuffer};
+
+use crate::view_model::{
+    AudioPipelineDebug, AudioSourceEntry, AudioSourceKind, ChannelMode, LatencyPingStatus,
+    MediaUiState, MixerTab,
+};
+
+const TELEMETRY_STALE_TIMEOUT: Duration = Duration::from_millis(350);
+const MIXED_FRAME_QUEUE_CAPACITY: usize = 32;
+/// Maximum buffered 5 ms frames per capture channel (8 * 5 ms = 40 ms ceiling) so
+/// Windows 15.6 ms timer bursts are mixed chronologically without dropping frames.
+const MAX_CHANNEL_QUEUE_FRAMES: usize = 8;
+const FRAME_SAMPLES_INTERLEAVED: usize = PCM_SAMPLES_PER_CHANNEL * DEFAULT_CHANNELS as usize;
+const REMOTE_MIX_SAMPLES_PER_MS: usize = 48 * DEFAULT_CHANNELS as usize;
+/// 200 ms lock-free sample ring buffer between QUIC audio receive and the local 5 ms mixer clock.
+const REMOTE_MIX_RING_SAMPLES: usize = REMOTE_MIX_SAMPLES_PER_MS * 200;
+/// 20 ms pre-buffer hysteresis absorbs cross-PC clock drift & Wi-Fi jitter without 5 ms silence holes.
+const REMOTE_MIX_PREBUFFER_SAMPLES: usize = REMOTE_MIX_SAMPLES_PER_MS * 20;
+/// 60 ms high-water threshold before applying a 2 ms crossfaded drift trim back to 25 ms.
+const REMOTE_MIX_HIGH_WATER_SAMPLES: usize = REMOTE_MIX_SAMPLES_PER_MS * 60;
+const REMOTE_MIX_TRIM_TARGET_SAMPLES: usize = REMOTE_MIX_SAMPLES_PER_MS * 25;
+/// 2 ms linear crossfade / fade-in window (`96` stereo frames = `192` samples).
+const REMOTE_MIX_CROSSFADE_SAMPLES: usize = REMOTE_MIX_SAMPLES_PER_MS * 2;
+/// Per-5ms-tick release decay factor (~100 ms half-life) so 10-20 ms WASAPI packet intervals
+/// do not collapse the level meter between packets while silence still drops smoothly to zero.
+const METER_RELEASE_DECAY_PER_TICK: f32 = 0.965;
+const METER_SILENCE_FLOOR: f32 = 0.0005;
+
+/// Lock-free per-app volume, mute, mono-sum, routing flags, and live output level shared with the 5 ms mixer thread.
+struct AppMixControl {
+    gain_bits: AtomicU32,
+    muted: AtomicBool,
+    mono_sum: AtomicBool,
+    route_vmic: AtomicBool,
+    route_phone: AtomicBool,
+    level_bits: AtomicU32,
+}
+
+impl AppMixControl {
+    fn new(gain: f32, muted: bool, mono_sum: bool, route_vmic: bool, route_phone: bool) -> Self {
+        Self {
+            gain_bits: AtomicU32::new(gain.clamp(0.0, 2.0).to_bits()),
+            muted: AtomicBool::new(muted),
+            mono_sum: AtomicBool::new(mono_sum),
+            route_vmic: AtomicBool::new(route_vmic),
+            route_phone: AtomicBool::new(route_phone),
+            level_bits: AtomicU32::new(0.0f32.to_bits()),
+        }
+    }
+
+    fn set(&self, gain: f32, muted: bool, mono_sum: bool, route_vmic: bool, route_phone: bool) {
+        self.gain_bits
+            .store(gain.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
+        self.muted.store(muted, Ordering::Relaxed);
+        self.mono_sum.store(mono_sum, Ordering::Relaxed);
+        self.route_vmic.store(route_vmic, Ordering::Relaxed);
+        self.route_phone.store(route_phone, Ordering::Relaxed);
+    }
+
+    fn effective_gain(&self) -> f32 {
+        if self.muted.load(Ordering::Relaxed) {
+            0.0
+        } else {
+            f32::from_bits(self.gain_bits.load(Ordering::Relaxed))
+        }
+    }
+
+    fn is_mono_sum(&self) -> bool {
+        self.mono_sum.load(Ordering::Relaxed)
+    }
+
+    fn routes(&self) -> (bool, bool) {
+        (
+            self.route_vmic.load(Ordering::Relaxed),
+            self.route_phone.load(Ordering::Relaxed),
+        )
+    }
+
+    fn set_level(&self, level: f32) {
+        self.level_bits
+            .store(level.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    fn level(&self) -> f32 {
+        f32::from_bits(self.level_bits.load(Ordering::Relaxed))
+    }
+}
+
+/// Lock-free routing and DSP controls for incoming remote peer audio (e.g. phone mic).
+struct RemoteMixControl {
+    gain_bits: AtomicU32,
+    muted: AtomicBool,
+    mono_sum: AtomicBool,
+    monitor_enabled: AtomicBool,
+    route_to_master: AtomicBool,
+    master_gain_bits: AtomicU32,
+    master_muted: AtomicBool,
+    master_limiter: AtomicBool,
+    vmic_enabled: AtomicBool,
+}
+
+impl RemoteMixControl {
+    fn new() -> Self {
+        Self {
+            gain_bits: AtomicU32::new(1.0f32.to_bits()),
+            muted: AtomicBool::new(false),
+            mono_sum: AtomicBool::new(false),
+            monitor_enabled: AtomicBool::new(false),
+            route_to_master: AtomicBool::new(false),
+            master_gain_bits: AtomicU32::new(1.0f32.to_bits()),
+            master_muted: AtomicBool::new(false),
+            master_limiter: AtomicBool::new(true),
+            vmic_enabled: AtomicBool::new(true),
+        }
+    }
+
+    fn sync(&self, ui: &MediaUiState) {
+        let any_solo = ui.any_solo();
+        let remote_track = ui
+            .mixer_tracks
+            .iter()
+            .find(|t| t.kind == AudioSourceKind::PhoneMicrophone);
+
+        if let Some(track) = remote_track {
+            let eff_muted = track.muted || (any_solo && !track.solo);
+            let gain = (f32::from(track.gain) / 100.0).clamp(0.0, 2.0);
+            self.gain_bits.store(gain.to_bits(), Ordering::Relaxed);
+            self.muted.store(eff_muted, Ordering::Relaxed);
+            self.mono_sum.store(
+                track.channel_mode == ChannelMode::MonoSum,
+                Ordering::Relaxed,
+            );
+            self.monitor_enabled
+                .store(track.monitoring && !eff_muted, Ordering::Relaxed);
+            self.route_to_master.store(
+                track.route.feeds_virtual_mic() && !eff_muted,
+                Ordering::Relaxed,
+            );
+        } else {
+            self.muted.store(true, Ordering::Relaxed);
+            self.monitor_enabled.store(false, Ordering::Relaxed);
+            self.route_to_master.store(false, Ordering::Relaxed);
+        }
+
+        let master_gain = (f32::from(ui.master_bus.gain) / 100.0).clamp(0.0, 2.0);
+        self.master_gain_bits
+            .store(master_gain.to_bits(), Ordering::Relaxed);
+        self.master_muted
+            .store(ui.master_bus.muted, Ordering::Relaxed);
+        self.master_limiter
+            .store(ui.master_bus.limiter_enabled, Ordering::Relaxed);
+        self.vmic_enabled.store(ui.vmic_enabled, Ordering::Relaxed);
+    }
+}
+
+type MasterSinkList = Arc<Mutex<Vec<(String, Arc<WasapiAudioPlayback>)>>>;
+
+/// Lock-free diagnostic counters for the remote-to-local mixer resync buffer.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct RemoteMixDebugStats {
+    fill_ms: u32,
+    underruns: u64,
+    trims: u64,
+    overflows: u64,
+}
+
+/// Consumer-side smoothing state kept exclusively on the mixer thread.
+struct RemoteMixConsumerState {
+    buffering: bool,
+    last_output: [f32; 2],
+    consecutive_empty: usize,
+    fade_in_active: bool,
+    fade_in_pos: usize,
+    crossfade_tail: Vec<f32>,
+    crossfade_pos: usize,
+}
+
+impl Default for RemoteMixConsumerState {
+    fn default() -> Self {
+        Self {
+            buffering: true,
+            last_output: [0.0; 2],
+            consecutive_empty: 0,
+            fade_in_active: false,
+            fade_in_pos: 0,
+            crossfade_tail: Vec::with_capacity(REMOTE_MIX_CROSSFADE_SAMPLES),
+            crossfade_pos: 0,
+        }
+    }
+}
+
+/// Lock-free SPSC sample ring buffer bridging asynchronous remote QUIC audio frames into the
+/// local 1.0x mixer clock. Producer and consumer hold separate mutexes so the QUIC receive task
+/// and the mixer thread never contend with each other.
+struct RemoteMixChannel {
+    producer: Mutex<Producer<f32>>,
+    consumer: Mutex<Consumer<f32>>,
+    fill_ms: AtomicU32,
+    underruns: AtomicU64,
+    trims: AtomicU64,
+    overflows: AtomicU64,
+}
+
+impl RemoteMixChannel {
+    fn new() -> Self {
+        let (producer, consumer) = RingBuffer::<f32>::new(REMOTE_MIX_RING_SAMPLES);
+        Self {
+            producer: Mutex::new(producer),
+            consumer: Mutex::new(consumer),
+            fill_ms: AtomicU32::new(0),
+            underruns: AtomicU64::new(0),
+            trims: AtomicU64::new(0),
+            overflows: AtomicU64::new(0),
+        }
+    }
+
+    fn push(&self, samples: &[f32]) -> bool {
+        let Ok(mut prod) = self.producer.lock() else {
+            return false;
+        };
+        // Never write a partial frame or split an L/R stereo pair on overflow.
+        if prod.slots() < samples.len() {
+            self.overflows.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        for &s in samples {
+            if prod.push(s).is_err() {
+                self.overflows.fetch_add(1, Ordering::Relaxed);
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Discards any stale samples before a freshly started mixer thread begins pre-buffering.
+    fn drain_reset(&self) {
+        if let Ok(mut cons) = self.consumer.lock() {
+            while cons.pop().is_ok() {}
+        }
+        self.fill_ms.store(0, Ordering::Relaxed);
+    }
+
+    /// Sums one 5 ms stereo frame from the lock-free ring buffer into `dst`, applying:
+    /// - 20 ms pre-buffer hysteresis to absorb cross-PC clock differences & jitter,
+    /// - 2 ms linear crossfade when trimming high-water clock drift,
+    /// - smooth exponential fade-out on underrun and 2 ms fade-in on recovery.
+    fn mix_next_frame(&self, dst: &mut [f32], state: &mut RemoteMixConsumerState) -> bool {
+        let Ok(mut cons) = self.consumer.lock() else {
+            return false;
+        };
+        let channels = usize::from(DEFAULT_CHANNELS);
+
+        // Trim high-water clock drift with a 2 ms crossfade tail instead of a hard cut.
+        let current_slots = cons.slots();
+        if current_slots > REMOTE_MIX_HIGH_WATER_SAMPLES {
+            state.crossfade_tail.clear();
+            for _ in 0..REMOTE_MIX_CROSSFADE_SAMPLES {
+                match cons.pop() {
+                    Ok(s) => state.crossfade_tail.push(s),
+                    Err(_) => break,
+                }
+            }
+            state.crossfade_pos = 0;
+            let remaining = cons.slots();
+            if remaining > REMOTE_MIX_TRIM_TARGET_SAMPLES {
+                let excess = (remaining - REMOTE_MIX_TRIM_TARGET_SAMPLES) & !1;
+                for _ in 0..excess {
+                    let _ = cons.pop();
+                }
+            }
+            self.trims.fetch_add(1, Ordering::Relaxed);
+        }
+
+        let fill_ms = (cons.slots() / REMOTE_MIX_SAMPLES_PER_MS.max(1)) as u32;
+        self.fill_ms.store(fill_ms, Ordering::Relaxed);
+
+        if state.buffering {
+            if cons.slots() >= REMOTE_MIX_PREBUFFER_SAMPLES {
+                state.buffering = false;
+                state.consecutive_empty = 0;
+                state.fade_in_active = true;
+                state.fade_in_pos = 0;
+            } else {
+                return false;
+            }
+        }
+
+        let mut had_underrun = false;
+        for (idx, out) in dst.iter_mut().enumerate() {
+            let ch = idx % channels;
+            let sample = match cons.pop() {
+                Ok(mut s) => {
+                    state.consecutive_empty = 0;
+                    if state.crossfade_pos < state.crossfade_tail.len() {
+                        let denom = (state.crossfade_tail.len() / channels).max(1) as f32;
+                        let t = ((state.crossfade_pos / channels) as f32 / denom).clamp(0.0, 1.0);
+                        s = state.crossfade_tail[state.crossfade_pos] * (1.0 - t) + s * t;
+                        state.crossfade_pos += 1;
+                        if state.crossfade_pos >= state.crossfade_tail.len() {
+                            state.crossfade_tail.clear();
+                            state.crossfade_pos = 0;
+                        }
+                    }
+                    if state.fade_in_active {
+                        let denom = (REMOTE_MIX_CROSSFADE_SAMPLES / channels).max(1) as f32;
+                        let t = ((state.fade_in_pos / channels) as f32 / denom).clamp(0.0, 1.0);
+                        s *= t;
+                        state.fade_in_pos += 1;
+                        if state.fade_in_pos >= REMOTE_MIX_CROSSFADE_SAMPLES {
+                            state.fade_in_active = false;
+                            state.fade_in_pos = 0;
+                        }
+                    }
+                    state.last_output[ch] = s;
+                    s
+                }
+                Err(_) => {
+                    had_underrun = true;
+                    state.consecutive_empty += 1;
+                    state.last_output[ch] *= 0.92;
+                    if state.last_output[ch].abs() < 1e-5 {
+                        state.last_output[ch] = 0.0;
+                    }
+                    state.last_output[ch]
+                }
+            };
+            *out += sample;
+        }
+
+        if had_underrun {
+            self.underruns.fetch_add(1, Ordering::Relaxed);
+        }
+        if state.consecutive_empty >= FRAME_SAMPLES_INTERLEAVED {
+            state.buffering = true;
+            state.consecutive_empty = 0;
+        }
+        true
+    }
+
+    fn debug_stats(&self) -> RemoteMixDebugStats {
+        RemoteMixDebugStats {
+            fill_ms: self.fill_ms.load(Ordering::Relaxed),
+            underruns: self.underruns.load(Ordering::Relaxed),
+            trims: self.trims.load(Ordering::Relaxed),
+            overflows: self.overflows.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// Composite sink routing decoded remote QUIC audio to local monitoring and/or the Master Bus.
+/// When the local multi-app mixer is active, remote master frames are pushed into the lock-free
+/// `RemoteMixChannel` so local + remote audio sum cleanly on a single 1.0x clock without lock
+/// contention or silent 5 ms clock-drift holes.
+struct CompositeRemoteSink {
+    monitor_sink: Option<Arc<WasapiAudioPlayback>>,
+    master_sinks_slot: MasterSinkList,
+    remote_mix_channel: Arc<RemoteMixChannel>,
+    mixer_active: Arc<AtomicBool>,
+    control: Arc<RemoteMixControl>,
+}
+
+impl AudioPlaybackSink for CompositeRemoteSink {
+    fn push_interleaved_stereo(&self, samples: &[f32]) -> bool {
+        if self.control.muted.load(Ordering::Relaxed)
+            || self.control.master_muted.load(Ordering::Relaxed)
+        {
+            return true;
+        }
+        let monitor_on = self.control.monitor_enabled.load(Ordering::Relaxed);
+        let master_on = self.control.route_to_master.load(Ordering::Relaxed)
+            && self.control.vmic_enabled.load(Ordering::Relaxed);
+        if !monitor_on && !master_on {
+            return true;
+        }
+
+        let track_gain = f32::from_bits(self.control.gain_bits.load(Ordering::Relaxed));
+        let mono_sum = self.control.mono_sum.load(Ordering::Relaxed);
+        let mut processed = vec![0.0f32; samples.len()];
+        if mono_sum {
+            for (dst, src) in processed.chunks_exact_mut(2).zip(samples.chunks_exact(2)) {
+                let mono = (src[0] + src[1]) * 0.5 * track_gain;
+                dst[0] = mono;
+                dst[1] = mono;
+            }
+        } else {
+            for (dst, &src) in processed.iter_mut().zip(samples.iter()) {
+                *dst = src * track_gain;
+            }
+        }
+
+        let mut ok = true;
+        if monitor_on && let Some(monitor) = self.monitor_sink.as_ref() {
+            ok &= monitor.push_interleaved_stereo(&processed);
+        }
+        if master_on {
+            if self.mixer_active.load(Ordering::Acquire) {
+                ok &= self.remote_mix_channel.push(&processed);
+            } else if let Ok(guard) = self.master_sinks_slot.try_lock()
+                && !guard.is_empty()
+            {
+                let master_gain =
+                    f32::from_bits(self.control.master_gain_bits.load(Ordering::Relaxed));
+                let limiter = self.control.master_limiter.load(Ordering::Relaxed);
+                apply_master_bus_dsp(&mut processed, master_gain, false, limiter);
+                for (_, master_sink) in guard.iter() {
+                    ok &= master_sink.push_interleaved_stereo(&processed);
+                }
+            }
+        }
+        ok
+    }
+
+    fn set_gain(&self, gain: f32) {
+        if let Some(monitor) = self.monitor_sink.as_ref() {
+            monitor.set_gain(gain);
+        }
+    }
+
+    fn set_muted(&self, muted: bool) {
+        if let Some(monitor) = self.monitor_sink.as_ref() {
+            monitor.set_muted(muted);
+        }
+    }
+}
+
+/// Lock-free master bus DSP controls shared with the 5 ms multi-app mixer thread.
+struct MasterMixControl {
+    gain_bits: AtomicU32,
+    muted: AtomicBool,
+    limiter_enabled: AtomicBool,
+    vmic_enabled: AtomicBool,
+}
+
+impl MasterMixControl {
+    fn from_ui(ui: &MediaUiState) -> Self {
+        let ctrl = Self {
+            gain_bits: AtomicU32::new(1.0f32.to_bits()),
+            muted: AtomicBool::new(false),
+            limiter_enabled: AtomicBool::new(true),
+            vmic_enabled: AtomicBool::new(true),
+        };
+        ctrl.sync(ui);
+        ctrl
+    }
+
+    fn sync(&self, ui: &MediaUiState) {
+        let gain = (f32::from(ui.master_bus.gain) / 100.0).clamp(0.0, 2.0);
+        self.gain_bits.store(gain.to_bits(), Ordering::Relaxed);
+        self.muted.store(ui.master_bus.muted, Ordering::Relaxed);
+        self.limiter_enabled
+            .store(ui.master_bus.limiter_enabled, Ordering::Relaxed);
+        self.vmic_enabled.store(ui.vmic_enabled, Ordering::Relaxed);
+    }
+
+    fn snapshot(&self) -> (f32, bool, bool, bool) {
+        (
+            f32::from_bits(self.gain_bits.load(Ordering::Relaxed)),
+            self.muted.load(Ordering::Relaxed),
+            self.limiter_enabled.load(Ordering::Relaxed),
+            self.vmic_enabled.load(Ordering::Relaxed),
+        )
+    }
+}
+
+struct ActiveMultiAppMixer {
+    stop_flag: Arc<AtomicBool>,
+    captures: Vec<WasapiLoopbackCapture>,
+    controls: HashMap<String, Arc<AppMixControl>>,
+    master_control: Arc<MasterMixControl>,
+    mixer_frames_out: Arc<AtomicU64>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl ActiveMultiAppMixer {
+    /// Starts the live multi-app mixer driven by a single 1.0x master clock (VoiceMeeter-style)
+    /// so multiple apps + optional 440 Hz test tone always sum at exact 48 kHz without ever
+    /// overflowing output sinks.
+    fn start(
+        targets: &[AudioCaptureTarget],
+        ui: &MediaUiState,
+        quic_tx_slot: Arc<Mutex<Option<SyncSender<Vec<f32>>>>>,
+        master_sinks_slot: MasterSinkList,
+        remote_mix_channel: Arc<RemoteMixChannel>,
+        test_tone_enabled: Arc<AtomicBool>,
+        ping_trigger: Arc<AtomicBool>,
+    ) -> Result<Self, String> {
+        let mut captures = Vec::with_capacity(targets.len());
+        let mut channel_controls = Vec::with_capacity(targets.len());
+        let mut controls = HashMap::with_capacity(targets.len());
+        let (merged_tx, merged_rx) =
+            mpsc::sync_channel::<(usize, Vec<f32>)>(MIXED_FRAME_QUEUE_CAPACITY * 2);
+        let mut last_err = None;
+
+        for target in targets {
+            let source_id = match target {
+                AudioCaptureTarget::Application { pid, .. } => format!("app-{pid}"),
+                AudioCaptureTarget::SystemExcludingSelf => "system".into(),
+            };
+            let any_solo = ui.any_solo();
+            let (init_gain, init_muted, init_mono, init_vmic, init_phone) = ui
+                .track(&source_id)
+                .map(|t| {
+                    (
+                        f32::from(t.gain) / 100.0,
+                        t.muted || (any_solo && !t.solo),
+                        t.channel_mode == ChannelMode::MonoSum,
+                        t.route.feeds_virtual_mic(),
+                        t.route.feeds_phone_output(),
+                    )
+                })
+                .unwrap_or((1.0, false, false, true, true));
+            let channel_id = channel_controls.len();
+            match WasapiLoopbackCapture::start_for_target_tagged(
+                target.clone(),
+                channel_id,
+                merged_tx.clone(),
+            ) {
+                Ok(cap) => {
+                    let ctrl = Arc::new(AppMixControl::new(
+                        init_gain, init_muted, init_mono, init_vmic, init_phone,
+                    ));
+                    captures.push(cap);
+                    channel_controls.push(Arc::clone(&ctrl));
+                    controls.insert(source_id, ctrl);
+                }
+                Err(err) => {
+                    last_err = Some(err.to_string());
+                }
+            }
+        }
+        drop(merged_tx);
+
+        if captures.is_empty() {
+            return Err(last_err.unwrap_or_else(|| "无法启动所选应用的音频采集".into()));
+        }
+
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stop_for_worker = Arc::clone(&stop_flag);
+        let master_control = Arc::new(MasterMixControl::from_ui(ui));
+        let master_for_worker = Arc::clone(&master_control);
+        let mixer_frames_out = Arc::new(AtomicU64::new(0));
+        let frames_out_for_worker = Arc::clone(&mixer_frames_out);
+
+        let worker = thread::Builder::new()
+            .name("airrelay-app-mixer".into())
+            .spawn(move || {
+                run_multi_app_mixer(
+                    merged_rx,
+                    channel_controls,
+                    master_for_worker,
+                    quic_tx_slot,
+                    master_sinks_slot,
+                    remote_mix_channel,
+                    test_tone_enabled,
+                    ping_trigger,
+                    frames_out_for_worker,
+                    stop_for_worker,
+                );
+            })
+            .map_err(|err| err.to_string())?;
+
+        Ok(Self {
+            stop_flag,
+            captures,
+            controls,
+            master_control,
+            mixer_frames_out,
+            worker: Some(worker),
+        })
+    }
+
+    fn debug_totals(&self) -> (u64, u64, u64, u64) {
+        let mut cap_frames = 0u64;
+        let mut cap_disc = 0u64;
+        let mut cap_drop = 0u64;
+        for cap in &self.captures {
+            let s = cap.debug_stats();
+            cap_frames += s.frames_sent;
+            cap_disc += s.discontinuities;
+            cap_drop += s.dropped_frames;
+        }
+        (
+            cap_frames,
+            cap_disc,
+            cap_drop,
+            self.mixer_frames_out.load(Ordering::Relaxed),
+        )
+    }
+
+    fn sync_controls(&self, ui: &MediaUiState) {
+        let any_solo = ui.any_solo();
+        for (source_id, ctrl) in &self.controls {
+            if let Some(track) = ui.track(source_id) {
+                let eff_muted = track.muted || (any_solo && !track.solo);
+                ctrl.set(
+                    f32::from(track.gain) / 100.0,
+                    eff_muted,
+                    track.channel_mode == ChannelMode::MonoSum,
+                    track.route.feeds_virtual_mic(),
+                    track.route.feeds_phone_output(),
+                );
+            }
+        }
+        self.master_control.sync(ui);
+    }
+
+    fn level_for(&self, source_id: &str) -> Option<f32> {
+        self.controls.get(source_id).map(|ctrl| ctrl.level())
+    }
+
+    fn stop(&mut self) {
+        self.stop_flag.store(true, Ordering::Release);
+        for cap in &mut self.captures {
+            cap.stop();
+        }
+        self.captures.clear();
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for ActiveMultiAppMixer {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_multi_app_mixer(
+    merged_rx: Receiver<(usize, Vec<f32>)>,
+    channel_controls: Vec<Arc<AppMixControl>>,
+    master_control: Arc<MasterMixControl>,
+    quic_tx_slot: Arc<Mutex<Option<SyncSender<Vec<f32>>>>>,
+    master_sinks_slot: MasterSinkList,
+    remote_mix_channel: Arc<RemoteMixChannel>,
+    test_tone_enabled: Arc<AtomicBool>,
+    ping_trigger: Arc<AtomicBool>,
+    mixer_frames_out: Arc<AtomicU64>,
+    stop_flag: Arc<AtomicBool>,
+) {
+    let channel_count = channel_controls.len();
+    let mut queues: Vec<VecDeque<Vec<f32>>> = (0..channel_count)
+        .map(|_| VecDeque::with_capacity(MAX_CHANNEL_QUEUE_FRAMES + 2))
+        .collect();
+    let mut channel_primed = vec![false; channel_count];
+    let mut channel_last_sample = vec![[0.0f32; 2]; channel_count];
+    let mut remote_mix_state = RemoteMixConsumerState::default();
+    let ping_chirp = generate_acoustic_ping_chirp();
+    let mut ping_cursor: Option<usize> = None;
+    let mut burst_peaks = vec![0.0f32; channel_count];
+    let mut received_flags = vec![false; channel_count];
+
+    let frame_step = Duration::from_millis(u64::from(PCM_FRAME_DURATION_MS));
+    let mut next_emit = Instant::now() + frame_step;
+    let mut tone_phase = 0.0f32;
+    let tone_step = TAU * 440.0 / 48_000.0;
+
+    while !stop_flag.load(Ordering::Acquire) {
+        burst_peaks.fill(0.0);
+        received_flags.fill(false);
+
+        // Wait until either a capture frame arrives OR the next 5.000 ms master clock tick.
+        let wait_dur = next_emit.saturating_duration_since(Instant::now());
+        match merged_rx.recv_timeout(wait_dur) {
+            Ok((idx, frame)) => {
+                if idx < channel_count {
+                    let (l, r) = compute_stereo_levels(&frame, DEFAULT_CHANNELS);
+                    burst_peaks[idx] = burst_peaks[idx].max(l.max(r));
+                    received_flags[idx] = true;
+                    if queues[idx].len() >= MAX_CHANNEL_QUEUE_FRAMES {
+                        queues[idx].pop_front();
+                    }
+                    queues[idx].push_back(frame);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+
+        // Drain any other frames that arrived in the same WASAPI packet burst.
+        while let Ok((idx, frame)) = merged_rx.try_recv() {
+            if idx < channel_count {
+                let (l, r) = compute_stereo_levels(&frame, DEFAULT_CHANNELS);
+                burst_peaks[idx] = burst_peaks[idx].max(l.max(r));
+                received_flags[idx] = true;
+                if queues[idx].len() >= MAX_CHANNEL_QUEUE_FRAMES {
+                    queues[idx].pop_front();
+                }
+                queues[idx].push_back(frame);
+            }
+        }
+
+        for (idx, ctrl) in channel_controls.iter().enumerate() {
+            let prev = ctrl.level();
+            let next_level = if received_flags[idx] {
+                burst_peaks[idx].max(prev * METER_RELEASE_DECAY_PER_TICK)
+            } else {
+                prev * METER_RELEASE_DECAY_PER_TICK
+            };
+            ctrl.set_level(if next_level < METER_SILENCE_FLOOR {
+                0.0
+            } else {
+                next_level.clamp(0.0, 1.0)
+            });
+        }
+
+        // Emit at exact 1.0x master clock rate (200 frames/sec = 1 frame per 5 ms),
+        // regardless of how many apps or test tones are active simultaneously.
+        let now = Instant::now();
+        let mut emitted_this_wake = 0usize;
+        while now >= next_emit && emitted_this_wake < MAX_CHANNEL_QUEUE_FRAMES {
+            next_emit += frame_step;
+            emitted_this_wake += 1;
+
+            let tone_on = test_tone_enabled.load(Ordering::Relaxed);
+            let mut mixed_vmic = vec![0.0f32; FRAME_SAMPLES_INTERLEAVED];
+            let mut mixed_phone = vec![0.0f32; FRAME_SAMPLES_INTERLEAVED];
+            let mut any_vmic = false;
+            let mut any_phone = false;
+
+            for (idx, ctrl) in channel_controls.iter().enumerate() {
+                if !channel_primed[idx] && queues[idx].len() >= 2 {
+                    channel_primed[idx] = true;
+                }
+                if channel_primed[idx] {
+                    if let Some(frame) = queues[idx].pop_front() {
+                        if frame.len() >= 2 {
+                            channel_last_sample[idx] =
+                                [frame[frame.len() - 2], frame[frame.len() - 1]];
+                        }
+                        let gain = ctrl.effective_gain();
+                        let (to_vmic, to_phone) = ctrl.routes();
+                        if gain > 0.0 && (to_vmic || to_phone) {
+                            let mono_sum = ctrl.is_mono_sum();
+                            if to_vmic {
+                                any_vmic = true;
+                                accumulate_frame(&mut mixed_vmic, &frame, gain, mono_sum);
+                            }
+                            if to_phone {
+                                any_phone = true;
+                                accumulate_frame(&mut mixed_phone, &frame, gain, mono_sum);
+                            }
+                        }
+                    } else {
+                        // Brief WASAPI burst gap: smoothly decay the trailing sample instead of
+                        // injecting a hard zero step click, then re-prime to 2 frames (10 ms).
+                        channel_primed[idx] = false;
+                        let last = &mut channel_last_sample[idx];
+                        if last[0].abs() >= 1e-5 || last[1].abs() >= 1e-5 {
+                            let gain = ctrl.effective_gain();
+                            let (to_vmic, to_phone) = ctrl.routes();
+                            if gain > 0.0 && (to_vmic || to_phone) {
+                                let mono_sum = ctrl.is_mono_sum();
+                                for i in 0..PCM_SAMPLES_PER_CHANNEL {
+                                    last[0] *= 0.92;
+                                    last[1] *= 0.92;
+                                    let (sl, sr) = if mono_sum {
+                                        let m = (last[0] + last[1]) * 0.5 * gain;
+                                        (m, m)
+                                    } else {
+                                        (last[0] * gain, last[1] * gain)
+                                    };
+                                    if to_vmic {
+                                        any_vmic = true;
+                                        mixed_vmic[i * 2] += sl;
+                                        mixed_vmic[i * 2 + 1] += sr;
+                                    }
+                                    if to_phone {
+                                        any_phone = true;
+                                        mixed_phone[i * 2] += sl;
+                                        mixed_phone[i * 2 + 1] += sr;
+                                    }
+                                }
+                            }
+                            *last = [0.0, 0.0];
+                        }
+                    }
+                }
+            }
+
+            // Sum one 5 ms frame from the lock-free, pre-buffered remote mix ring buffer.
+            if remote_mix_channel.mix_next_frame(&mut mixed_vmic, &mut remote_mix_state) {
+                any_vmic = true;
+            }
+
+            if tone_on {
+                any_vmic = true;
+                any_phone = true;
+                for i in 0..PCM_SAMPLES_PER_CHANNEL {
+                    let s = tone_phase.sin() * 0.22;
+                    tone_phase = (tone_phase + tone_step) % TAU;
+                    mixed_vmic[i * 2] += s;
+                    mixed_vmic[i * 2 + 1] += s;
+                    mixed_phone[i * 2] += s;
+                    mixed_phone[i * 2 + 1] += s;
+                }
+            }
+
+            // Inject the 20 ms acoustic calibration chirp ONLY into the outbound remote stream
+            // (`mixed_phone`), never into local speakers, so the local mic only hears the echo.
+            if ping_trigger.swap(false, Ordering::AcqRel) {
+                ping_cursor = Some(0);
+            }
+            if let Some(cursor) = ping_cursor {
+                any_phone = true;
+                let remaining = ping_chirp.len().saturating_sub(cursor);
+                let count = remaining.min(PCM_SAMPLES_PER_CHANNEL);
+                for i in 0..count {
+                    let s = ping_chirp[cursor + i];
+                    mixed_phone[i * 2] += s;
+                    mixed_phone[i * 2 + 1] += s;
+                }
+                let next_cursor = cursor + count;
+                ping_cursor = if next_cursor >= ping_chirp.len() {
+                    None
+                } else {
+                    Some(next_cursor)
+                };
+            }
+
+            if any_vmic || any_phone {
+                mixer_frames_out.fetch_add(1, Ordering::Relaxed);
+                let (master_gain, master_muted, limiter_enabled, vmic_enabled) =
+                    master_control.snapshot();
+
+                if any_vmic && vmic_enabled && !master_muted {
+                    apply_master_bus_dsp(&mut mixed_vmic, master_gain, false, limiter_enabled);
+                    if let Ok(guard) = master_sinks_slot.try_lock() {
+                        for (_, sink) in guard.iter() {
+                            sink.push_interleaved_stereo(&mixed_vmic);
+                        }
+                    }
+                }
+
+                if any_phone && !master_muted {
+                    apply_master_bus_dsp(&mut mixed_phone, master_gain, false, limiter_enabled);
+                    if let Ok(guard) = quic_tx_slot.try_lock()
+                        && let Some(tx) = guard.as_ref()
+                    {
+                        let _ = tx.try_send(mixed_phone);
+                    }
+                }
+            }
+        }
+        // Prevent runaway catch-up if the thread was suspended by OS sleep/hibernation.
+        if now.saturating_duration_since(next_emit) > Duration::from_millis(60) {
+            next_emit = now + frame_step;
+        }
+    }
+}
+
+fn accumulate_frame(dst: &mut [f32], src: &[f32], gain: f32, mono_sum: bool) {
+    if mono_sum {
+        for (d, s) in dst.chunks_exact_mut(2).zip(src.chunks_exact(2)) {
+            let mono = (s[0] + s[1]) * 0.5 * gain;
+            d[0] += mono;
+            d[1] += mono;
+        }
+    } else {
+        for (d, &s) in dst.iter_mut().zip(src.iter()) {
+            *d += s * gain;
+        }
+    }
+}
+
+/// Application-layer controller for multi-app live mixing, virtual output device routing,
+/// and QUIC Datagram audio streaming on Windows.
+pub struct AudioBridge {
+    local_device_id: String,
+    playback: Option<Arc<WasapiAudioPlayback>>,
+    remote_control: Arc<RemoteMixControl>,
+    transport: Option<QuinnAudioTransport>,
+    active_mixer: Option<ActiveMultiAppMixer>,
+    quic_tx_slot: Arc<Mutex<Option<SyncSender<Vec<f32>>>>>,
+    master_sinks_slot: MasterSinkList,
+    remote_mix_channel: Arc<RemoteMixChannel>,
+    mixer_active: Arc<AtomicBool>,
+    test_tone_enabled: Arc<AtomicBool>,
+    ping_trigger: Arc<AtomicBool>,
+    ping_result_slot: Arc<Mutex<Option<LatencyPingStatus>>>,
+    standalone_tone_stop: Option<Arc<AtomicBool>>,
+    selected_apps: Vec<AudioCaptureTarget>,
+    sending_device_id: Option<String>,
+    sending_target_addr: Option<SocketAddr>,
+    pending_remote_send_target: Option<(String, SocketAddr)>,
+    native_icons: HashMap<u32, Arc<Image>>,
+    pending_telemetry: Vec<AudioTelemetryUpdate>,
+    pending_control: Vec<RemoteControlInbound>,
+    last_telemetry_at: Option<Instant>,
+}
+
+impl AudioBridge {
+    /// Starts the local QUIC audio endpoint (bound to UDP `service_port`) and Windows playback
+    /// sink (muted by default until the user enables track monitoring `监`).
+    pub fn start(
+        service_port: u16,
+        local_device_id: DeviceId,
+        allowed_peers: Vec<DeviceId>,
+    ) -> Self {
+        let playback = WasapiAudioPlayback::start().ok().map(|sink| {
+            sink.set_muted(true);
+            Arc::new(sink)
+        });
+        let master_sinks_slot: MasterSinkList = Arc::new(Mutex::new(Vec::new()));
+        let remote_mix_channel = Arc::new(RemoteMixChannel::new());
+        let mixer_active = Arc::new(AtomicBool::new(false));
+        let remote_control = Arc::new(RemoteMixControl::new());
+        let composite_sink: Arc<dyn AudioPlaybackSink> = Arc::new(CompositeRemoteSink {
+            monitor_sink: playback.clone(),
+            master_sinks_slot: Arc::clone(&master_sinks_slot),
+            remote_mix_channel: Arc::clone(&remote_mix_channel),
+            mixer_active: Arc::clone(&mixer_active),
+            control: Arc::clone(&remote_control),
+        });
+        let local_id_string = local_device_id.as_str().to_string();
+        let transport = QuinnAudioTransport::start(
+            service_port,
+            local_device_id,
+            allowed_peers,
+            Some(composite_sink),
+        )
+        .ok();
+
+        Self {
+            local_device_id: local_id_string,
+            playback,
+            remote_control,
+            transport,
+            active_mixer: None,
+            quic_tx_slot: Arc::new(Mutex::new(None)),
+            master_sinks_slot,
+            remote_mix_channel,
+            mixer_active,
+            test_tone_enabled: Arc::new(AtomicBool::new(false)),
+            ping_trigger: Arc::new(AtomicBool::new(false)),
+            ping_result_slot: Arc::new(Mutex::new(None)),
+            standalone_tone_stop: None,
+            selected_apps: Vec::new(),
+            sending_device_id: None,
+            sending_target_addr: None,
+            pending_remote_send_target: None,
+            native_icons: HashMap::new(),
+            pending_telemetry: Vec::with_capacity(16),
+            pending_control: Vec::with_capacity(8),
+            last_telemetry_at: None,
+        }
+    }
+
+    /// Synchronizes the QUIC paired-peer allowlist (`NFR-04`) and stops any outbound stream
+    /// targeting a device that is no longer paired.
+    pub fn sync_allowed_peers(&mut self, paired_ids: &[String], ui: &mut MediaUiState) {
+        if let Some(transport) = self.transport.as_ref() {
+            transport.set_allowed_peers(paired_ids.iter().cloned());
+        }
+        if let Some(active_target) = self.sending_device_id.as_deref()
+            && !paired_ids.iter().any(|id| id == active_target)
+        {
+            self.stop_sending(ui);
+        }
+    }
+
+    /// Updates available Windows render output devices scanned on a background thread
+    /// and opens any persisted output selections that are currently connected.
+    pub fn apply_refreshed_output_devices(
+        &mut self,
+        devices: Vec<AudioOutputDeviceEntry>,
+        ui: &mut MediaUiState,
+    ) {
+        ui.output_devices = devices;
+        let desired = ui.master_output_device_ids.clone();
+        for id in desired {
+            let is_present = ui.output_devices.iter().any(|d| d.id == id);
+            let already_open = self
+                .master_sinks_slot
+                .lock()
+                .map(|list| list.iter().any(|(open_id, _)| open_id == &id))
+                .unwrap_or(false);
+            if is_present && !already_open {
+                self.open_master_output_sink(id, ui);
+            }
+        }
+    }
+
+    /// Toggles a Windows audio output device on/off in the multi-output Master Bus.
+    pub fn toggle_master_output_device(&mut self, device_id: String, ui: &mut MediaUiState) {
+        let removed_sink = self.master_sinks_slot.lock().ok().and_then(|mut list| {
+            list.iter()
+                .position(|(id, _)| id == &device_id)
+                .map(|idx| list.remove(idx).1)
+        });
+        if let Some(sink) = removed_sink {
+            sink.stop();
+            ui.master_output_device_ids.retain(|id| id != &device_id);
+            ui.audio_error = None;
+            return;
+        }
+        self.open_master_output_sink(device_id, ui);
+    }
+
+    /// Starts a one-shot acoustic Pulse Ping measurement (~0.8 s) on a background thread:
+    /// opens the default Windows microphone briefly, injects a 20 ms 1.2-3.6 kHz chirp into
+    /// the outbound remote audio stream only, and detects the echoed arrival via NCC.
+    pub fn start_latency_ping(&mut self, ui: &mut MediaUiState) {
+        if matches!(ui.latency_ping_status, LatencyPingStatus::Running) {
+            return;
+        }
+        if self.sending_device_id.is_none() {
+            ui.latency_ping_status =
+                LatencyPingStatus::Failed("请先向远端设备推流，再点击延迟校对".into());
+            return;
+        }
+
+        ui.latency_ping_status = LatencyPingStatus::Running;
+        let mixer_active = Arc::clone(&self.mixer_active);
+        let ping_trigger = Arc::clone(&self.ping_trigger);
+        let quic_tx_slot = Arc::clone(&self.quic_tx_slot);
+        let result_slot = Arc::clone(&self.ping_result_slot);
+
+        let _ = thread::Builder::new()
+            .name("airrelay-latency-ping".into())
+            .spawn(move || {
+                let recording =
+                    record_default_mic_for_ping(Duration::from_millis(680), move || {
+                        if mixer_active.load(Ordering::Acquire) {
+                            ping_trigger.store(true, Ordering::Release);
+                        } else if let Ok(guard) = quic_tx_slot.lock()
+                            && let Some(tx) = guard.as_ref()
+                        {
+                            let chirp = generate_acoustic_ping_chirp();
+                            for chunk in chirp.chunks(PCM_SAMPLES_PER_CHANNEL) {
+                                let mut stereo = vec![0.0f32; FRAME_SAMPLES_INTERLEAVED];
+                                for (i, &s) in chunk.iter().enumerate() {
+                                    stereo[i * 2] = s;
+                                    stereo[i * 2 + 1] = s;
+                                }
+                                let _ = tx.try_send(stereo);
+                            }
+                        }
+                    });
+
+                let status = match recording {
+                    Ok(rec) => match detect_acoustic_ping_latency(
+                        &rec.samples_mono,
+                        rec.emit_sample_offset,
+                        12,
+                        600,
+                    ) {
+                        Some(res) => LatencyPingStatus::Measured {
+                            latency_ms: res.latency_ms,
+                            confidence: res.confidence,
+                        },
+                        None => LatencyPingStatus::Failed(
+                            "未检测到远端回声，请调大远端扬声器音量并靠近麦克风重试".into(),
+                        ),
+                    },
+                    Err(err) => LatencyPingStatus::Failed(err.to_string()),
+                };
+
+                if let Ok(mut guard) = result_slot.lock() {
+                    *guard = Some(status);
+                }
+            });
+    }
+
+    /// Toggles a clean 440 Hz stereo sine wave:
+    /// - When the live mixer is running, sums cleanly inside the mixer's single 1.0x clock (never 2x!).
+    /// - When no apps are being captured, runs a standalone 1.0x clock generator directly into output sinks.
+    pub fn toggle_test_tone(&mut self, ui: &mut MediaUiState) {
+        if self.test_tone_enabled.load(Ordering::Acquire) {
+            self.test_tone_enabled.store(false, Ordering::Release);
+            if let Some(stop) = self.standalone_tone_stop.take() {
+                stop.store(true, Ordering::Release);
+            }
+            ui.test_tone_active = false;
+            return;
+        }
+        let has_sink = self
+            .master_sinks_slot
+            .lock()
+            .map(|l| !l.is_empty())
+            .unwrap_or(false);
+        if !has_sink {
+            ui.audio_error = Some("请先在右侧「混音输出」选择一个输出设备再开启测试音".into());
+            ui.test_tone_active = false;
+            return;
+        }
+        self.test_tone_enabled.store(true, Ordering::Release);
+        ui.test_tone_active = true;
+        ui.audio_error = None;
+        if self.active_mixer.is_none() {
+            self.spawn_standalone_test_tone();
+        }
+    }
+
+    fn spawn_standalone_test_tone(&mut self) {
+        if let Some(prev) = self.standalone_tone_stop.take() {
+            prev.store(true, Ordering::Release);
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_worker = Arc::clone(&stop);
+        let sinks = Arc::clone(&self.master_sinks_slot);
+        let _ = thread::Builder::new()
+            .name("airrelay-test-tone".into())
+            .spawn(move || {
+                let mut phase = 0.0f32;
+                let step = TAU * 440.0 / 48_000.0;
+                let chunk_frames = 480usize;
+                let mut buf = vec![0.0f32; chunk_frames * 2];
+                let mut next_tick = Instant::now();
+                while !stop_worker.load(Ordering::Acquire) {
+                    let now = Instant::now();
+                    while next_tick <= now && !stop_worker.load(Ordering::Acquire) {
+                        for i in 0..chunk_frames {
+                            let s = phase.sin() * 0.22;
+                            phase = (phase + step) % TAU;
+                            buf[i * 2] = s;
+                            buf[i * 2 + 1] = s;
+                        }
+                        if let Ok(guard) = sinks.try_lock() {
+                            for (_, sink) in guard.iter() {
+                                sink.push_interleaved_stereo(&buf);
+                            }
+                        }
+                        next_tick += Duration::from_millis(10);
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+            });
+        self.standalone_tone_stop = Some(stop);
+    }
+
+    /// Stops and clears active local Master Bus output sinks belonging to a specific category
+    /// (`virtual_only = true` clears virtual microphones; `false` clears physical speakers/headphones).
+    pub fn clear_master_output_devices_by_virtual(
+        &mut self,
+        virtual_only: bool,
+        ui: &mut MediaUiState,
+    ) {
+        let target_ids: Vec<String> = ui
+            .output_devices
+            .iter()
+            .filter(|d| d.is_virtual == virtual_only)
+            .map(|d| d.id.clone())
+            .collect();
+        if let Ok(mut list) = self.master_sinks_slot.lock() {
+            let mut idx = 0;
+            while idx < list.len() {
+                if target_ids.contains(&list[idx].0) {
+                    let (_, sink) = list.remove(idx);
+                    sink.stop();
+                } else {
+                    idx += 1;
+                }
+            }
+        }
+        ui.master_output_device_ids
+            .retain(|id| !target_ids.contains(id));
+        ui.audio_error = None;
+    }
+
+    fn open_master_output_sink(&mut self, device_id: String, ui: &mut MediaUiState) {
+        match WasapiAudioPlayback::start_on_device(Some(&device_id)) {
+            Ok(sink) => {
+                if let Ok(mut list) = self.master_sinks_slot.lock() {
+                    list.push((device_id.clone(), Arc::new(sink)));
+                }
+                if !ui.master_output_device_ids.contains(&device_id) {
+                    ui.master_output_device_ids.push(device_id);
+                }
+                ui.audio_error = None;
+            }
+            Err(err) => {
+                ui.master_output_device_ids.retain(|id| id != &device_id);
+                ui.audio_error = Some(format!("无法打开输出音频设备：{err}"));
+            }
+        }
+    }
+
+    /// Rebuilds the live multi-app WASAPI capture + mixer pipeline whenever `selected_apps` changes.
+    fn rebuild_live_mixer(&mut self, ui: &mut MediaUiState) {
+        if let Some(mut prev) = self.active_mixer.take() {
+            prev.stop();
+        }
+        self.mixer_active.store(false, Ordering::Release);
+        if self.selected_apps.is_empty() {
+            if self.sending_device_id.is_some() {
+                self.stop_sending(ui);
+            }
+            if self.test_tone_enabled.load(Ordering::Acquire) {
+                self.spawn_standalone_test_tone();
+            }
+            return;
+        }
+        // Stop standalone test tone thread because the live mixer now sums it on the single 1.0x clock.
+        if let Some(stop) = self.standalone_tone_stop.take() {
+            stop.store(true, Ordering::Release);
+        }
+        self.remote_mix_channel.drain_reset();
+        match ActiveMultiAppMixer::start(
+            &self.selected_apps,
+            ui,
+            Arc::clone(&self.quic_tx_slot),
+            Arc::clone(&self.master_sinks_slot),
+            Arc::clone(&self.remote_mix_channel),
+            Arc::clone(&self.test_tone_enabled),
+            Arc::clone(&self.ping_trigger),
+        ) {
+            Ok(mixer) => {
+                self.active_mixer = Some(mixer);
+                self.mixer_active.store(true, Ordering::Release);
+                ui.audio_error = None;
+            }
+            Err(err) => {
+                ui.audio_error = Some(err);
+            }
+        }
+    }
+
+    pub fn sending_device_id(&self) -> Option<&str> {
+        self.sending_device_id.as_deref()
+    }
+
+    /// Applies a background-scanned application list and caches decoded native PNG icons
+    /// for O(1) rendering without ever blocking the UI thread.
+    pub fn apply_refreshed_applications(
+        &mut self,
+        apps: Vec<AudioProcessEntry>,
+        ui: &mut MediaUiState,
+    ) {
+        let mut next_icons = HashMap::with_capacity(apps.len());
+        for app in &apps {
+            if let Some(existing) = self.native_icons.get(&app.pid) {
+                next_icons.insert(app.pid, Arc::clone(existing));
+            } else if let Some(png_bytes) = app.icon_png.clone() {
+                next_icons.insert(
+                    app.pid,
+                    Arc::new(Image::from_bytes(ImageFormat::Png, png_bytes)),
+                );
+            }
+        }
+        for target in &self.selected_apps {
+            if let AudioCaptureTarget::Application { pid, .. } = target
+                && !next_icons.contains_key(pid)
+                && let Some(existing) = self.native_icons.get(pid)
+            {
+                next_icons.insert(*pid, Arc::clone(existing));
+            }
+        }
+        self.native_icons = next_icons;
+        ui.capturable_apps = apps;
+    }
+
+    pub fn native_icon_for_pid(&self, pid: u32) -> Option<Arc<Image>> {
+        self.native_icons.get(&pid).cloned()
+    }
+
+    /// Toggles an application audio source: clicking once adds it to capture + mixer,
+    /// clicking again cancels capture and removes its mixer track.
+    pub fn toggle_capture_app(&mut self, pid: u32, app_name: String, ui: &mut MediaUiState) {
+        let source_id = format!("app-{pid}");
+        if let Some(pos) = self.selected_apps.iter().position(
+            |target| matches!(target, AudioCaptureTarget::Application { pid: p, .. } if *p == pid),
+        ) {
+            self.selected_apps.remove(pos);
+            ui.remove_audio_source(&source_id);
+        } else {
+            self.selected_apps.push(AudioCaptureTarget::Application {
+                pid,
+                app_name: app_name.clone(),
+            });
+            if !ui.audio_sources.iter().any(|s| s.source_id == source_id) {
+                ui.audio_sources.push(AudioSourceEntry {
+                    source_id: source_id.clone(),
+                    device_name: app_name,
+                    source_label: "应用音源".into(),
+                    kind: AudioSourceKind::DesktopLoopback,
+                    base_level_l: 0.0,
+                    base_level_r: 0.0,
+                });
+            }
+            ui.add_audio_source_by_id(&source_id);
+            ui.active_mixer_tab = MixerTab::Apps;
+        }
+
+        ui.selected_capture_apps = self.selected_apps.clone();
+        ui.audio_error = None;
+        self.rebuild_live_mixer(ui);
+    }
+
+    /// Removes a software/music capture track by its `app-{pid}` source ID, keeping the
+    /// left sidebar chips, WASAPI capture handles, and mixer in sync.
+    pub fn remove_capture_app_by_source_id(&mut self, source_id: &str, ui: &mut MediaUiState) {
+        if let Some(pid_str) = source_id.strip_prefix("app-")
+            && let Ok(pid) = pid_str.parse::<u32>()
+            && let Some(pos) = self.selected_apps.iter().position(|target| {
+                matches!(target, AudioCaptureTarget::Application { pid: p, .. } if *p == pid)
+            })
+        {
+            self.selected_apps.remove(pos);
+            ui.selected_capture_apps = self.selected_apps.clone();
+            ui.remove_audio_source(source_id);
+            self.rebuild_live_mixer(ui);
+            return;
+        }
+        ui.remove_audio_track(source_id);
+    }
+
+    /// Starts outbound QUIC Datagram streaming fed by the live multi-app mixer.
+    pub fn start_sending_to(
+        &mut self,
+        device_id: &str,
+        target_addr: SocketAddr,
+        ui: &mut MediaUiState,
+    ) {
+        self.stop_sending(ui);
+
+        if !ui.paired_device_ids.iter().any(|id| id == device_id) {
+            ui.audio_connection_status = AudioConnectionStatus::RejectedUnpaired;
+            ui.audio_error = Some("未配对设备已拦截：仅允许向已配对设备推送音频".into());
+            return;
+        }
+
+        if self.selected_apps.is_empty() {
+            ui.audio_error = Some("请先点击「添加音源」选择要采集的应用".into());
+            ui.show_capture_source_popover = true;
+            return;
+        }
+
+        if self.transport.is_none() {
+            ui.audio_error = Some("QUIC 音频传输端口未就绪".into());
+            return;
+        }
+
+        if self.active_mixer.is_none() {
+            self.rebuild_live_mixer(ui);
+            if self.active_mixer.is_none() {
+                return;
+            }
+        }
+
+        let (tx, rx) = mpsc::sync_channel::<Vec<f32>>(MIXED_FRAME_QUEUE_CAPACITY);
+        if let Ok(mut guard) = self.quic_tx_slot.lock() {
+            *guard = Some(tx);
+        }
+
+        if let Some(transport) = self.transport.as_ref()
+            && let Err(err) = transport.start_sending(target_addr, rx)
+        {
+            if let Ok(mut guard) = self.quic_tx_slot.lock() {
+                *guard = None;
+            }
+            ui.audio_error = Some(err.to_string());
+            return;
+        }
+
+        self.sending_device_id = Some(device_id.to_string());
+        self.sending_target_addr = Some(target_addr);
+        ui.audio_streaming_target_id = Some(device_id.to_string());
+        ui.audio_error = None;
+    }
+
+    /// Stops outbound QUIC sending while keeping the local live multi-app mixer active.
+    pub fn stop_sending(&mut self, ui: &mut MediaUiState) {
+        if let Ok(mut guard) = self.quic_tx_slot.lock() {
+            *guard = None;
+        }
+        if let Some(transport) = self.transport.as_ref() {
+            transport.stop_sending();
+        }
+        self.sending_device_id = None;
+        self.sending_target_addr = None;
+        ui.audio_streaming_target_id = None;
+        ui.audio_connection_status = AudioConnectionStatus::Idle;
+    }
+
+    /// Applies UI master/monitoring, solo, mono-sum, streaming bitrate, and per-app gain/mute controls atomically.
+    pub fn sync_playback_controls(&self, ui: &MediaUiState) {
+        if let Some(transport) = self.transport.as_ref() {
+            transport.set_target_bitrate_bps(u32::from(ui.master_bus.stream_bitrate_kbps) * 1_000);
+        }
+        if let Some(mixer) = self.active_mixer.as_ref() {
+            mixer.sync_controls(ui);
+        }
+        self.remote_control.sync(ui);
+        let Some(playback) = self.playback.as_ref() else {
+            return;
+        };
+        let any_solo = ui.any_solo();
+        let any_monitoring = ui
+            .mixer_tracks
+            .iter()
+            .any(|t| t.monitoring && !t.muted && (!any_solo || t.solo));
+        let should_mute = !any_monitoring || ui.master_bus.muted;
+        let master_gain = f32::from(ui.master_bus.gain) / 100.0;
+        let buffer_ms = ui.master_bus.output_buffer_ms;
+        if let Ok(list) = self.master_sinks_slot.try_lock() {
+            for (_, sink) in list.iter() {
+                sink.set_prebuffer_ms(buffer_ms);
+            }
+        }
+        playback.set_prebuffer_ms(buffer_ms);
+        playback.set_muted(should_mute);
+        playback.set_gain(master_gain);
+    }
+
+    pub fn local_device_id(&self) -> &str {
+        &self.local_device_id
+    }
+
+    pub fn local_listen_port(&self) -> u16 {
+        self.transport
+            .as_ref()
+            .map(|t| t.local_addr().port())
+            .unwrap_or(0)
+    }
+
+    /// Queries a paired remote peer's authoritative audio state over QUIC.
+    pub fn query_remote_peer_state(&self, target_addr: SocketAddr) {
+        let port = self.local_listen_port();
+        if port == 0 {
+            return;
+        }
+        if let Some(transport) = self.transport.as_ref() {
+            let _ = transport.send_control(
+                target_addr,
+                RemoteControlPacket::QueryState {
+                    requester_listen_port: port,
+                },
+            );
+        }
+    }
+
+    /// Switches a paired remote peer's role (`Standby` / `InputSource` / `OutputSpeaker` / `Duplex`)
+    /// from this device, updating both local send/receive routing and notifying the peer over QUIC.
+    pub fn apply_remote_peer_role(
+        &mut self,
+        peer_device_id: &str,
+        target_addr: SocketAddr,
+        role: PeerAudioRole,
+        ui: &mut MediaUiState,
+    ) {
+        let port = self.local_listen_port();
+        if !ui.paired_device_ids.iter().any(|id| id == peer_device_id) {
+            ui.remote_control_notice = Some("仅允许控制已配对设备".into());
+            return;
+        }
+
+        ui.desired_remote_roles
+            .insert(peer_device_id.to_string(), role);
+
+        // Local side: if we want the peer to act as an output speaker, start streaming to it;
+        // otherwise stop sending to it if it was our active send target.
+        if role.wants_peer_play() {
+            if self.sending_device_id.as_deref() != Some(peer_device_id) {
+                self.start_sending_to(peer_device_id, target_addr, ui);
+            }
+        } else if self.sending_device_id.as_deref() == Some(peer_device_id) {
+            self.stop_sending(ui);
+        }
+
+        // Local side: if we want the peer to act as an input source, ensure its mixer track
+        // exists locally and routes to the local Master Bus so the user immediately hears/mixes it.
+        // When leaving InputSource/Duplex, remove the remote input track from the local mixer.
+        let source_id = format!("{peer_device_id}-mic");
+        if role.wants_peer_send() {
+            ui.add_audio_source_by_id(&source_id);
+            if let Some(track) = ui
+                .mixer_tracks
+                .iter_mut()
+                .find(|t| t.source_id == source_id)
+            {
+                track.muted = false;
+                track.route.virtual_mic = true;
+            }
+        } else {
+            ui.remove_audio_track(&source_id);
+        }
+
+        if port != 0
+            && let Some(transport) = self.transport.as_ref()
+        {
+            let _ = transport.send_control(
+                target_addr,
+                RemoteControlPacket::ApplyRole {
+                    requester_listen_port: port,
+                    want_peer_send: role.wants_peer_send(),
+                    want_peer_play: role.wants_peer_play(),
+                },
+            );
+        }
+        ui.remote_control_notice = Some(format!("已下发模式切换：{}", role.label()));
+    }
+
+    /// Requests a remote peer to switch its active playback endpoint (temporary speaker / virtual mic).
+    pub fn set_remote_output_device(&self, target_addr: SocketAddr, device_id: Option<String>) {
+        let port = self.local_listen_port();
+        if port == 0 {
+            return;
+        }
+        if let Some(transport) = self.transport.as_ref() {
+            let _ = transport.send_control(
+                target_addr,
+                RemoteControlPacket::SetOutputDevice {
+                    requester_listen_port: port,
+                    device_id,
+                },
+            );
+        }
+    }
+
+    /// Requests a remote peer to mute or unmute its local playback output.
+    pub fn set_remote_playback_muted(&self, target_addr: SocketAddr, muted: bool) {
+        let port = self.local_listen_port();
+        if port == 0 {
+            return;
+        }
+        if let Some(transport) = self.transport.as_ref() {
+            let _ = transport.send_control(
+                target_addr,
+                RemoteControlPacket::SetPlaybackMuted {
+                    requester_listen_port: port,
+                    muted,
+                },
+            );
+        }
+    }
+
+    /// Requests a remote peer to toggle capturing a whitelisted application.
+    pub fn toggle_remote_capture_app(&self, target_addr: SocketAddr, process_name: String) {
+        let port = self.local_listen_port();
+        if port == 0 {
+            return;
+        }
+        if let Some(transport) = self.transport.as_ref() {
+            let _ = transport.send_control(
+                target_addr,
+                RemoteControlPacket::ToggleCaptureApp {
+                    requester_listen_port: port,
+                    process_name,
+                },
+            );
+        }
+    }
+
+    /// Requests a remote peer to change its outbound audio streaming quality (`0` = lossless PCM).
+    pub fn set_remote_stream_bitrate(&self, target_addr: SocketAddr, bitrate_kbps: u16) {
+        let port = self.local_listen_port();
+        if port == 0 {
+            return;
+        }
+        if let Some(transport) = self.transport.as_ref() {
+            let _ = transport.send_control(
+                target_addr,
+                RemoteControlPacket::SetStreamBitrate {
+                    requester_listen_port: port,
+                    bitrate_kbps,
+                },
+            );
+        }
+    }
+
+    /// Builds an authoritative snapshot of this device's audio state for paired controllers.
+    pub fn build_local_state_snapshot(&self, ui: &MediaUiState) -> PeerAudioStateSnapshot {
+        let output_devices = ui
+            .output_devices
+            .iter()
+            .map(|d| RemoteOutputDevice {
+                id: d.id.clone(),
+                name: d.name.clone(),
+                is_virtual: d.is_virtual,
+                is_default: d.is_default,
+            })
+            .collect();
+        let capturable_apps = ui
+            .capturable_apps
+            .iter()
+            .map(|app| {
+                let active = self.selected_apps.iter().any(|target| {
+                    matches!(target, AudioCaptureTarget::Application { pid, .. } if *pid == app.pid)
+                });
+                RemoteAppSource {
+                    process_name: app.exe_name.clone(),
+                    display_name: app.app_name.clone(),
+                    category: app.category.label().to_string(),
+                    active,
+                }
+            })
+            .collect();
+
+        PeerAudioStateSnapshot {
+            device_id: self.local_device_id.clone(),
+            sending_to_device_id: self.sending_device_id.clone().or_else(|| {
+                self.pending_remote_send_target
+                    .as_ref()
+                    .map(|(id, _)| id.clone())
+            }),
+            playback_enabled: ui.vmic_enabled && !ui.master_output_device_ids.is_empty(),
+            playback_muted: ui.master_bus.muted,
+            selected_output_device_ids: ui.master_output_device_ids.clone(),
+            output_devices,
+            capturable_apps,
+            allow_remote_control: ui.allow_remote_control,
+            stream_bitrate_kbps: ui.master_bus.stream_bitrate_kbps,
+        }
+    }
+
+    fn set_single_output_device(&mut self, device_id: Option<String>, ui: &mut MediaUiState) {
+        if let Ok(mut list) = self.master_sinks_slot.lock() {
+            for (_, sink) in list.drain(..) {
+                sink.stop();
+            }
+        }
+        ui.master_output_device_ids.clear();
+        if let Some(id) = device_id {
+            ui.vmic_enabled = true;
+            self.open_master_output_sink(id, ui);
+        }
+    }
+
+    fn ensure_default_playback_output_open(&mut self, ui: &mut MediaUiState) {
+        ui.vmic_enabled = true;
+        if !ui.master_output_device_ids.is_empty() {
+            return;
+        }
+        let preferred = ui
+            .output_devices
+            .iter()
+            .find(|d| d.is_default && !d.is_virtual)
+            .or_else(|| ui.output_devices.iter().find(|d| !d.is_virtual))
+            .or_else(|| ui.output_devices.first())
+            .map(|d| d.id.clone());
+        if let Some(id) = preferred {
+            self.open_master_output_sink(id, ui);
+        }
+    }
+
+    fn poll_and_handle_remote_control(&mut self, ui: &mut MediaUiState) -> bool {
+        self.pending_control.clear();
+        if let Some(transport) = self.transport.as_ref() {
+            transport.poll_control_events(&mut self.pending_control);
+        }
+        if self.pending_control.is_empty() {
+            return false;
+        }
+
+        let events: Vec<RemoteControlInbound> = self.pending_control.drain(..).collect();
+        for inbound in events {
+            match inbound.packet {
+                RemoteControlPacket::StateSnapshot(snapshot) => {
+                    if !snapshot.allow_remote_control {
+                        ui.desired_remote_roles.remove(&inbound.peer_device_id);
+                    }
+                    ui.remote_peer_states
+                        .insert(inbound.peer_device_id.clone(), snapshot);
+                    ui.remote_control_notice = None;
+                }
+                RemoteControlPacket::QueryState {
+                    requester_listen_port,
+                } => {
+                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
+                    let snap = self.build_local_state_snapshot(ui);
+                    if let Some(transport) = self.transport.as_ref() {
+                        let _ = transport
+                            .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
+                    }
+                }
+                RemoteControlPacket::ApplyRole {
+                    requester_listen_port,
+                    want_peer_send,
+                    want_peer_play,
+                } => {
+                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
+                    if ui.allow_remote_control {
+                        if want_peer_play {
+                            let source_id = format!("{}-mic", inbound.peer_device_id);
+                            ui.add_audio_source_by_id(&source_id);
+                            if let Some(track) = ui
+                                .mixer_tracks
+                                .iter_mut()
+                                .find(|t| t.source_id == source_id)
+                            {
+                                track.muted = false;
+                                track.route.virtual_mic = true;
+                            }
+                            ui.master_bus.muted = false;
+                            self.ensure_default_playback_output_open(ui);
+                        } else {
+                            let source_id = format!("{}-mic", inbound.peer_device_id);
+                            if let Some(track) = ui
+                                .mixer_tracks
+                                .iter_mut()
+                                .find(|t| t.source_id == source_id)
+                            {
+                                track.muted = true;
+                            }
+                        }
+
+                        if want_peer_send {
+                            self.pending_remote_send_target =
+                                Some((inbound.peer_device_id.clone(), reply_addr));
+                            if !self.selected_apps.is_empty() {
+                                self.start_sending_to(&inbound.peer_device_id, reply_addr, ui);
+                            }
+                        } else {
+                            if self
+                                .pending_remote_send_target
+                                .as_ref()
+                                .is_some_and(|(id, _)| id == &inbound.peer_device_id)
+                            {
+                                self.pending_remote_send_target = None;
+                            }
+                            if self.sending_device_id.as_deref()
+                                == Some(inbound.peer_device_id.as_str())
+                            {
+                                self.stop_sending(ui);
+                            }
+                        }
+                    }
+                    let snap = self.build_local_state_snapshot(ui);
+                    if let Some(transport) = self.transport.as_ref() {
+                        let _ = transport
+                            .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
+                    }
+                }
+                RemoteControlPacket::SetOutputDevice {
+                    requester_listen_port,
+                    device_id,
+                } => {
+                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
+                    if ui.allow_remote_control {
+                        self.set_single_output_device(device_id, ui);
+                    }
+                    let snap = self.build_local_state_snapshot(ui);
+                    if let Some(transport) = self.transport.as_ref() {
+                        let _ = transport
+                            .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
+                    }
+                }
+                RemoteControlPacket::SetPlaybackMuted {
+                    requester_listen_port,
+                    muted,
+                } => {
+                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
+                    if ui.allow_remote_control {
+                        ui.master_bus.muted = muted;
+                    }
+                    let snap = self.build_local_state_snapshot(ui);
+                    if let Some(transport) = self.transport.as_ref() {
+                        let _ = transport
+                            .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
+                    }
+                }
+                RemoteControlPacket::ToggleCaptureApp {
+                    requester_listen_port,
+                    process_name,
+                } => {
+                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
+                    if ui.allow_remote_control
+                        && let Some((pid, display_name)) = ui
+                            .capturable_apps
+                            .iter()
+                            .find(|a| a.exe_name.eq_ignore_ascii_case(&process_name))
+                            .map(|a| (a.pid, a.app_name.clone()))
+                    {
+                        self.toggle_capture_app(pid, display_name, ui);
+                        if !self.selected_apps.is_empty()
+                            && self.sending_device_id.is_none()
+                            && let Some((peer_id, peer_addr)) =
+                                self.pending_remote_send_target.clone()
+                        {
+                            self.start_sending_to(&peer_id, peer_addr, ui);
+                        }
+                    }
+                    let snap = self.build_local_state_snapshot(ui);
+                    if let Some(transport) = self.transport.as_ref() {
+                        let _ = transport
+                            .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
+                    }
+                }
+                RemoteControlPacket::SetStreamBitrate {
+                    requester_listen_port,
+                    bitrate_kbps,
+                } => {
+                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
+                    if ui.allow_remote_control && matches!(bitrate_kbps, 0 | 64 | 128 | 192 | 320) {
+                        ui.master_bus.stream_bitrate_kbps = bitrate_kbps;
+                        if let Some(transport) = self.transport.as_ref() {
+                            transport.set_target_bitrate_bps(u32::from(bitrate_kbps) * 1_000);
+                        }
+                    }
+                    let snap = self.build_local_state_snapshot(ui);
+                    if let Some(transport) = self.transport.as_ref() {
+                        let _ = transport
+                            .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Polls rate-limited audio telemetry and projects real levels/metrics into `MediaUiState`.
+    /// Returns `true` if any visible audio state changed.
+    pub fn poll_and_project(&mut self, ui: &mut MediaUiState) -> bool {
+        let mut changed = self.poll_and_handle_remote_control(ui);
+
+        if let Some(mixer) = self.active_mixer.as_ref() {
+            for track in &mut ui.mixer_tracks {
+                if let Some(lvl) = mixer.level_for(&track.source_id)
+                    && (track.base_level_l - lvl).abs() > METER_SILENCE_FLOOR
+                {
+                    track.base_level_l = lvl;
+                    track.base_level_r = lvl;
+                    changed = true;
+                }
+            }
+        }
+
+        let (cap_frames, cap_disc, cap_drop, mix_out) = self
+            .active_mixer
+            .as_ref()
+            .map(ActiveMultiAppMixer::debug_totals)
+            .unwrap_or((0, 0, 0, 0));
+        let (pb_fill_ms, pb_underrun, pb_rebuf, pb_over) = self
+            .master_sinks_slot
+            .try_lock()
+            .ok()
+            .map(|list| {
+                let mut fill = 0u32;
+                let mut und = 0u64;
+                let mut rebuf = 0u64;
+                let mut over = 0u64;
+                for (_, sink) in list.iter() {
+                    let s = sink.debug_stats();
+                    fill = fill.max(s.ring_fill_ms);
+                    und += s.underrun_samples;
+                    rebuf += s.rebuffer_count;
+                    over += s.overflow_count;
+                }
+                (fill, und, rebuf, over)
+            })
+            .unwrap_or((0, 0, 0, 0));
+        let stream_dbg = self
+            .transport
+            .as_ref()
+            .map(|t| t.debug_stats())
+            .unwrap_or_default();
+        let remote_mix_dbg = self.remote_mix_channel.debug_stats();
+        let next_debug = AudioPipelineDebug {
+            capture_frames: cap_frames,
+            capture_discontinuities: cap_disc,
+            capture_dropped: cap_drop,
+            mixer_frames_out: mix_out,
+            playback_ring_fill_ms: pb_fill_ms,
+            playback_underrun_samples: pb_underrun,
+            playback_rebuffer_count: pb_rebuf,
+            playback_overflow_count: pb_over,
+            remote_mix_fill_ms: remote_mix_dbg.fill_ms,
+            remote_mix_underruns: remote_mix_dbg.underruns,
+            remote_mix_trims: remote_mix_dbg.trims,
+            remote_mix_overflows: remote_mix_dbg.overflows,
+            tx_clipped_samples: stream_dbg.tx_clipped_samples,
+            rx_clipped_samples: stream_dbg.rx_clipped_samples,
+            decode_errors: stream_dbg.decode_errors,
+            plc_frames: stream_dbg.plc_frames,
+            out_of_order_drops: stream_dbg.out_of_order_drops,
+        };
+        if ui.pipeline_debug != next_debug {
+            ui.pipeline_debug = next_debug;
+            if ui.show_diagnostics_popover
+                || ui.inspector_panel_tab == crate::view_model::InspectorPanelTab::RemoteDevice
+            {
+                changed = true;
+            }
+        }
+        if let Ok(mut guard) = self.ping_result_slot.try_lock()
+            && let Some(status) = guard.take()
+        {
+            ui.latency_ping_status = status;
+            changed = true;
+        }
+
+        let Some(transport) = self.transport.as_ref() else {
+            return changed;
+        };
+        self.pending_telemetry.clear();
+        transport.poll_telemetry(&mut self.pending_telemetry);
+
+        if let Some(latest) = self.pending_telemetry.last().cloned() {
+            self.last_telemetry_at = Some(Instant::now());
+            ui.audio_connection_status = latest.status;
+            if latest.is_incoming {
+                ui.incoming_audio_peer_id = latest.peer_device_id.clone();
+            }
+            if latest.status == AudioConnectionStatus::RejectedUnpaired {
+                ui.audio_error = Some("对方未认可配对凭据，媒体流已被拦截".into());
+                self.sending_device_id = None;
+                self.sending_target_addr = None;
+                ui.audio_streaming_target_id = None;
+            }
+            if matches!(latest.status, AudioConnectionStatus::Connected { .. }) {
+                ui.live_latency_ms = latest.metrics.latency_ms;
+                if let Some(ms) = latest.metrics.latency_ms {
+                    ui.push_latency_sample(ms);
+                }
+                ui.live_bitrate_bps = latest.metrics.bitrate_bps;
+                ui.live_packet_loss_ratio = latest.metrics.packet_loss_ratio;
+                ui.live_buffer_depth_ms = latest.metrics.buffer_depth_ms;
+                ui.live_packets_sent = latest.metrics.packets_sent;
+                ui.live_packets_received = latest.metrics.packets_received;
+                ui.live_packets_dropped = latest.metrics.packets_dropped;
+
+                if latest.is_incoming {
+                    let target_source = latest
+                        .peer_device_id
+                        .as_deref()
+                        .map(|id| format!("{id}-mic"));
+                    for track in &mut ui.mixer_tracks {
+                        if track.kind == AudioSourceKind::PhoneMicrophone
+                            && target_source
+                                .as_deref()
+                                .is_none_or(|src| track.source_id == src)
+                        {
+                            track.base_level_l = latest.level_l;
+                            track.base_level_r = latest.level_r;
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+
+        // Decay meters and clear stale live telemetry when audio stream goes silent/idle.
+        if let Some(last) = self.last_telemetry_at
+            && last.elapsed() >= TELEMETRY_STALE_TIMEOUT
+        {
+            self.last_telemetry_at = None;
+            ui.incoming_audio_peer_id = None;
+            ui.live_latency_ms = None;
+            ui.latency_history_ms.clear();
+            ui.live_bitrate_bps = None;
+            ui.live_packet_loss_ratio = None;
+            ui.live_buffer_depth_ms = None;
+            for track in &mut ui.mixer_tracks {
+                if track.kind == AudioSourceKind::PhoneMicrophone {
+                    track.base_level_l = 0.0;
+                    track.base_level_r = 0.0;
+                }
+            }
+            return true;
+        }
+
+        changed
+    }
+}
+
+impl Drop for AudioBridge {
+    fn drop(&mut self) {
+        self.test_tone_enabled.store(false, Ordering::Release);
+        if let Some(stop) = self.standalone_tone_stop.take() {
+            stop.store(true, Ordering::Release);
+        }
+        if let Ok(mut guard) = self.quic_tx_slot.lock() {
+            *guard = None;
+        }
+        if let Some(transport) = self.transport.as_ref() {
+            transport.stop();
+        }
+        if let Some(mut mixer) = self.active_mixer.take() {
+            mixer.stop();
+        }
+        if let Ok(mut list) = self.master_sinks_slot.lock() {
+            for (_, sink) in list.drain(..) {
+                sink.stop();
+            }
+        }
+        if let Some(playback) = self.playback.as_ref() {
+            playback.stop();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FRAME_SAMPLES_INTERLEAVED, RemoteMixChannel, RemoteMixConsumerState};
+
+    #[test]
+    fn remote_mix_channel_prebuffers_and_fades_in_smoothly() {
+        let ch = RemoteMixChannel::new();
+        let mut state = RemoteMixConsumerState::default();
+        let frame = vec![0.5f32; FRAME_SAMPLES_INTERLEAVED];
+
+        // Push 3 frames (15 ms) -> below 20 ms pre-buffer threshold, should not emit yet.
+        for _ in 0..3 {
+            assert!(ch.push(&frame));
+        }
+        let mut out = vec![0.0f32; FRAME_SAMPLES_INTERLEAVED];
+        assert!(!ch.mix_next_frame(&mut out, &mut state));
+        assert!(out.iter().all(|&s| s == 0.0));
+
+        // 4th frame reaches 20 ms -> emits with smooth 2 ms fade-in starting at 0.0.
+        assert!(ch.push(&frame));
+        assert!(ch.mix_next_frame(&mut out, &mut state));
+        assert!(out[0].abs() < 1e-4, "expected fade-in start near 0.0");
+        assert!(
+            (out[FRAME_SAMPLES_INTERLEAVED - 1] - 0.5).abs() < 1e-4,
+            "expected steady 0.5 after 2 ms fade-in"
+        );
+        assert_eq!(ch.debug_stats().underruns, 0);
+    }
+
+    #[test]
+    fn remote_mix_channel_crossfades_high_water_trim_and_fades_out_on_underrun() {
+        let ch = RemoteMixChannel::new();
+        let mut state = RemoteMixConsumerState::default();
+
+        // Push 14 frames (70 ms > 60 ms high-water) of constant 0.4 signal -> triggers crossfade trim.
+        let frame = vec![0.4f32; FRAME_SAMPLES_INTERLEAVED];
+        for _ in 0..14 {
+            assert!(ch.push(&frame));
+        }
+        let mut out = vec![0.0f32; FRAME_SAMPLES_INTERLEAVED];
+        assert!(ch.mix_next_frame(&mut out, &mut state));
+        assert_eq!(ch.debug_stats().trims, 1);
+        assert!(ch.debug_stats().fill_ms <= 30);
+
+        // Drain remaining frames until underrun occurs, verifying smooth exponential decay.
+        let mut saw_underrun = false;
+        for _ in 0..10 {
+            out.fill(0.0);
+            if ch.mix_next_frame(&mut out, &mut state) && ch.debug_stats().underruns > 0 {
+                saw_underrun = true;
+                // Underrun decays smoothly toward zero rather than jumping discontinuously.
+                assert!(out[0] > out[FRAME_SAMPLES_INTERLEAVED - 1]);
+                break;
+            }
+        }
+        assert!(saw_underrun);
+        assert!(
+            state.buffering,
+            "full dry frame should re-engage 20 ms pre-buffer"
+        );
+    }
+}

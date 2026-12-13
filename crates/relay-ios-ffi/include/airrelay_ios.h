@@ -1,0 +1,95 @@
+#ifndef AIRRELAY_IOS_H
+#define AIRRELAY_IOS_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** Opaque handle owning the iOS AirRelay orchestration engine and QUIC/pairing workers. */
+typedef struct AirRelayIosHandle AirRelayIosHandle;
+
+/** Status codes returned by C-ABI calls. */
+enum AirRelayIosStatus {
+    AIRRELAY_IOS_OK = 0,
+    AIRRELAY_IOS_DROPPED_BACKPRESSURE = 1,
+    AIRRELAY_IOS_ERR_INVALID_ARG = -1,
+    AIRRELAY_IOS_ERR_STATE = -2,
+    AIRRELAY_IOS_ERR_LOCK_POISONED = -3,
+};
+
+/**
+ * Creates and starts an AirRelay iOS engine from a UTF-8 JSON configuration string.
+ * On failure returns NULL and, if `err_out` is non-NULL, writes an owned UTF-8 error message
+ * that must be freed with `airrelay_ios_free_string`.
+ */
+AirRelayIosHandle *airrelay_ios_create(const char *config_json, char **err_out);
+
+/** Stops all background workers and frees the handle. Safe to call with NULL. */
+void airrelay_ios_destroy(AirRelayIosHandle *handle);
+
+/** Frees any UTF-8 string previously returned by this library. Safe to call with NULL. */
+void airrelay_ios_free_string(char *ptr);
+
+/**
+ * Polls pairing, remote-control, and telemetry queues without blocking and returns an owned
+ * UTF-8 JSON snapshot (`IosCoreSnapshot`). Free with `airrelay_ios_free_string`.
+ */
+char *airrelay_ios_poll_snapshot_json(AirRelayIosHandle *handle);
+
+/**
+ * Feeds a Bonjour-discovered LAN peer (`host_ip`, `port`, and JSON map of TXT key/value strings)
+ * into the shared `relay-protocol` parser.
+ */
+int32_t airrelay_ios_upsert_discovered_peer(
+    AirRelayIosHandle *handle,
+    const char *host_ip,
+    uint16_t port,
+    const char *txt_records_json
+);
+
+/** Removes a previously discovered LAN peer when Bonjour reports it disappeared. */
+int32_t airrelay_ios_remove_discovered_peer(AirRelayIosHandle *handle, const char *device_id);
+
+/** Initiates first-time 6-digit numeric comparison pairing with a discovered peer. */
+int32_t airrelay_ios_begin_pairing(AirRelayIosHandle *handle, const char *device_id);
+
+/** Initiates first-time pairing directly against a manual `ip:port` address (mDNS fallback). */
+int32_t airrelay_ios_begin_manual_pairing(AirRelayIosHandle *handle, const char *address);
+
+/** Confirms the active 6-digit pairing code ("codes match"). */
+int32_t airrelay_ios_confirm_pairing(AirRelayIosHandle *handle);
+
+/** Rejects or cancels the active pairing attempt. */
+int32_t airrelay_ios_reject_pairing(AirRelayIosHandle *handle);
+
+/** Revokes an existing paired device and notifies the peer if reachable. */
+int32_t airrelay_ios_revoke_pairing(AirRelayIosHandle *handle, const char *device_id);
+
+/** Starts streaming 48 kHz stereo microphone frames over QUIC to a paired device. */
+int32_t airrelay_ios_start_mic_stream(AirRelayIosHandle *handle, const char *device_id);
+
+/** Stops any active outbound microphone QUIC stream. */
+int32_t airrelay_ios_stop_mic_stream(AirRelayIosHandle *handle);
+
+/** Updates target outbound audio bitrate in kbps (`0` = lossless PCM, `64/128/192/320` = Opus). */
+int32_t airrelay_ios_set_bitrate_kbps(AirRelayIosHandle *handle, uint16_t bitrate_kbps);
+
+/**
+ * Hot-path audio ingest for interleaved 48 kHz stereo `float` (`-1.0..=1.0`) microphone samples.
+ * Never blocks on network I/O or UI polling; drops excess frames on backpressure and returns
+ * `AIRRELAY_IOS_DROPPED_BACKPRESSURE`.
+ */
+int32_t airrelay_ios_push_audio_f32(
+    AirRelayIosHandle *handle,
+    const float *samples,
+    size_t sample_count
+);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* AIRRELAY_IOS_H */
