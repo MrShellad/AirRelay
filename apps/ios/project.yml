@@ -53,5 +53,6 @@ targets:
       - sdk: AudioToolbox.framework
       - sdk: AVFoundation.framework
       - sdk: AVKit.framework
+      - sdk: CallKit.framework
       - sdk: Network.framework
       - sdk: Security.framework

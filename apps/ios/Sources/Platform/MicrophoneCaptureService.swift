@@ -151,7 +151,6 @@ final class MicrophoneCaptureService {
     private var hardwareBufferMs: Double = 0
     private var preferredPortUID: String?
     private var preferredDataSourceID: Int?
-    private var interruptionObserver: NSObjectProtocol?
     private var routeChangeObserver: NSObjectProtocol?
 
     var onInterrupted: ((String) -> Void)?
@@ -641,23 +640,6 @@ final class MicrophoneCaptureService {
 
     private func installAudioSessionObservers() {
         let center = NotificationCenter.default
-        interruptionObserver = center.addObserver(
-            forName: AVAudioSession.interruptionNotification,
-            object: AVAudioSession.sharedInstance(),
-            queue: .main
-        ) { [weak self] notification in
-            guard let self else { return }
-            guard let userInfo = notification.userInfo,
-                  let rawType = userInfo[AVAudioSessionInterruptionTypeKey] as? UInt,
-                  let type = AVAudioSession.InterruptionType(rawValue: rawType) else {
-                return
-            }
-            if type == .began {
-                self.stop(deactivateSession: false)
-                self.onInterrupted?("系统中断了麦克风采集（例如来电或录音占用），已停止麦克风串流")
-            }
-        }
-
         routeChangeObserver = center.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: AVAudioSession.sharedInstance(),
@@ -679,10 +661,6 @@ final class MicrophoneCaptureService {
 
     private func removeAudioSessionObservers() {
         let center = NotificationCenter.default
-        if let interruptionObserver {
-            center.removeObserver(interruptionObserver)
-            self.interruptionObserver = nil
-        }
         if let routeChangeObserver {
             center.removeObserver(routeChangeObserver)
             self.routeChangeObserver = nil
