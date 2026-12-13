@@ -120,6 +120,16 @@ private func remoteIOInputCallback(
     return noErr
 }
 
+/// Session profile distinguishing full-power stereo media playback from duplex mic+playback.
+enum AudioSessionProfile: Equatable {
+    /// Pure `.playback` + `.default`: enables iPhone's full-power dual stereo speakers
+    /// (top + bottom Smart Amp loudness identical to Apple Music / YouTube) with zero mic activation.
+    case mediaPlayback
+    /// `.playAndRecord` + `.default` (NOT `.measurement`, which attenuates built-in speaker by ~18 dB):
+    /// enables simultaneous low-latency 48 kHz RemoteIO mic capture and loud speaker/earpiece output.
+    case duplexPlayAndRecord
+}
+
 /// Low-latency iOS microphone capture adapter built on CoreAudio `RemoteIO` AudioUnit.
 ///
 /// Why `RemoteIO` instead of `AVAudioEngine.installTap`:
@@ -151,29 +161,47 @@ final class MicrophoneCaptureService {
         stop(deactivateSession: false)
     }
 
-    /// Ensures the iOS audio session is configured for duplex low-latency 48 kHz audio
-    /// without redundantly calling `setCategory` on an active session (which would trigger
-    /// infinite `AVAudioSession.routeChangeNotification` feedback loops on iOS).
-    static func configureSharedDuplexAudioSession(
+    /// Configures the shared `AVAudioSession` for either full-power stereo media playback
+    /// (`.playback` + `.default`) or duplex mic+playback (`.playAndRecord` + `.default`).
+    ///
+    /// Why `.default` instead of `.measurement`:
+    /// - Apple's `.measurement` mode disables iPhone's speaker Smart Amp / loudness processing and
+    ///   attenuates built-in speaker output by ~15–20 dB.
+    /// - CoreAudio `RemoteIO` (unlike `VoiceProcessingIO`) does not apply VoIP AEC/noise-gate in
+    ///   `.default` mode, so microphone capture stays clean while speaker output remains loud.
+    static func configureAudioSession(
+        profile: AudioSessionProfile,
         activate: Bool,
         outputPreference: AudioOutputRoutePreference? = nil
     ) throws {
         let session = AVAudioSession.sharedInstance()
-        let desiredOptions: AVAudioSession.CategoryOptions = [
-            .allowBluetooth,
-            .allowBluetoothA2DP,
-            .defaultToSpeaker,
-            .mixWithOthers
-        ]
         do {
-            let needsCategoryUpdate =
-                session.category != .playAndRecord
-                || session.mode != .measurement
-                || !session.categoryOptions.contains(.allowBluetooth)
-                || !session.categoryOptions.contains(.allowBluetoothA2DP)
-                || !session.categoryOptions.contains(.defaultToSpeaker)
-            if needsCategoryUpdate {
-                try session.setCategory(.playAndRecord, mode: .measurement, options: desiredOptions)
+            switch profile {
+            case .mediaPlayback:
+                let desiredOptions: AVAudioSession.CategoryOptions = [.mixWithOthers]
+                let needsCategoryUpdate =
+                    session.category != .playback
+                    || session.mode != .default
+                    || !session.categoryOptions.contains(.mixWithOthers)
+                if needsCategoryUpdate {
+                    try session.setCategory(.playback, mode: .default, options: desiredOptions)
+                }
+            case .duplexPlayAndRecord:
+                let desiredOptions: AVAudioSession.CategoryOptions = [
+                    .allowBluetooth,
+                    .allowBluetoothA2DP,
+                    .defaultToSpeaker,
+                    .mixWithOthers
+                ]
+                let needsCategoryUpdate =
+                    session.category != .playAndRecord
+                    || session.mode != .default
+                    || !session.categoryOptions.contains(.allowBluetooth)
+                    || !session.categoryOptions.contains(.allowBluetoothA2DP)
+                    || !session.categoryOptions.contains(.defaultToSpeaker)
+                if needsCategoryUpdate {
+                    try session.setCategory(.playAndRecord, mode: .default, options: desiredOptions)
+                }
             }
             if abs(session.preferredSampleRate - targetSampleRate) > 1.0 {
                 try session.setPreferredSampleRate(targetSampleRate)
@@ -184,12 +212,24 @@ final class MicrophoneCaptureService {
             if activate {
                 try session.setActive(true, options: [])
             }
-            if let outputPreference {
+            if profile == .duplexPlayAndRecord, let outputPreference {
                 applyOutputRoutePreference(outputPreference)
             }
         } catch {
             throw MicrophoneCaptureError.audioSessionFailed(error.localizedDescription)
         }
+    }
+
+    /// Convenience wrapper ensuring duplex `.playAndRecord` + `.default` session configuration.
+    static func configureSharedDuplexAudioSession(
+        activate: Bool,
+        outputPreference: AudioOutputRoutePreference? = nil
+    ) throws {
+        try configureAudioSession(
+            profile: .duplexPlayAndRecord,
+            activate: activate,
+            outputPreference: outputPreference
+        )
     }
 
     /// Applies the user's output route preference idempotently (checks current port first so it
@@ -202,6 +242,7 @@ final class MicrophoneCaptureService {
         recheckExternalRoute: Bool = false
     ) {
         let session = AVAudioSession.sharedInstance()
+        guard session.category == .playAndRecord else { return }
         let currentPortType = session.currentRoute.outputs.first?.portType
 
         switch preference {
@@ -210,9 +251,6 @@ final class MicrophoneCaptureService {
                 try? session.overrideOutputAudioPort(.none)
             }
             let resolvedPortType = session.currentRoute.outputs.first?.portType
-            // In `.playAndRecord` + `.measurement` mode, iOS defaults built-in output to the quiet
-            // phone earpiece (`builtInReceiver`). Override to the loud loudspeaker ONLY when no
-            // external headphones / Bluetooth / USB audio device is active.
             if resolvedPortType == .builtInReceiver || resolvedPortType == nil {
                 try? session.overrideOutputAudioPort(.speaker)
             }
@@ -225,6 +263,25 @@ final class MicrophoneCaptureService {
                 try? session.overrideOutputAudioPort(.none)
             }
         }
+    }
+
+    /// Concise audio session summary for Status diagnostics and copied reports.
+    static func currentSessionSummary() -> String {
+        let session = AVAudioSession.sharedInstance()
+        let cat: String
+        switch session.category {
+        case .playback: cat = "Playback(立体声)"
+        case .playAndRecord: cat = "PlayAndRecord"
+        default: cat = session.category.rawValue
+        }
+        let mode: String
+        switch session.mode {
+        case .default: mode = "Default"
+        case .measurement: mode = "Measurement"
+        default: mode = session.mode.rawValue
+        }
+        let sysVol = Int((session.outputVolume * 100.0).rounded())
+        return "\(cat) · \(mode) · 系统音量 \(sysVol)%"
     }
 
     /// Returns the actual active iOS audio output route display name and SF Symbol.

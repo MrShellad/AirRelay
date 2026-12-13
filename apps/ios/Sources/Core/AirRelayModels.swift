@@ -17,6 +17,53 @@ struct IosCoreConfigPayload: Encodable {
     }
 }
 
+enum PeerDeviceKind: String, Equatable {
+    case windows
+    case android
+    case ios
+    case macos
+    case linux
+    case unknown
+
+    init(rawWireValue: String) {
+        switch rawWireValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "windows":
+            self = .windows
+        case "android":
+            self = .android
+        case "ios", "iphone", "ipad":
+            self = .ios
+        case "macos", "mac", "darwin":
+            self = .macos
+        case "linux":
+            self = .linux
+        default:
+            self = .unknown
+        }
+    }
+
+    var assetName: String {
+        switch self {
+        case .windows: return "DeviceWindowsLogo"
+        case .android: return "DeviceAndroidLogo"
+        case .ios, .macos: return "DeviceAppleLogo"
+        case .linux: return "DeviceLinuxLogo"
+        case .unknown: return "DeviceDesktop"
+        }
+    }
+
+    var displayLabel: String {
+        switch self {
+        case .windows: return "Windows"
+        case .android: return "Android"
+        case .ios: return "iOS"
+        case .macos: return "macOS"
+        case .linux: return "Linux"
+        case .unknown: return "局域网设备"
+        }
+    }
+}
+
 struct IosDiscoveredPeer: Decodable, Identifiable, Equatable {
     let deviceId: String
     let deviceName: String
@@ -29,6 +76,7 @@ struct IosDiscoveredPeer: Decodable, Identifiable, Equatable {
     let canReceiveAudio: Bool
 
     var id: String { deviceId }
+    var resolvedDeviceKind: PeerDeviceKind { PeerDeviceKind(rawWireValue: deviceKind) }
 
     enum CodingKeys: String, CodingKey {
         case deviceId = "device_id"
@@ -53,6 +101,7 @@ struct IosPairedDevice: Decodable, Identifiable, Equatable {
     let isStreamingTarget: Bool
 
     var id: String { deviceId }
+    var resolvedDeviceKind: PeerDeviceKind { PeerDeviceKind(rawWireValue: deviceKind) }
 
     enum CodingKeys: String, CodingKey {
         case deviceId = "device_id"
@@ -69,6 +118,7 @@ struct IosActivePairing: Decodable, Identifiable, Equatable {
     let pairingId: UInt64
     let peerDeviceId: String
     let peerName: String
+    let peerDeviceKind: String
     let peerAddress: String
     let codeGrouped: String
     let localConfirmed: Bool
@@ -76,11 +126,13 @@ struct IosActivePairing: Decodable, Identifiable, Equatable {
     let remainingSeconds: UInt64
 
     var id: UInt64 { pairingId }
+    var resolvedDeviceKind: PeerDeviceKind { PeerDeviceKind(rawWireValue: peerDeviceKind) }
 
     enum CodingKeys: String, CodingKey {
         case pairingId = "pairing_id"
         case peerDeviceId = "peer_device_id"
         case peerName = "peer_name"
+        case peerDeviceKind = "peer_device_kind"
         case peerAddress = "peer_address"
         case codeGrouped = "code_grouped"
         case localConfirmed = "local_confirmed"

@@ -33,6 +33,7 @@ final class AirRelayCoordinator: ObservableObject {
     @Published private(set) var selectedInputDeviceId: String?
     @Published private(set) var activeOutputDeviceName: String = "iPhone 外放扬声器"
     @Published private(set) var activeOutputDeviceSymbol: String = "speaker.wave.3.fill"
+    @Published private(set) var audioSessionSummary: String = "—"
     @Published private(set) var waveformHistory: [Float] = Array(repeating: 0, count: 32)
     @Published private(set) var eventLogs: [IosEventLogEntry] = []
 
@@ -87,6 +88,7 @@ final class AirRelayCoordinator: ObservableObject {
     private var isMicCapturing = false
     private var isPlaybackTransitioning = false
     private var desiredPlaybackRunning = false
+    private var pendingPlaybackRestart = false
     private var knownDiscoveredIds: Set<String> = []
     private var lastObservedPairingOutcome: String?
 
@@ -134,7 +136,7 @@ final class AirRelayCoordinator: ObservableObject {
             playbackMuted = defaults.bool(forKey: DefaultsKey.playbackMuted)
         }
         if defaults.object(forKey: DefaultsKey.playbackGainPercent) != nil {
-            playbackGainPercent = max(0.0, min(defaults.double(forKey: DefaultsKey.playbackGainPercent), 150.0))
+            playbackGainPercent = max(0.0, min(defaults.double(forKey: DefaultsKey.playbackGainPercent), 200.0))
         }
         if let rawOutput = defaults.string(forKey: DefaultsKey.outputRoutePreference),
            let parsedOutput = AudioOutputRoutePreference(rawValue: rawOutput) {
@@ -345,6 +347,7 @@ final class AirRelayCoordinator: ObservableObject {
         if isMicCapturing && !next.streaming.active {
             micCapture.stop(deactivateSession: !audioPlayback.isRunning)
             isMicCapturing = false
+            reconcilePlaybackSessionProfileIfNeeded()
             appendLog("远端或本机已终止音频推流")
         }
         if !next.streaming.active && testToneEnabled {
@@ -520,13 +523,46 @@ final class AirRelayCoordinator: ObservableObject {
         updateBitrate(enabled ? .hiresPcm24 : .losslessPcm)
     }
 
+    private var desiredAudioSessionProfile: AudioSessionProfile {
+        (isMicCapturing || outputRoutePreference == .receiver)
+            ? .duplexPlayAndRecord
+            : .mediaPlayback
+    }
+
     func updateOutputRoutePreference(_ preference: AudioOutputRoutePreference) {
         triggerHaptic(.light)
         outputRoutePreference = preference
         UserDefaults.standard.set(preference.rawValue, forKey: DefaultsKey.outputRoutePreference)
         let pref = preference
+        let targetProfile = desiredAudioSessionProfile
+
+        if audioPlayback.isRunning, let bridge {
+            let currentCategory = AVAudioSession.sharedInstance().category
+            let needsCategorySwitch =
+                (targetProfile == .mediaPlayback && currentCategory != .playback)
+                || (targetProfile == .duplexPlayAndRecord && currentCategory != .playAndRecord)
+            if needsCategorySwitch {
+                syncPlaybackEngineAsync(wantEnabled: true, bridge: bridge, forceRestart: true)
+                appendLog("输出路由策略已切换为：\(pref.title)（自动切换音频会话）")
+                return
+            }
+        }
+
         audioControlQueue.async { [weak self] in
-            MicrophoneCaptureService.applyOutputRoutePreference(pref, recheckExternalRoute: true)
+            if targetProfile == .duplexPlayAndRecord {
+                try? MicrophoneCaptureService.configureAudioSession(
+                    profile: .duplexPlayAndRecord,
+                    activate: false,
+                    outputPreference: nil
+                )
+                MicrophoneCaptureService.applyOutputRoutePreference(pref, recheckExternalRoute: true)
+            } else {
+                try? MicrophoneCaptureService.configureAudioSession(
+                    profile: .mediaPlayback,
+                    activate: false,
+                    outputPreference: nil
+                )
+            }
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.refreshActiveOutputRoute()
@@ -542,6 +578,10 @@ final class AirRelayCoordinator: ObservableObject {
         }
         if activeOutputDeviceSymbol != info.symbolName {
             activeOutputDeviceSymbol = info.symbolName
+        }
+        let summary = MicrophoneCaptureService.currentSessionSummary()
+        if audioSessionSummary != summary {
+            audioSessionSummary = summary
         }
     }
 
@@ -559,7 +599,34 @@ final class AirRelayCoordinator: ObservableObject {
         micEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: DefaultsKey.micEnabled)
         micCapture.setMuted(!enabled)
-        appendLog(enabled ? "麦克风采集通道已开启" : "麦克风采集已静音")
+
+        if snapshot?.streaming.active == true && !testToneEnabled {
+            if !enabled && isMicCapturing {
+                micCapture.stop(deactivateSession: !audioPlayback.isRunning)
+                isMicCapturing = false
+                captureDiagnostics = .idle
+                reconcilePlaybackSessionProfileIfNeeded()
+                appendLog("麦克风采集已关闭，PC 监听切回全功率立体声播放模式")
+                return
+            } else if enabled && !isMicCapturing, let bridge {
+                do {
+                    try micCapture.start(outputPreference: outputRoutePreference) { samplesPtr, sampleCount in
+                        bridge.pushInterleavedAudio(samples: samplesPtr, sampleCount: sampleCount)
+                    }
+                    isMicCapturing = true
+                    reconcilePlaybackSessionProfileIfNeeded()
+                    refreshActiveOutputRoute()
+                    appendLog("麦克风采集通道已重新开启")
+                    return
+                } catch {
+                    bannerError = error.localizedDescription
+                    appendLog("重启麦克风失败：\(error.localizedDescription)", isWarning: true)
+                    return
+                }
+            }
+        }
+
+        appendLog(enabled ? "麦克风采集通道已开启" : "麦克风采集已关闭")
     }
 
     func updateMicGainPercent(_ value: Double) {
@@ -626,7 +693,7 @@ final class AirRelayCoordinator: ObservableObject {
     }
 
     func updatePlaybackGainPercent(_ value: Double) {
-        let clamped = max(0.0, min(value, 150.0))
+        let clamped = max(0.0, min(value, 200.0))
         playbackGainPercent = clamped
         UserDefaults.standard.set(clamped, forKey: DefaultsKey.playbackGainPercent)
         bridge?.setPlaybackGain(Float(clamped / 100.0))
@@ -640,13 +707,36 @@ final class AirRelayCoordinator: ObservableObject {
         }
     }
 
-    private func syncPlaybackEngineAsync(wantEnabled: Bool, bridge: AirRelayCoreBridge) {
+    /// Re-binds the active PC audio output unit when switching between full-power `.playback`
+    /// stereo media mode and `.playAndRecord` duplex mode so iPhone speaker volume upgrades cleanly.
+    private func reconcilePlaybackSessionProfileIfNeeded() {
+        guard audioPlayback.isRunning, let bridge else { return }
+        let targetProfile = desiredAudioSessionProfile
+        let currentCategory = AVAudioSession.sharedInstance().category
+        let needsSwitch =
+            (targetProfile == .mediaPlayback && currentCategory != .playback)
+            || (targetProfile == .duplexPlayAndRecord && currentCategory != .playAndRecord)
+        if needsSwitch {
+            syncPlaybackEngineAsync(wantEnabled: true, bridge: bridge, forceRestart: true)
+        }
+    }
+
+    private func syncPlaybackEngineAsync(
+        wantEnabled: Bool,
+        bridge: AirRelayCoreBridge,
+        forceRestart: Bool = false
+    ) {
         desiredPlaybackRunning = wantEnabled
+        if forceRestart && wantEnabled {
+            pendingPlaybackRestart = true
+        }
         guard !isPlaybackTransitioning else { return }
         isPlaybackTransitioning = true
+        pendingPlaybackRestart = false
 
         let playback = audioPlayback
         let shouldDeactivate = !isMicCapturing
+        let sessionProfile = desiredAudioSessionProfile
         let outputPref = outputRoutePreference
         let pullHandler = Self.makePlaybackPullHandler(bridge: bridge)
 
@@ -656,7 +746,11 @@ final class AirRelayCoordinator: ObservableObject {
             if wantEnabled {
                 let startTs = CFAbsoluteTimeGetCurrent()
                 do {
-                    try playback.start(outputPreference: outputPref, pullSamples: pullHandler)
+                    try playback.start(
+                        sessionProfile: sessionProfile,
+                        outputPreference: outputPref,
+                        pullSamples: pullHandler
+                    )
                     elapsedMs = Int((CFAbsoluteTimeGetCurrent() - startTs) * 1000.0)
                 } catch {
                     errorMessage = error.localizedDescription
@@ -676,14 +770,19 @@ final class AirRelayCoordinator: ObservableObject {
                     bridge.setPlaybackEnabled(false)
                     self.appendLog("启动 PC 音频播放失败：\(errorMessage)", isWarning: true)
                 } else if wantEnabled {
-                    self.appendLog("PC 音频播放已就绪（\(self.activeOutputDeviceName)，耗时 \(elapsedMs) ms）")
+                    let modeTag = sessionProfile == .mediaPlayback ? "全功率立体声" : "双向低延迟"
+                    self.appendLog("PC 音频播放已就绪（\(modeTag) · \(self.activeOutputDeviceName)，耗时 \(elapsedMs) ms）")
                 } else {
                     self.appendLog("PC 音频播放已停止")
                 }
 
-                // Reconcile if user toggled again while the previous audio-unit transition was in flight.
-                if self.desiredPlaybackRunning != playback.isRunning, errorMessage == nil {
-                    self.syncPlaybackEngineAsync(wantEnabled: self.desiredPlaybackRunning, bridge: bridge)
+                // Reconcile if user toggled or switched session profile while the previous transition was in flight.
+                if errorMessage == nil {
+                    if self.desiredPlaybackRunning != playback.isRunning {
+                        self.syncPlaybackEngineAsync(wantEnabled: self.desiredPlaybackRunning, bridge: bridge)
+                    } else if self.pendingPlaybackRestart && self.desiredPlaybackRunning {
+                        self.syncPlaybackEngineAsync(wantEnabled: true, bridge: bridge, forceRestart: true)
+                    }
                 }
                 self.pollTick()
             }
@@ -740,21 +839,27 @@ final class AirRelayCoordinator: ObservableObject {
             if isMicCapturing {
                 micCapture.stop(deactivateSession: !audioPlayback.isRunning)
                 isMicCapturing = false
+                reconcilePlaybackSessionProfileIfNeeded()
             }
             bridge.setTestToneEnabled(true)
             appendLog("已切换为 440Hz 纯音调试源")
         } else {
             bridge.setTestToneEnabled(false)
-            do {
-                try micCapture.start(outputPreference: outputRoutePreference) { samplesPtr, sampleCount in
-                    bridge.pushInterleavedAudio(samples: samplesPtr, sampleCount: sampleCount)
+            if micEnabled {
+                do {
+                    try micCapture.start(outputPreference: outputRoutePreference) { samplesPtr, sampleCount in
+                        bridge.pushInterleavedAudio(samples: samplesPtr, sampleCount: sampleCount)
+                    }
+                    isMicCapturing = true
+                    reconcilePlaybackSessionProfileIfNeeded()
+                    refreshActiveOutputRoute()
+                    appendLog("已恢复 RemoteIO 硬件麦克风采集")
+                } catch {
+                    bannerError = error.localizedDescription
+                    appendLog("恢复麦克风失败：\(error.localizedDescription)", isWarning: true)
                 }
-                isMicCapturing = true
-                refreshActiveOutputRoute()
-                appendLog("已恢复 RemoteIO 硬件麦克风采集")
-            } catch {
-                bannerError = error.localizedDescription
-                appendLog("恢复麦克风失败：\(error.localizedDescription)", isWarning: true)
+            } else {
+                appendLog("已关闭 440Hz 纯音调试源")
             }
         }
         pollTick()
@@ -782,10 +887,15 @@ final class AirRelayCoordinator: ObservableObject {
             try bridge.startMicStream(deviceId: deviceId)
             micCapture.setInputGain(Float(micGainPercent / 100.0))
             micCapture.setMuted(!micEnabled)
-            try micCapture.start(outputPreference: outputRoutePreference) { samplesPtr, sampleCount in
-                bridge.pushInterleavedAudio(samples: samplesPtr, sampleCount: sampleCount)
+            if micEnabled {
+                try micCapture.start(outputPreference: outputRoutePreference) { samplesPtr, sampleCount in
+                    bridge.pushInterleavedAudio(samples: samplesPtr, sampleCount: sampleCount)
+                }
+                isMicCapturing = true
+                reconcilePlaybackSessionProfileIfNeeded()
+            } else {
+                isMicCapturing = false
             }
-            isMicCapturing = true
             refreshActiveOutputRoute()
             let mode = encryptedTransport ? "QUIC 加密" : "局域网 UDP 直连"
             let targetName = snapshot?.pairedDevices.first(where: { $0.deviceId == deviceId })?.displayName ?? deviceId
@@ -794,6 +904,7 @@ final class AirRelayCoordinator: ObservableObject {
         } catch {
             micCapture.stop(deactivateSession: !audioPlayback.isRunning)
             isMicCapturing = false
+            reconcilePlaybackSessionProfileIfNeeded()
             bridge.stopMicStream()
             pollTick()
             bannerError = error.localizedDescription
@@ -806,6 +917,7 @@ final class AirRelayCoordinator: ObservableObject {
         micCapture.stop(deactivateSession: !audioPlayback.isRunning)
         isMicCapturing = false
         captureDiagnostics = .idle
+        reconcilePlaybackSessionProfileIfNeeded()
         bridge?.stopMicStream()
         appendLog("已停止实时音频推流")
         pollTick()
@@ -846,6 +958,7 @@ final class AirRelayCoordinator: ObservableObject {
         Capture: \(cap.backend) | HW \(Int(cap.hardwareSampleRateHz)) Hz / \(String(format: "%.2f", cap.hardwareBufferMs)) ms
         CaptureCB: \(cap.callbackCount) | LastFrames: \(cap.lastFrameCount) | AvgInterval: \(String(format: "%.2f", cap.avgCallbackIntervalMs)) ms | RenderErr: \(cap.renderErrors)
         Playback: enabled=\(r.enabled) active=\(r.active) running=\(pb.running) startMs=\(pb.startDurationMs) output=\(activeOutputDeviceName) (\(outputRoutePreference.title))
+        AudioSession: \(MicrophoneCaptureService.currentSessionSummary())
         PlaybackCB: \(pb.callbackCount) | NonSilent: \(pb.nonSilentCallbacks) | LastFrames: \(pb.lastFrameCount) | BufMs: \(r.bufferDepthMs) | RxPkts: \(r.packetsReceived) | Overflows: \(r.overflowDrops)
         MainThread: pollMs=\(String(format: "%.2f", lastPollDurationMs)) | routeChanges=\(routeChangeCount)
         """

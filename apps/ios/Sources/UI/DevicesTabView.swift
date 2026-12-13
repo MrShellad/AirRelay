@@ -41,14 +41,14 @@ struct DevicesTabView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 10) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(Color.accentColor.opacity(0.16))
-                                Image(systemName: "desktopcomputer")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(Color.accentColor)
-                            }
-                            .frame(width: 36, height: 36)
+                            DeviceKindIconView(
+                                kind: target.resolvedDeviceKind,
+                                boxSize: 36,
+                                iconSize: 18,
+                                cornerRadius: 10,
+                                foreground: Color.accentColor,
+                                background: Color.accentColor.opacity(0.16)
+                            )
 
                             Text(target.displayName)
                                 .font(.headline)
@@ -66,7 +66,7 @@ struct DevicesTabView: View {
                             .background(Color.red.opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                         }
 
-                        Text("\(target.address) · \(target.transportBadge)")
+                        Text("\(target.resolvedDeviceKind.displayLabel) · \(target.address) · \(target.transportBadge)")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .padding(.leading, 46)
@@ -139,14 +139,14 @@ struct DevicesTabView: View {
                             } label: {
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 10) {
-                                        ZStack {
-                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                                .fill(isSelected ? Color.accentColor.opacity(0.16) : Color(.tertiarySystemFill))
-                                            Image(systemName: device.deviceKind == "macos" ? "laptopcomputer" : "desktopcomputer")
-                                                .font(.system(size: 14, weight: .medium))
-                                                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                                        }
-                                        .frame(width: 32, height: 32)
+                                        DeviceKindIconView(
+                                            kind: device.resolvedDeviceKind,
+                                            boxSize: 32,
+                                            iconSize: 16,
+                                            cornerRadius: 9,
+                                            foreground: isSelected ? Color.accentColor : Color.secondary,
+                                            background: isSelected ? Color.accentColor.opacity(0.16) : Color(.tertiarySystemFill)
+                                        )
 
                                         Circle()
                                             .fill(device.online ? Color.green : Color.secondary.opacity(0.4))
@@ -166,7 +166,7 @@ struct DevicesTabView: View {
                                         )
                                     }
 
-                                    Text("\(device.address) · \(device.transportBadge)")
+                                    Text("\(device.resolvedDeviceKind.displayLabel) · \(device.address) · \(device.transportBadge)")
                                         .font(.caption2.monospacedDigit())
                                         .foregroundStyle(.secondary)
                                         .padding(.leading, 42)
@@ -224,14 +224,14 @@ struct DevicesTabView: View {
                         ForEach(Array(unpaired.enumerated()), id: \.element.id) { index, peer in
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 10) {
-                                    ZStack {
-                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                            .fill(Color(.tertiarySystemFill))
-                                        Image(systemName: peer.deviceKind == "windows" ? "pc" : "laptopcomputer")
-                                            .font(.system(size: 14, weight: .medium))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .frame(width: 32, height: 32)
+                                    DeviceKindIconView(
+                                        kind: peer.resolvedDeviceKind,
+                                        boxSize: 32,
+                                        iconSize: 16,
+                                        cornerRadius: 9,
+                                        foreground: Color.secondary,
+                                        background: Color(.tertiarySystemFill)
+                                    )
 
                                     Text(peer.deviceName)
                                         .font(.subheadline.weight(.semibold))
@@ -257,7 +257,7 @@ struct DevicesTabView: View {
                                     }
                                 }
 
-                                Text("\(peer.address) · \(peer.transportBadge) · v\(peer.protocolVersion)")
+                                Text("\(peer.resolvedDeviceKind.displayLabel) · \(peer.address) · \(peer.transportBadge) · v\(peer.protocolVersion)")
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(.secondary)
                                     .padding(.leading, 42)

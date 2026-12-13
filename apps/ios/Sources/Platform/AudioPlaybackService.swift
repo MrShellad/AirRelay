@@ -26,6 +26,7 @@ protocol AudioReceivePlaybackPort: AnyObject {
     var isRunning: Bool { get }
     func diagnosticsSnapshot() -> AudioPlaybackDiagnostics
     func start(
+        sessionProfile: AudioSessionProfile,
         outputPreference: AudioOutputRoutePreference,
         pullSamples: @escaping PullSamplesHandler
     ) throws
@@ -125,12 +126,14 @@ final class AudioPlaybackService: AudioReceivePlaybackPort {
     }
 
     func start(
+        sessionProfile: AudioSessionProfile,
         outputPreference: AudioOutputRoutePreference,
         pullSamples: @escaping PullSamplesHandler
     ) throws {
         let startTime = CFAbsoluteTimeGetCurrent()
         stop(deactivateSession: false)
-        try MicrophoneCaptureService.configureSharedDuplexAudioSession(
+        try MicrophoneCaptureService.configureAudioSession(
+            profile: sessionProfile,
             activate: true,
             outputPreference: outputPreference
         )

@@ -143,6 +143,11 @@ struct StatusTabView: View {
                     )
                     HIGCardDivider().padding(.leading, 16)
                     diagnosticRow(
+                        title: "音频会话 / 系统音量",
+                        value: coordinator.audioSessionSummary
+                    )
+                    HIGCardDivider().padding(.leading, 16)
+                    diagnosticRow(
                         title: "主线程轮询 / 路由变更次数",
                         value: "\(String(format: "%.1f", coordinator.lastPollDurationMs)) ms / \(coordinator.routeChangeCount)"
                     )

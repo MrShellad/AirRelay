@@ -25,14 +25,14 @@ struct StreamTabView: View {
             HIGCard(padding: 14) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 10) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(Color.accentColor.opacity(0.16))
-                            Image(systemName: "desktopcomputer")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(Color.accentColor)
-                        }
-                        .frame(width: 24, height: 24)
+                        DeviceKindIconView(
+                            kind: coordinator.selectedTargetDevice?.resolvedDeviceKind ?? .unknown,
+                            boxSize: 24,
+                            iconSize: 13,
+                            cornerRadius: 7,
+                            foreground: Color.accentColor,
+                            background: Color.accentColor.opacity(0.16)
+                        )
 
                         Text("当前推送目标")
                             .font(.caption.weight(.medium))
@@ -77,129 +77,137 @@ struct StreamTabView: View {
 
     private func microphoneCard(streaming: IosStreamingStatus) -> some View {
         HIGCard {
-            VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 12) {
-                        Text("高精度无线麦克风")
-                            .font(.headline)
+                        HStack(spacing: 8) {
+                            Image(systemName: coordinator.micEnabled ? "mic.fill" : "mic.slash")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(coordinator.micEnabled ? Color.accentColor : Color.secondary)
+                            Text("高精度无线麦克风")
+                                .font(.headline)
+                        }
                         Spacer()
                         Toggle("", isOn: Binding(
                             get: { coordinator.micEnabled },
-                            set: { coordinator.updateMicEnabled($0) }
+                            set: { enabled in
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    coordinator.updateMicEnabled(enabled)
+                                }
+                            }
                         ))
                         .labelsHidden()
                         .tint(.green)
                     }
 
                     HStack(spacing: 8) {
-                        Text("48kHz / 5ms RemoteIO 直通电脑混音台")
+                        Text(micSubtitle(streaming: streaming))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                         Spacer()
-                        Text(coordinator.currentMicDbText)
-                            .font(.caption2.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(streaming.active && coordinator.micEnabled ? Color.cyan : Color.secondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        if coordinator.micEnabled {
+                            Text(coordinator.currentMicDbText)
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(streaming.active ? Color.cyan : Color.secondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
                     }
                 }
 
-                // Hardware Microphone Input Selector (Built-in capsules / AirPods / USB-C mics)
-                HStack(spacing: 10) {
-                    Image(systemName: "mic.badge.plus")
-                        .font(.subheadline)
-                        .foregroundStyle(Color.accentColor)
-                    Text("输入麦克风")
-                        .font(.subheadline.weight(.medium))
-                    Spacer()
+                if coordinator.micEnabled {
+                    VStack(alignment: .leading, spacing: 12) {
+                        // Hardware Microphone Input Selector (Built-in capsules / AirPods / USB-C mics)
+                        HStack(spacing: 10) {
+                            Image(systemName: "mic.badge.plus")
+                                .font(.subheadline)
+                                .foregroundStyle(Color.accentColor)
+                            Text("输入麦克风")
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
 
-                    Menu {
-                        if coordinator.availableInputDevices.isEmpty {
-                            Text("未检测到可选麦克风")
-                        } else {
-                            ForEach(coordinator.availableInputDevices) { option in
-                                Button {
-                                    coordinator.selectInputDevice(option)
-                                } label: {
-                                    Label(
-                                        option.name,
-                                        systemImage: coordinator.selectedInputDeviceId == option.id
-                                            ? "checkmark"
-                                            : option.symbolName
-                                    )
+                            Menu {
+                                if coordinator.availableInputDevices.isEmpty {
+                                    Text("未检测到可选麦克风")
+                                } else {
+                                    ForEach(coordinator.availableInputDevices) { option in
+                                        Button {
+                                            coordinator.selectInputDevice(option)
+                                        } label: {
+                                            Label(
+                                                option.name,
+                                                systemImage: coordinator.selectedInputDeviceId == option.id
+                                                    ? "checkmark"
+                                                    : option.symbolName
+                                            )
+                                        }
+                                    }
                                 }
+                                Divider()
+                                Button {
+                                    coordinator.refreshInputDevices()
+                                } label: {
+                                    Label("刷新麦克风列表", systemImage: "arrow.clockwise")
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(coordinator.selectedInputDeviceName)
+                                        .font(.caption.weight(.semibold))
+                                        .lineLimit(1)
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.system(size: 10, weight: .semibold))
+                                }
+                                .foregroundStyle(Color.accentColor)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             }
                         }
-                        Divider()
-                        Button {
-                            coordinator.refreshInputDevices()
-                        } label: {
-                            Label("刷新麦克风列表", systemImage: "arrow.clockwise")
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(coordinator.selectedInputDeviceName)
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(1)
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 10, weight: .semibold))
-                        }
-                        .foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-                }
 
-                AudioLevelMeterView(
-                    history: coordinator.waveformHistory,
-                    levelL: streaming.levelL,
-                    levelR: streaming.levelR,
-                    isActive: streaming.active && (coordinator.micEnabled || coordinator.testToneEnabled)
-                )
+                        AudioLevelMeterView(
+                            history: coordinator.waveformHistory,
+                            levelL: streaming.levelL,
+                            levelR: streaming.levelR,
+                            isActive: streaming.active && coordinator.micEnabled
+                        )
 
-                VStack(spacing: 6) {
-                    HStack {
-                        Text("输入增益调节")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text("\(Int(coordinator.micGainPercent))% (\(coordinator.micGainDbText))")
-                            .font(.caption.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(Color.accentColor)
-                    }
+                        VStack(spacing: 6) {
+                            HStack {
+                                Text("输入增益调节")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("\(Int(coordinator.micGainPercent))% (\(coordinator.micGainDbText))")
+                                    .font(.caption.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(Color.accentColor)
+                            }
 
-                    Slider(
-                        value: Binding(
-                            get: { coordinator.micGainPercent },
-                            set: { coordinator.updateMicGainPercent($0) }
-                        ),
-                        in: 0...150,
-                        step: 5
-                    )
-                    .tint(Color.accentColor)
-                }
-
-                if streaming.active {
-                    HIGCardDivider()
-                    Toggle(isOn: Binding(
-                        get: { coordinator.testToneEnabled },
-                        set: { coordinator.updateTestToneEnabled($0) }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("440Hz 纯音调试源")
-                                .font(.subheadline.weight(.medium))
-                            Text("临时替代麦克风发送纯正弦波，用于快速排查采集与链路问题")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                            Slider(
+                                value: Binding(
+                                    get: { coordinator.micGainPercent },
+                                    set: { coordinator.updateMicGainPercent($0) }
+                                ),
+                                in: 0...150,
+                                step: 5
+                            )
+                            .tint(Color.accentColor)
                         }
                     }
-                    .tint(.cyan)
                 }
             }
         }
+    }
+
+    private func micSubtitle(streaming: IosStreamingStatus) -> String {
+        if !coordinator.micEnabled {
+            return "开启后将本机麦克风 48kHz / 5ms 实时推流至电脑混音台"
+        }
+        if streaming.active {
+            return "正在采集 · 48kHz / 5ms RemoteIO 直通电脑混音台"
+        }
+        return "48kHz / 5ms RemoteIO 直通电脑混音台"
     }
 
     private func pcAudioReceiveCard(receiving: IosReceivingStatus) -> some View {
@@ -217,7 +225,11 @@ struct StreamTabView: View {
                         Spacer()
                         Toggle("", isOn: Binding(
                             get: { coordinator.playbackEnabled },
-                            set: { coordinator.updatePlaybackEnabled($0) }
+                            set: { enabled in
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    coordinator.updatePlaybackEnabled(enabled)
+                                }
+                            }
                         ))
                         .labelsHidden()
                         .tint(.green)
@@ -316,7 +328,7 @@ struct StreamTabView: View {
                                         get: { coordinator.playbackGainPercent },
                                         set: { coordinator.updatePlaybackGainPercent($0) }
                                     ),
-                                    in: 0...150,
+                                    in: 0...200,
                                     step: 5
                                 )
                                 .tint(.cyan)

@@ -102,3 +102,27 @@ struct HIGCardDivider: View {
             .frame(height: 0.5)
     }
 }
+
+/// Centralized Phosphor vector device-kind icon badge (matches desktop OS/platform iconography).
+struct DeviceKindIconView: View {
+    let kind: PeerDeviceKind
+    var boxSize: CGFloat = 32
+    var iconSize: CGFloat = 16
+    var cornerRadius: CGFloat = 9
+    var foreground: Color = .secondary
+    var background: Color = Color(.tertiarySystemFill)
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(background)
+            Image(kind.assetName)
+                .renderingMode(.template)
+                .resizable()
+                .scaledToFit()
+                .frame(width: iconSize, height: iconSize)
+                .foregroundStyle(foreground)
+        }
+        .frame(width: boxSize, height: boxSize)
+    }
+}

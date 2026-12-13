@@ -439,6 +439,7 @@ pub struct IosActivePairingView {
     pub pairing_id: u64,
     pub peer_device_id: String,
     pub peer_name: String,
+    pub peer_device_kind: String,
     pub peer_address: String,
     pub code_grouped: String,
     pub local_confirmed: bool,
@@ -1311,10 +1312,14 @@ impl IosAudioEngine {
             .map(|rec| {
                 let id_str = rec.device_id.as_str();
                 let online_peer = self.discovered.get(id_str);
+                let effective_kind = online_peer
+                    .map(|p| p.device_kind)
+                    .filter(|kind| *kind != DeviceKind::Unknown)
+                    .unwrap_or(rec.device_kind);
                 IosPairedDeviceView {
                     device_id: id_str.to_string(),
                     display_name: rec.display_name().to_string(),
-                    device_kind: rec.device_kind.as_txt_value().to_string(),
+                    device_kind: effective_kind.as_txt_value().to_string(),
                     address: online_peer
                         .map(|p| p.address.to_string())
                         .unwrap_or_else(|| rec.address.clone()),
@@ -1334,6 +1339,7 @@ impl IosAudioEngine {
                 pairing_id: active.pairing_id.0,
                 peer_device_id: active.target.device_id.as_str().to_string(),
                 peer_name: active.target.device_name.clone(),
+                peer_device_kind: active.target.device_kind.as_txt_value().to_string(),
                 peer_address: active.target.address.clone(),
                 code_grouped: active.code.display_grouped(),
                 local_confirmed: active.local_confirmed,

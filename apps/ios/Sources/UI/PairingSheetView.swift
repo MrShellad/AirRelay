@@ -11,14 +11,19 @@ struct PairingSheetView: View {
             VStack(spacing: 24) {
                 Spacer()
 
-                Image(systemName: "lock.shield.fill")
-                    .font(.system(size: 52))
-                    .foregroundStyle(.tint)
+                DeviceKindIconView(
+                    kind: pairing.resolvedDeviceKind,
+                    boxSize: 64,
+                    iconSize: 32,
+                    cornerRadius: 18,
+                    foreground: Color.accentColor,
+                    background: Color.accentColor.opacity(0.16)
+                )
 
                 VStack(spacing: 8) {
                     Text("核对配对验证码")
                         .font(.title2.bold())
-                    Text("请确认「\(pairing.peerName)」屏幕上显示了相同的 6 位数字")
+                    Text("请确认 \(pairing.resolvedDeviceKind.displayLabel) 设备「\(pairing.peerName)」屏幕上显示了相同的 6 位数字")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
