@@ -207,14 +207,14 @@ struct IosStreamingStatus: Decodable, Equatable {
         let modeLabel = encryptedTransport ? "QUIC 加密" : "局域网直连"
         switch status {
         case "idle":
-            return "未推流"
+            return "未串流"
         case "connecting":
             return encryptedTransport ? "正在建立 QUIC 加密连接..." : "正在建立局域网连接..."
         case "connected":
             if let codec {
-                return "正在推流（\(codec) · \(modeLabel)）"
+                return "正在串流（\(codec) · \(modeLabel)）"
             }
-            return "正在推流（\(modeLabel)）"
+            return "正在串流（\(modeLabel)）"
         case "reconnecting":
             if let attempt = reconnectAttempt {
                 return "网络波动，正在第 \(attempt) 次重连..."
@@ -413,7 +413,7 @@ enum AppTab: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .stream: return "推流"
+        case .stream: return "串流"
         case .devices: return "设备"
         case .status: return "状态"
         case .settings: return "设置"

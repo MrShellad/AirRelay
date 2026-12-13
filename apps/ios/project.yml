@@ -36,7 +36,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         UIBackgroundModes:
           - audio
-        NSMicrophoneUsageDescription: "AirRelay 需要访问麦克风，以将本机语音低延迟推流至已配对的电脑。"
+        NSMicrophoneUsageDescription: "AirRelay 需要访问麦克风，以将本机语音低延迟串流至已配对的设备。"
         NSLocalNetworkUsageDescription: "AirRelay 需要访问本地网络，用于在局域网内发现、配对并向电脑传输实时音频。"
         NSBonjourServices:
           - _airrelay._udp

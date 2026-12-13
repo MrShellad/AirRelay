@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Tab 1: Stream ("推流") — target summary, wireless mic (with hardware input selector),
-/// PC-to-iPhone receive playback card, and primary stream button.
+/// Tab 1: Stream ("串流") — target summary, wireless mic (with hardware input selector),
+/// PC-to-iPhone receive playback card, and master stream switch.
 struct StreamTabView: View {
     @ObservedObject var coordinator: AirRelayCoordinator
 
@@ -9,12 +9,12 @@ struct StreamTabView: View {
         let streaming = coordinator.snapshot?.streaming ?? .empty
         let receiving = coordinator.snapshot?.receiving ?? .empty
 
-        VStack(spacing: 14) {
+        VStack(spacing: 16) {
             targetSummaryCard
             microphoneCard(streaming: streaming)
             pcAudioReceiveCard(receiving: receiving)
             pipelineSummaryStrip(streaming: streaming)
-            primaryStreamButton(streaming: streaming)
+            primaryStreamButton
         }
     }
 
@@ -22,8 +22,8 @@ struct StreamTabView: View {
         Button {
             coordinator.currentTab = .devices
         } label: {
-            HIGCard(padding: 14) {
-                VStack(alignment: .leading, spacing: 6) {
+            HIGCard(padding: 16) {
+                VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 10) {
                         DeviceKindIconView(
                             kind: coordinator.selectedTargetDevice?.resolvedDeviceKind ?? .unknown,
@@ -34,7 +34,7 @@ struct StreamTabView: View {
                             background: Color.accentColor.opacity(0.16)
                         )
 
-                        Text("当前推送目标")
+                        Text("当前串流目标")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
 
@@ -48,7 +48,7 @@ struct StreamTabView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Color.accentColor)
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
+                        .padding(.vertical, 5)
                         .background(Color(.tertiarySystemFill), in: Capsule())
                     }
 
@@ -64,9 +64,10 @@ struct StreamTabView: View {
                         }
                         .padding(.leading, 34)
                     } else {
-                        Text("尚未配对接收端电脑，点击前往「设备」页完成配对")
+                        Text("尚未配对目标设备，点击前往「设备」页完成配对")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
+                            .lineSpacing(3)
                             .padding(.leading, 34)
                     }
                 }
@@ -77,8 +78,8 @@ struct StreamTabView: View {
 
     private func microphoneCard(streaming: IosStreamingStatus) -> some View {
         HIGCard {
-            VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 12) {
                         HStack(spacing: 8) {
                             Image(systemName: coordinator.micEnabled ? "mic.fill" : "mic.slash")
@@ -104,21 +105,22 @@ struct StreamTabView: View {
                         Text(micSubtitle(streaming: streaming))
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .lineSpacing(3)
+                            .lineLimit(2)
                         Spacer()
                         if coordinator.micEnabled {
                             Text(coordinator.currentMicDbText)
                                 .font(.caption2.monospacedDigit().weight(.semibold))
                                 .foregroundStyle(streaming.active ? Color.cyan : Color.secondary)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
                                 .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
                     }
                 }
 
                 if coordinator.micEnabled {
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 16) {
                         // Hardware Microphone Input Selector (Built-in capsules / AirPods / USB-C mics)
                         HStack(spacing: 10) {
                             Image(systemName: "mic.badge.plus")
@@ -161,7 +163,7 @@ struct StreamTabView: View {
                                 }
                                 .foregroundStyle(Color.accentColor)
                                 .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
+                                .padding(.vertical, 7)
                                 .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             }
                         }
@@ -170,10 +172,10 @@ struct StreamTabView: View {
                             history: coordinator.waveformHistory,
                             levelL: streaming.levelL,
                             levelR: streaming.levelR,
-                            isActive: streaming.active && coordinator.micEnabled
+                            isActive: coordinator.isSessionActive && streaming.active && coordinator.micEnabled
                         )
 
-                        VStack(spacing: 6) {
+                        VStack(spacing: 10) {
                             HStack {
                                 Text("输入增益调节")
                                     .font(.caption)
@@ -202,23 +204,26 @@ struct StreamTabView: View {
 
     private func micSubtitle(streaming: IosStreamingStatus) -> String {
         if !coordinator.micEnabled {
-            return "开启后将本机麦克风 48kHz / 5ms 实时推流至电脑混音台"
+            return "已关闭麦克风采集，开启并在下方启动串流后生效"
+        }
+        if !coordinator.isSessionActive {
+            return "已启用 · 点击下方「开始串流」后开始采集并发送"
         }
         if streaming.active {
             return "正在采集 · 48kHz / 5ms RemoteIO 直通电脑混音台"
         }
-        return "48kHz / 5ms RemoteIO 直通电脑混音台"
+        return "正在连接目标设备..."
     }
 
     private func pcAudioReceiveCard(receiving: IosReceivingStatus) -> some View {
         HIGCard {
-            VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 12) {
                         HStack(spacing: 8) {
-                            Image(systemName: receiving.active ? "speaker.wave.2.fill" : "speaker.wave.2")
+                            Image(systemName: coordinator.isSessionActive && receiving.active ? "speaker.wave.2.fill" : "speaker.wave.2")
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(receiving.active ? Color.cyan : Color.secondary)
+                                .foregroundStyle(coordinator.isSessionActive && receiving.active ? Color.cyan : Color.secondary)
                             Text("接收电脑音频")
                                 .font(.headline)
                         }
@@ -239,9 +244,10 @@ struct StreamTabView: View {
                         Text(receiveSubtitle(receiving: receiving))
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .lineSpacing(3)
+                            .lineLimit(2)
                         Spacer()
-                        if receiving.active {
+                        if coordinator.isSessionActive && receiving.active {
                             HIGBadgePill(
                                 text: receiving.codec ?? "LIVE",
                                 foreground: .cyan,
@@ -252,7 +258,7 @@ struct StreamTabView: View {
                 }
 
                 if coordinator.playbackEnabled {
-                    VStack(spacing: 10) {
+                    VStack(spacing: 16) {
                         // Output Route Selector (Loud Speaker / Earpiece / Auto + Native iOS AirPlay/Bluetooth Sheet)
                         HStack(spacing: 8) {
                             Image(systemName: coordinator.activeOutputDeviceSymbol)
@@ -285,35 +291,35 @@ struct StreamTabView: View {
                                 }
                                 .foregroundStyle(.cyan)
                                 .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
+                                .padding(.vertical, 7)
                                 .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             }
 
                             SystemAudioRoutePicker()
-                                .frame(width: 28, height: 28)
+                                .frame(width: 30, height: 30)
                                 .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
 
-                        if receiving.active {
-                            VStack(spacing: 6) {
+                        if coordinator.isSessionActive && receiving.active {
+                            VStack(spacing: 8) {
                                 receiveChannelRow(label: "L", level: receiving.levelL)
                                 receiveChannelRow(label: "R", level: receiving.levelR)
                             }
                         }
 
-                        HStack(spacing: 10) {
+                        HStack(spacing: 12) {
                             Button {
                                 coordinator.updatePlaybackMuted(!coordinator.playbackMuted)
                             } label: {
                                 Image(systemName: coordinator.playbackMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(coordinator.playbackMuted ? Color.red : Color.accentColor)
-                                    .frame(width: 32, height: 32)
+                                    .frame(width: 34, height: 34)
                                     .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             }
                             .buttonStyle(.plain)
 
-                            VStack(spacing: 4) {
+                            VStack(spacing: 8) {
                                 HStack {
                                     Text("监听音量")
                                         .font(.caption)
@@ -367,7 +373,10 @@ struct StreamTabView: View {
 
     private func receiveSubtitle(receiving: IosReceivingStatus) -> String {
         if !coordinator.playbackEnabled {
-            return "开启后可将电脑音频低延迟播送到 iPhone 扬声器或耳机"
+            return "开启并在下方启动串流后，将电脑音频低延迟播送到本机"
+        }
+        if !coordinator.isSessionActive {
+            return "已启用 · 点击下方「开始串流」后开始接收电脑音频"
         }
         if receiving.active {
             let source = receiving.sourceDeviceName ?? "已配对电脑"
@@ -380,7 +389,7 @@ struct StreamTabView: View {
         Button {
             coordinator.currentTab = .settings
         } label: {
-            HIGCard(padding: 13) {
+            HIGCard(padding: 15) {
                 HStack(spacing: 10) {
                     HIGBadgePill(
                         text: coordinator.encryptedTransport ? "QUIC 加密" : "局域网 UDP 直连",
@@ -395,7 +404,7 @@ struct StreamTabView: View {
                         background: (coordinator.selectedBitrate.isHiRes24Bit ? Color.orange : Color.cyan).opacity(0.15)
                     )
                     Spacer()
-                    if streaming.active, let bps = streaming.measuredBitrateBps {
+                    if coordinator.isSessionActive, let bps = streaming.measuredBitrateBps {
                         Text(AudioBitratePreset.formatMeasuredBitrate(bps))
                             .font(.caption.monospacedDigit().weight(.semibold))
                             .foregroundStyle(.secondary)
@@ -410,31 +419,31 @@ struct StreamTabView: View {
         .buttonStyle(.plain)
     }
 
-    private func primaryStreamButton(streaming: IosStreamingStatus) -> some View {
+    private var primaryStreamButton: some View {
         Button {
             coordinator.toggleMainStreaming()
         } label: {
             HStack(spacing: 8) {
-                Image(systemName: streaming.active ? "stop.fill" : "play.fill")
+                Image(systemName: coordinator.isSessionActive ? "stop.fill" : "play.fill")
                     .font(.subheadline.weight(.bold))
-                Text(streaming.active ? "停止音频推流" : "开始音频推流")
+                Text(coordinator.isSessionActive ? "停止串流" : "开始串流")
                     .font(.body.weight(.semibold))
             }
             .foregroundStyle(.white)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 15)
+            .padding(.vertical, 16)
             .background(
-                streaming.active ? Color.red : Color.accentColor,
+                coordinator.isSessionActive ? Color.red : Color.accentColor,
                 in: RoundedRectangle(cornerRadius: 15, style: .continuous)
             )
             .shadow(
-                color: (streaming.active ? Color.red : Color.accentColor).opacity(0.28),
+                color: (coordinator.isSessionActive ? Color.red : Color.accentColor).opacity(0.28),
                 radius: 12,
                 x: 0,
                 y: 6
             )
         }
         .buttonStyle(.plain)
-        .padding(.top, 2)
+        .padding(.top, 6)
     }
 }

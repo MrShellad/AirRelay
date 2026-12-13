@@ -22,6 +22,7 @@ enum MicPermissionState: Equatable {
 @MainActor
 final class AirRelayCoordinator: ObservableObject {
     @Published var currentTab: AppTab = .stream
+    @Published private(set) var isSessionActive: Bool = false
     @Published private(set) var snapshot: IosCoreSnapshot?
     @Published private(set) var bonjourPublishing = false
     @Published private(set) var micPermission: MicPermissionState = .undetermined
@@ -238,9 +239,10 @@ final class AirRelayCoordinator: ObservableObject {
             self.bridge = coreBridge
 
             // Push all restored UserDefaults preferences into Rust BEFORE the first pollSnapshot().
+            // Both mic sending and PC audio receiving stay gated until the master stream switch is turned on.
             coreBridge.setBitrateKbps(selectedBitrate.rawValue)
             coreBridge.setEncryptedTransport(encryptedTransport)
-            coreBridge.setPlaybackEnabled(playbackEnabled)
+            coreBridge.setPlaybackEnabled(false)
             coreBridge.setPlaybackMuted(playbackMuted)
             coreBridge.setPlaybackGain(Float(playbackGainPercent / 100.0))
 
@@ -263,14 +265,13 @@ final class AirRelayCoordinator: ObservableObject {
             micCapture.onInterrupted = { [weak self] reason in
                 Task { @MainActor in
                     guard let self else { return }
-                    self.stopMicStream()
+                    self.stopMicChannelOnly()
+                    if !self.playbackEnabled {
+                        self.stopStreamingSession()
+                    }
                     self.bannerError = reason
                     self.appendLog(reason, isWarning: true)
                 }
-            }
-
-            if playbackEnabled {
-                syncPlaybackEngineAsync(wantEnabled: true, bridge: coreBridge)
             }
 
             pollTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -347,25 +348,29 @@ final class AirRelayCoordinator: ObservableObject {
         if isMicCapturing && !next.streaming.active {
             micCapture.stop(deactivateSession: !audioPlayback.isRunning)
             isMicCapturing = false
+            captureDiagnostics = .idle
             reconcilePlaybackSessionProfileIfNeeded()
-            appendLog("远端或本机已终止音频推流")
+            if !playbackEnabled {
+                isSessionActive = false
+            }
+            appendLog("远端或本机已终止麦克风串流")
         }
         if !next.streaming.active && testToneEnabled {
             testToneEnabled = false
         }
 
-        // Sync PC-to-iPhone playback state when changed remotely from desktop.
+        // PC audio receiving is strictly gated by the master streaming switch (`isSessionActive`).
+        let wantPlaybackActive = isSessionActive && playbackEnabled
         if !isPlaybackTransitioning {
-            if next.receiving.enabled != playbackEnabled {
-                playbackEnabled = next.receiving.enabled
-                UserDefaults.standard.set(next.receiving.enabled, forKey: DefaultsKey.playbackEnabled)
-            }
             if next.receiving.muted != playbackMuted {
                 playbackMuted = next.receiving.muted
                 UserDefaults.standard.set(next.receiving.muted, forKey: DefaultsKey.playbackMuted)
             }
-            if next.receiving.enabled != audioPlayback.isRunning {
-                syncPlaybackEngineAsync(wantEnabled: next.receiving.enabled, bridge: bridge)
+            if !isSessionActive && next.receiving.enabled {
+                bridge.setPlaybackEnabled(false)
+            }
+            if wantPlaybackActive != audioPlayback.isRunning {
+                syncPlaybackEngineAsync(wantEnabled: wantPlaybackActive, bridge: bridge)
             }
         }
 
@@ -409,25 +414,75 @@ final class AirRelayCoordinator: ObservableObject {
         selectedTargetDeviceId = deviceId
         UserDefaults.standard.set(deviceId, forKey: DefaultsKey.selectedTarget)
         if let name = snapshot?.pairedDevices.first(where: { $0.deviceId == deviceId })?.displayName {
-            appendLog("已切换推送目标至：\(name)")
+            appendLog("已切换串流目标至：\(name)")
         }
-        if snapshot?.streaming.active == true && snapshot?.streaming.targetDeviceId != deviceId {
-            startMicStream(to: deviceId)
+        if isSessionActive && micEnabled && snapshot?.streaming.targetDeviceId != deviceId {
+            startMicChannelIfPermitted(to: deviceId)
         }
     }
 
     func toggleMainStreaming() {
         triggerHaptic(.medium)
-        if snapshot?.streaming.active == true {
-            stopMicStream()
+        if isSessionActive {
+            stopStreamingSession()
             return
         }
         guard let target = selectedTargetDevice else {
             currentTab = .devices
-            bannerError = "请先在「设备」页配对一台电脑，再开始推流"
+            bannerError = "请先在「设备」页配对一台设备，再开始串流"
             return
         }
-        startMicStream(to: target.deviceId)
+        startStreamingSession(to: target.deviceId)
+    }
+
+    func startStreamingSession(to deviceId: String) {
+        guard let bridge else { return }
+        guard micEnabled || playbackEnabled else {
+            bannerError = "请至少开启「高精度无线麦克风」或「接收电脑音频」后再开始串流"
+            appendLog("未启用任何音频通道，无法开始串流", isWarning: true)
+            return
+        }
+
+        bannerError = nil
+        selectedTargetDeviceId = deviceId
+        UserDefaults.standard.set(deviceId, forKey: DefaultsKey.selectedTarget)
+        isSessionActive = true
+
+        if playbackEnabled {
+            bridge.setPlaybackEnabled(true)
+            syncPlaybackEngineAsync(wantEnabled: true, bridge: bridge)
+        } else {
+            bridge.setPlaybackEnabled(false)
+            if audioPlayback.isRunning {
+                syncPlaybackEngineAsync(wantEnabled: false, bridge: bridge)
+            }
+        }
+
+        if micEnabled {
+            startMicChannelIfPermitted(to: deviceId)
+        } else {
+            stopMicChannelOnly()
+            let targetName = snapshot?.pairedDevices.first(where: { $0.deviceId == deviceId })?.displayName ?? deviceId
+            appendLog("已开始串流：接收 \(targetName) 电脑音频（麦克风未开启）")
+            pollTick()
+        }
+    }
+
+    func stopStreamingSession() {
+        isSessionActive = false
+        testToneEnabled = false
+        let playbackRunning = audioPlayback.isRunning
+        micCapture.stop(deactivateSession: !playbackRunning)
+        isMicCapturing = false
+        captureDiagnostics = .idle
+        bridge?.stopMicStream()
+        bridge?.setPlaybackEnabled(false)
+        if let bridge, playbackRunning || isPlaybackTransitioning || desiredPlaybackRunning {
+            syncPlaybackEngineAsync(wantEnabled: false, bridge: bridge)
+        }
+        refreshActiveOutputRoute()
+        appendLog("已停止串流（麦克风采集与接收电脑音频均已关闭）")
+        pollTick()
     }
 
     func refreshDiscovery() {
@@ -498,8 +553,8 @@ final class AirRelayCoordinator: ObservableObject {
         triggerHaptic(.medium)
         bannerError = nil
         let targetName = snapshot?.pairedDevices.first(where: { $0.deviceId == deviceId })?.displayName ?? deviceId
-        if snapshot?.streaming.targetDeviceId == deviceId {
-            stopMicStream()
+        if isSessionActive && (selectedTargetDeviceId == deviceId || snapshot?.streaming.targetDeviceId == deviceId) {
+            stopStreamingSession()
         }
         do {
             try bridge.revokePairing(deviceId: deviceId)
@@ -600,33 +655,27 @@ final class AirRelayCoordinator: ObservableObject {
         UserDefaults.standard.set(enabled, forKey: DefaultsKey.micEnabled)
         micCapture.setMuted(!enabled)
 
-        if snapshot?.streaming.active == true && !testToneEnabled {
+        guard isSessionActive else {
             if !enabled && isMicCapturing {
-                micCapture.stop(deactivateSession: !audioPlayback.isRunning)
-                isMicCapturing = false
-                captureDiagnostics = .idle
-                reconcilePlaybackSessionProfileIfNeeded()
-                appendLog("麦克风采集已关闭，PC 监听切回全功率立体声播放模式")
-                return
-            } else if enabled && !isMicCapturing, let bridge {
-                do {
-                    try micCapture.start(outputPreference: outputRoutePreference) { samplesPtr, sampleCount in
-                        bridge.pushInterleavedAudio(samples: samplesPtr, sampleCount: sampleCount)
-                    }
-                    isMicCapturing = true
-                    reconcilePlaybackSessionProfileIfNeeded()
-                    refreshActiveOutputRoute()
-                    appendLog("麦克风采集通道已重新开启")
-                    return
-                } catch {
-                    bannerError = error.localizedDescription
-                    appendLog("重启麦克风失败：\(error.localizedDescription)", isWarning: true)
-                    return
-                }
+                stopMicChannelOnly()
             }
+            appendLog(enabled ? "麦克风通道已启用（开始串流后生效）" : "麦克风通道已关闭")
+            return
         }
 
-        appendLog(enabled ? "麦克风采集通道已开启" : "麦克风采集已关闭")
+        if !enabled {
+            stopMicChannelOnly()
+            if !playbackEnabled {
+                stopStreamingSession()
+            } else {
+                appendLog("已关闭麦克风采集，仅保留接收电脑音频（全功率立体声）")
+            }
+            return
+        }
+
+        if let targetId = selectedTargetDevice?.deviceId {
+            startMicChannelIfPermitted(to: targetId)
+        }
     }
 
     func updateMicGainPercent(_ value: Double) {
@@ -676,11 +725,30 @@ final class AirRelayCoordinator: ObservableObject {
         triggerHaptic(.light)
         playbackEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: DefaultsKey.playbackEnabled)
-        bridge?.setPlaybackEnabled(enabled)
-        if let bridge {
-            syncPlaybackEngineAsync(wantEnabled: enabled, bridge: bridge)
+
+        guard isSessionActive else {
+            bridge?.setPlaybackEnabled(false)
+            appendLog(enabled ? "接收电脑音频已启用（开始串流后生效）" : "接收电脑音频已关闭")
+            return
         }
-        appendLog(enabled ? "正在开启接收电脑音频播放（后台线程初始化）..." : "正在关闭接收电脑音频播放...")
+
+        if enabled {
+            bridge?.setPlaybackEnabled(true)
+            if let bridge {
+                syncPlaybackEngineAsync(wantEnabled: true, bridge: bridge)
+            }
+            appendLog("正在开启接收电脑音频播放...")
+        } else {
+            bridge?.setPlaybackEnabled(false)
+            if let bridge {
+                syncPlaybackEngineAsync(wantEnabled: false, bridge: bridge)
+            }
+            if !micEnabled {
+                stopStreamingSession()
+            } else {
+                appendLog("已关闭接收电脑音频")
+            }
+        }
     }
 
     func updatePlaybackMuted(_ muted: Bool) {
@@ -865,61 +933,62 @@ final class AirRelayCoordinator: ObservableObject {
         pollTick()
     }
 
-    func startMicStream(to deviceId: String) {
+    private func startMicChannelIfPermitted(to deviceId: String) {
         Task {
             let granted = await ensureMicrophonePermission()
+            guard isSessionActive && micEnabled else { return }
             guard granted else {
                 bannerError = "未获得麦克风权限，请在“设置 → 隐私与安全性 → 麦克风”中允许 AirRelay"
-                appendLog("麦克风权限未授权，无法开始推流", isWarning: true)
+                appendLog("麦克风权限未授权，无法采集麦克风", isWarning: true)
+                if !playbackEnabled {
+                    stopStreamingSession()
+                }
                 return
             }
-            startMicStreamAuthorized(to: deviceId)
+            startMicChannelAuthorized(to: deviceId)
         }
     }
 
-    private func startMicStreamAuthorized(to deviceId: String) {
-        guard let bridge else { return }
+    private func startMicChannelAuthorized(to deviceId: String) {
+        guard let bridge, isSessionActive && micEnabled else { return }
         bannerError = nil
-        selectedTargetDeviceId = deviceId
-        UserDefaults.standard.set(deviceId, forKey: DefaultsKey.selectedTarget)
 
         do {
             try bridge.startMicStream(deviceId: deviceId)
             micCapture.setInputGain(Float(micGainPercent / 100.0))
-            micCapture.setMuted(!micEnabled)
-            if micEnabled {
-                try micCapture.start(outputPreference: outputRoutePreference) { samplesPtr, sampleCount in
-                    bridge.pushInterleavedAudio(samples: samplesPtr, sampleCount: sampleCount)
-                }
-                isMicCapturing = true
-                reconcilePlaybackSessionProfileIfNeeded()
-            } else {
-                isMicCapturing = false
+            micCapture.setMuted(false)
+            try micCapture.start(outputPreference: outputRoutePreference) { samplesPtr, sampleCount in
+                bridge.pushInterleavedAudio(samples: samplesPtr, sampleCount: sampleCount)
             }
+            isMicCapturing = true
+            reconcilePlaybackSessionProfileIfNeeded()
             refreshActiveOutputRoute()
             let mode = encryptedTransport ? "QUIC 加密" : "局域网 UDP 直连"
             let targetName = snapshot?.pairedDevices.first(where: { $0.deviceId == deviceId })?.displayName ?? deviceId
-            appendLog("开始向 \(targetName) 推流（\(mode) · \(selectedBitrate.label)）")
+            appendLog("已开始向 \(targetName) 串流麦克风（\(mode) · \(selectedBitrate.label)）")
             pollTick()
         } catch {
             micCapture.stop(deactivateSession: !audioPlayback.isRunning)
             isMicCapturing = false
             reconcilePlaybackSessionProfileIfNeeded()
             bridge.stopMicStream()
+            if !playbackEnabled {
+                isSessionActive = false
+            }
             pollTick()
             bannerError = error.localizedDescription
-            appendLog("启动推流失败：\(error.localizedDescription)", isWarning: true)
+            appendLog("启动麦克风串流失败：\(error.localizedDescription)", isWarning: true)
         }
     }
 
-    func stopMicStream() {
+    private func stopMicChannelOnly() {
         testToneEnabled = false
         micCapture.stop(deactivateSession: !audioPlayback.isRunning)
         isMicCapturing = false
         captureDiagnostics = .idle
-        reconcilePlaybackSessionProfileIfNeeded()
         bridge?.stopMicStream()
-        appendLog("已停止实时音频推流")
+        reconcilePlaybackSessionProfileIfNeeded()
+        refreshActiveOutputRoute()
         pollTick()
     }
 

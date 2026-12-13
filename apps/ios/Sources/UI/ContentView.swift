@@ -178,6 +178,9 @@ struct ContentView: View {
     }
 
     private func statusDotColor(streaming: IosStreamingStatus, receiving: IosReceivingStatus) -> Color {
+        guard coordinator.isSessionActive else {
+            return Color.secondary.opacity(0.6)
+        }
         if streaming.active {
             switch streaming.status {
             case "connected":
@@ -190,26 +193,29 @@ struct ContentView: View {
                 return .green
             }
         }
-        if receiving.active {
+        if receiving.active || coordinator.playbackEnabled {
             return .cyan
         }
-        return Color.secondary.opacity(0.6)
+        return .green
     }
 
     private func topStatusPillText(streaming: IosStreamingStatus, receiving: IosReceivingStatus) -> String {
+        guard coordinator.isSessionActive else {
+            return "待机中"
+        }
         if streaming.active && receiving.active {
-            return "双向音频"
+            return "双向串流"
         }
         if streaming.active {
             switch streaming.status {
             case "connected":
                 if let ms = streaming.latencyMs {
-                    return "推流 · \(ms) ms"
+                    return "串流 · \(ms) ms"
                 }
                 if let bps = streaming.measuredBitrateBps {
-                    return "推流 · \(AudioBitratePreset.formatMeasuredBitrate(bps))"
+                    return "串流 · \(AudioBitratePreset.formatMeasuredBitrate(bps))"
                 }
-                return streaming.encryptedTransport ? "QUIC 推流" : "直连推流"
+                return streaming.encryptedTransport ? "QUIC 串流" : "直连串流"
             case "connecting":
                 return "连接中..."
             case "reconnecting":
@@ -217,12 +223,12 @@ struct ContentView: View {
             case "rejected_unpaired":
                 return "未配对"
             default:
-                return "推流中"
+                return "串流中"
             }
         }
         if receiving.active {
             return "接收 PC 音频"
         }
-        return "待机中"
+        return "串流就绪"
     }
 }

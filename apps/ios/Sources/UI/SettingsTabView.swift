@@ -18,7 +18,7 @@ struct SettingsTabView: View {
 
             HIGCard(padding: 0) {
                 VStack(spacing: 0) {
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 12) {
                         HStack {
                             Text("音频编码质量")
                                 .font(.subheadline.weight(.medium))
@@ -48,7 +48,7 @@ struct SettingsTabView: View {
 
                     HIGCardDivider().padding(.leading, 16)
 
-                    VStack(alignment: .leading, spacing: 5) {
+                    VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 12) {
                             HStack(spacing: 6) {
                                 Text("Hi-Res 24-bit 无损母带")
@@ -70,12 +70,13 @@ struct SettingsTabView: View {
                         Text("48 kHz / 24-bit 无压缩高码率无损 PCM（2.5 ms MTU 分片，与桌面端母带模式完全互通）。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .lineSpacing(3)
                     }
                     .padding(16)
 
                     HIGCardDivider().padding(.leading, 16)
 
-                    VStack(alignment: .leading, spacing: 5) {
+                    VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 12) {
                             Text("局域网加密传输 (QUIC TLS 1.3)")
                                 .font(.subheadline.weight(.medium))
@@ -87,9 +88,10 @@ struct SettingsTabView: View {
                             .labelsHidden()
                             .tint(.green)
                         }
-                        Text("默认关闭以使用免加密低延迟局域网 UDP 秒连；开启后对外推流启用 QUIC TLS 1.3 加密。")
+                        Text("默认关闭以使用免加密低延迟局域网 UDP 秒连；开启后对外串流启用 QUIC TLS 1.3 加密。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .lineSpacing(3)
                     }
                     .padding(16)
                 }
@@ -103,7 +105,7 @@ struct SettingsTabView: View {
 
             HIGCard(padding: 0) {
                 VStack(spacing: 0) {
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 12) {
                         HStack {
                             Text("界面外观")
                                 .font(.subheadline.weight(.medium))
@@ -176,6 +178,6 @@ struct SettingsTabView: View {
                 .lineLimit(1)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.vertical, 14)
     }
 }

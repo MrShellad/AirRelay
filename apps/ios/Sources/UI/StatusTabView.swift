@@ -113,7 +113,7 @@ struct StatusTabView: View {
                         title: "硬件采样 / 缓冲",
                         value: cap.hardwareSampleRateHz > 0
                             ? "\(Int(cap.hardwareSampleRateHz)) Hz · \(String(format: "%.1f", cap.hardwareBufferMs)) ms"
-                            : "待推流"
+                            : "待串流"
                     )
                     HIGCardDivider().padding(.leading, 16)
                     diagnosticRow(
@@ -158,17 +158,18 @@ struct StatusTabView: View {
                             get: { coordinator.testToneEnabled },
                             set: { coordinator.updateTestToneEnabled($0) }
                         )) {
-                            VStack(alignment: .leading, spacing: 2) {
+                            VStack(alignment: .leading, spacing: 6) {
                                 Text("440Hz 纯音调试源")
                                     .font(.subheadline.weight(.medium))
                                 Text("绕开麦克风发送标准正弦波，用于快速二分排查")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
+                                    .lineSpacing(3)
                             }
                         }
                         .tint(.cyan)
                         .padding(.horizontal, 16)
-                        .padding(.vertical, 11)
+                        .padding(.vertical, 14)
                     }
                 }
             }
@@ -253,7 +254,7 @@ struct StatusTabView: View {
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
                 } else {
-                    VStack(alignment: .leading, spacing: 7) {
+                    VStack(alignment: .leading, spacing: 10) {
                         ForEach(coordinator.eventLogs.prefix(20)) { entry in
                             HStack(alignment: .top, spacing: 8) {
                                 Text(entry.timestamp)
@@ -262,6 +263,7 @@ struct StatusTabView: View {
                                 Text(entry.message)
                                     .font(.caption2.monospaced())
                                     .foregroundStyle(entry.isWarning ? Color.orange : Color.secondary)
+                                    .lineSpacing(3)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
@@ -281,7 +283,7 @@ struct StatusTabView: View {
                 .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 11)
+        .padding(.vertical, 13)
     }
 
     private func pipelineDescription(streaming: IosStreamingStatus) -> String {

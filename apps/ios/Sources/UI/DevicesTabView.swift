@@ -23,23 +23,23 @@ struct DevicesTabView: View {
     }
 
     private func activeTargetSection(target: IosPairedDevice) -> some View {
-        let isStreamingToTarget = coordinator.snapshot?.streaming.targetDeviceId == target.deviceId
-            && coordinator.snapshot?.streaming.active == true
-        return VStack(spacing: 8) {
-            HIGSectionHeader("当前推送目标") {
+        let isSessionRunningForTarget = coordinator.isSessionActive
+            && coordinator.selectedTargetDevice?.deviceId == target.deviceId
+        return VStack(spacing: 10) {
+            HIGSectionHeader("当前串流目标") {
                 HStack(spacing: 5) {
                     Circle()
                         .fill(target.online ? Color.green : Color.orange)
                         .frame(width: 6, height: 6)
-                    Text(target.online ? "在线接收端" : "已配对（离线）")
+                    Text(target.online ? "在线设备" : "已配对（离线）")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(target.online ? Color.green : Color.orange)
                 }
             }
 
             HIGCard {
-                VStack(alignment: .leading, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 10) {
                             DeviceKindIconView(
                                 kind: target.resolvedDeviceKind,
@@ -74,32 +74,33 @@ struct DevicesTabView: View {
 
                     HIGCardDivider()
 
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("推送音频流")
+                            Text("开启实时串流")
                                 .font(.subheadline.weight(.medium))
                             Spacer()
                             Toggle("", isOn: Binding(
-                                get: { isStreamingToTarget },
+                                get: { isSessionRunningForTarget },
                                 set: { wantStart in
                                     if wantStart {
-                                        coordinator.startMicStream(to: target.deviceId)
+                                        coordinator.startStreamingSession(to: target.deviceId)
                                     } else {
-                                        coordinator.stopMicStream()
+                                        coordinator.stopStreamingSession()
                                     }
                                 }
                             ))
                             .labelsHidden()
                             .tint(.green)
                         }
-                        Text("将本机麦克风实时送入该电脑的 AirRelay 混音台")
+                        Text("总开关：控制与该设备之间的麦克风发送与接收电脑音频会话")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .lineSpacing(3)
                     }
 
                     HIGCardDivider()
 
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text("接收电脑音频")
                                 .font(.subheadline.weight(.medium))
@@ -111,9 +112,10 @@ struct DevicesTabView: View {
                             .labelsHidden()
                             .tint(.green)
                         }
-                        Text("将电脑端音频实时转发至本机扬声器或耳机播放")
+                        Text("开启串流后将电脑端音频实时转发至本机扬声器或耳机播放")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .lineSpacing(3)
                     }
                 }
             }
@@ -137,7 +139,7 @@ struct DevicesTabView: View {
                             Button {
                                 coordinator.selectTargetDevice(device.deviceId)
                             } label: {
-                                VStack(alignment: .leading, spacing: 4) {
+                                VStack(alignment: .leading, spacing: 8) {
                                     HStack(spacing: 10) {
                                         DeviceKindIconView(
                                             kind: device.resolvedDeviceKind,
@@ -172,7 +174,7 @@ struct DevicesTabView: View {
                                         .padding(.leading, 42)
                                 }
                                 .padding(.horizontal, 16)
-                                .padding(.vertical, 12)
+                                .padding(.vertical, 14)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -222,7 +224,7 @@ struct DevicesTabView: View {
                 } else {
                     VStack(spacing: 0) {
                         ForEach(Array(unpaired.enumerated()), id: \.element.id) { index, peer in
-                            VStack(alignment: .leading, spacing: 4) {
+                            VStack(alignment: .leading, spacing: 8) {
                                 HStack(spacing: 10) {
                                     DeviceKindIconView(
                                         kind: peer.resolvedDeviceKind,
@@ -246,7 +248,7 @@ struct DevicesTabView: View {
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(.white)
                                         .padding(.horizontal, 12)
-                                        .padding(.vertical, 6)
+                                        .padding(.vertical, 7)
                                         .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                                     } else {
                                         HIGBadgePill(
@@ -263,7 +265,7 @@ struct DevicesTabView: View {
                                     .padding(.leading, 42)
                             }
                             .padding(.horizontal, 16)
-                            .padding(.vertical, 12)
+                            .padding(.vertical, 14)
 
                             if index < unpaired.count - 1 {
                                 HIGCardDivider().padding(.leading, 16)
@@ -315,7 +317,7 @@ struct DevicesTabView: View {
 
                     if showManualForm {
                         HIGCardDivider()
-                        VStack(spacing: 10) {
+                        VStack(spacing: 14) {
                             HStack(spacing: 8) {
                                 TextField("电脑局域网 IP（如 192.168.1.10）", text: $manualHost)
                                     .keyboardType(.decimalPad)
@@ -323,7 +325,7 @@ struct DevicesTabView: View {
                                     .autocorrectionDisabled(true)
                                     .font(.footnote.monospacedDigit())
                                     .padding(.horizontal, 12)
-                                    .padding(.vertical, 10)
+                                    .padding(.vertical, 11)
                                     .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                                 TextField("8899", text: $manualPort)
@@ -331,7 +333,7 @@ struct DevicesTabView: View {
                                     .font(.footnote.monospacedDigit())
                                     .frame(width: 76)
                                     .padding(.horizontal, 12)
-                                    .padding(.vertical, 10)
+                                    .padding(.vertical, 11)
                                     .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             }
 
@@ -345,13 +347,13 @@ struct DevicesTabView: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.white)
                                     .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 10)
+                                    .padding(.vertical, 12)
                                     .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             }
                             .disabled(manualHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             .opacity(manualHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.45 : 1.0)
                         }
-                        .padding(14)
+                        .padding(16)
                     }
                 }
             }

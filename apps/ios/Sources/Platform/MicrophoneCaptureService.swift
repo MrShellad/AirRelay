@@ -654,7 +654,7 @@ final class MicrophoneCaptureService {
             }
             if type == .began {
                 self.stop(deactivateSession: false)
-                self.onInterrupted?("系统中断了麦克风采集（例如来电或录音占用），已停止推流")
+                self.onInterrupted?("系统中断了麦克风采集（例如来电或录音占用），已停止麦克风串流")
             }
         }
 
@@ -672,7 +672,7 @@ final class MicrophoneCaptureService {
             }
             if reason == .oldDeviceUnavailable {
                 self.stop(deactivateSession: false)
-                self.onInterrupted?("外接音频输入设备已断开，已停止麦克风推流")
+                self.onInterrupted?("外接音频输入设备已断开，已停止麦克风串流")
             }
         }
     }
