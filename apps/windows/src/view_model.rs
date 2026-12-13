@@ -403,7 +403,10 @@ pub struct MediaUiState {
     pub codec_index: usize,
     pub is_pinned: bool,
     pub show_add_device_popover: bool,
+    /// Pre-filtered LAN peers eligible to be added/paired (excludes self and already-added devices).
     pub discovered_devices: Vec<DiscoveredDevice>,
+    /// True when LAN discovery sees peers, but all of them have already been added locally.
+    pub all_discovered_already_added: bool,
     pub local_ip_text: Option<String>,
     pub local_port: u16,
     pub discovery_error: Option<String>,
@@ -496,6 +499,7 @@ impl Default for MediaUiState {
             is_pinned: false,
             show_add_device_popover: false,
             discovered_devices: Vec::new(),
+            all_discovered_already_added: false,
             local_ip_text: None,
             local_port: relay_protocol::discovery::DEFAULT_SERVICE_PORT,
             discovery_error: None,

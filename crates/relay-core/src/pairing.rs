@@ -298,6 +298,23 @@ impl PairingStateMachine {
     /// Revokes an existing pairing record so subsequent connections require fresh pairing.
     /// Returns the removed record so the caller can notify the remote peer if reachable.
     pub fn revoke_pairing(&mut self, device_id: &DeviceId) -> Option<PairedDeviceRecord> {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|a| &a.target.device_id == device_id)
+        {
+            self.active = None;
+            self.pending_remote_fingerprint = None;
+        }
+        if matches!(
+            &self.last_outcome,
+            Some(PairingOutcome::Paired {
+                device_id: outcome_id,
+                ..
+            }) if outcome_id == device_id
+        ) {
+            self.last_outcome = None;
+        }
         let pos = self
             .paired
             .iter()

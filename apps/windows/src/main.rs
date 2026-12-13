@@ -194,8 +194,8 @@ impl DesktopView {
             port_draft_input: initial_settings.general.service_port.to_string(),
             ..MediaUiState::default()
         };
-        discovery.project_into(&mut ui);
         pairing.project_into(&mut ui);
+        discovery.project_into(&mut ui, &[]);
 
         cx.spawn(async move |this, cx| {
             loop {
@@ -203,16 +203,25 @@ impl DesktopView {
                     .timer(Duration::from_millis(50))
                     .await;
                 let keep_running = this.update(cx, |view, cx| {
-                    let discovery_changed = view.discovery.poll_and_project(&mut view.ui);
+                    let added_ids: Vec<String> =
+                        view.devices.iter().map(|d| d.id.clone()).collect();
+                    let discovery_changed =
+                        view.discovery.poll_and_project(&mut view.ui, &added_ids);
                     if discovery_changed {
                         view.sync_paired_devices_with_discovery();
                     }
                     let poll = view.pairing.poll_and_project(&mut view.ui);
+                    let mut devices_changed = false;
                     for record in poll.newly_paired {
                         view.add_paired_device(&record);
+                        devices_changed = true;
                     }
                     for removed_id in poll.remote_unpaired_ids {
                         view.apply_remote_unpaired(&removed_id);
+                        devices_changed = true;
+                    }
+                    if devices_changed {
+                        view.project_discovery_into_ui();
                     }
                     if poll.changed {
                         let paired_ids = view.ui.paired_device_ids.clone();
@@ -297,6 +306,7 @@ impl DesktopView {
         for record in &persisted_records {
             view.hydrate_persisted_device(record);
         }
+        view.project_discovery_into_ui();
         view.restore_saved_device_tracks();
         if let Some(saved_id) = saved_selected_device
             && view.devices.iter().any(|dev| dev.id == saved_id)

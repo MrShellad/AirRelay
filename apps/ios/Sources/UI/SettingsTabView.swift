@@ -25,18 +25,51 @@ struct SettingsTabView: View {
                             Spacer()
                             Text(coordinator.selectedBitrate.label)
                                 .font(.caption.monospacedDigit().weight(.semibold))
-                                .foregroundStyle(Color.accentColor)
+                                .foregroundStyle(coordinator.selectedBitrate.isHiRes24Bit ? Color.orange : Color.accentColor)
                         }
 
                         Picker("音频编码质量", selection: Binding(
-                            get: { coordinator.selectedBitrate },
-                            set: { coordinator.updateBitrate($0) }
+                            get: { coordinator.selectedBitrate.primaryTierSelection },
+                            set: { preset in
+                                if preset == .losslessPcm && coordinator.selectedBitrate.isHiRes24Bit {
+                                    coordinator.updateBitrate(.hiresPcm24)
+                                } else {
+                                    coordinator.updateBitrate(preset)
+                                }
+                            }
                         )) {
-                            ForEach(AudioBitratePreset.allCases) { preset in
+                            ForEach(AudioBitratePreset.primaryTiers) { preset in
                                 Text(preset.shortLabel).tag(preset)
                             }
                         }
                         .pickerStyle(.segmented)
+                    }
+                    .padding(16)
+
+                    HIGCardDivider().padding(.leading, 16)
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 12) {
+                            HStack(spacing: 6) {
+                                Text("Hi-Res 24-bit 无损母带")
+                                    .font(.subheadline.weight(.medium))
+                                HIGBadgePill(
+                                    text: "2.30 Mbps",
+                                    foreground: .orange,
+                                    background: Color.orange.opacity(0.15)
+                                )
+                            }
+                            Spacer()
+                            Toggle("", isOn: Binding(
+                                get: { coordinator.selectedBitrate.isHiRes24Bit },
+                                set: { coordinator.updateHiRes24BitEnabled($0) }
+                            ))
+                            .labelsHidden()
+                            .tint(.orange)
+                        }
+                        Text("48 kHz / 24-bit 无压缩高码率无损 PCM（2.5 ms MTU 分片，与桌面端母带模式完全互通）。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                     .padding(16)
 

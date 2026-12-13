@@ -51,5 +51,6 @@ targets:
         embed: false
       - sdk: AudioToolbox.framework
       - sdk: AVFoundation.framework
+      - sdk: AVKit.framework
       - sdk: Network.framework
       - sdk: Security.framework

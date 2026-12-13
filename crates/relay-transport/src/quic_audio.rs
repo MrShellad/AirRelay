@@ -33,8 +33,9 @@ use relay_protocol::{
     discovery::DeviceId,
     media::{
         AudioCodec, AudioDatagram, AudioDatagramHeader, AudioSessionAck, AudioSessionHello,
-        DEFAULT_CHANNELS, DEFAULT_SAMPLE_RATE_HZ, PCM_FRAME_DURATION_MS, PlainAudioPacket,
-        decode_pcm_i16_to_f32, encode_pcm_f32_to_i16, plain_udp_port_for,
+        DEFAULT_CHANNELS, DEFAULT_SAMPLE_RATE_HZ, HIRES_PCM24_BITRATE_BPS, PCM_FRAME_DURATION_MS,
+        PlainAudioPacket, decode_pcm_i16_to_f32, decode_pcm_i24_to_f32, encode_pcm_f32_to_i16,
+        encode_pcm_f32_to_i24, plain_udp_port_for,
     },
 };
 
@@ -280,10 +281,13 @@ impl QuinnAudioTransport {
     }
 
     /// Updates the target streaming bitrate in bits/sec atomically (applied live).
-    /// Passing `0` switches to uncompressed 48 kHz 16-bit lossless PCM (`AudioCodec::PcmI16`).
+    /// - `0` switches to uncompressed 48 kHz 16-bit lossless PCM (`AudioCodec::PcmI16`).
+    /// - `HIRES_PCM24_BITRATE_BPS` (`2_304_000`) switches to Hi-Res 48 kHz 24-bit lossless PCM (`AudioCodec::PcmI24`).
     pub fn set_target_bitrate_bps(&self, bitrate_bps: u32) {
         let value = if bitrate_bps == 0 {
             0
+        } else if bitrate_bps >= HIRES_PCM24_BITRATE_BPS {
+            HIRES_PCM24_BITRATE_BPS
         } else {
             bitrate_bps.clamp(32_000, 510_000)
         };
@@ -727,13 +731,16 @@ async fn run_sender_with_reconnect(
 
         // Fresh Opus encoder per connection so decoder state starts cleanly after reconnect.
         let mut applied_bitrate_bps = target_bitrate_bps.load(Ordering::Relaxed);
-        let init_opus_bps = if applied_bitrate_bps == 0 {
-            DEFAULT_OPUS_BITRATE_BPS as u32
-        } else {
-            applied_bitrate_bps
-        };
+        let init_opus_bps =
+            if applied_bitrate_bps == 0 || applied_bitrate_bps == HIRES_PCM24_BITRATE_BPS {
+                DEFAULT_OPUS_BITRATE_BPS as u32
+            } else {
+                applied_bitrate_bps
+            };
         let mut opus_encoder = OpusAudioEncoder::new_low_delay_with_bitrate(init_opus_bps).ok();
-        let mut active_codec = if applied_bitrate_bps == 0 || opus_encoder.is_none() {
+        let mut active_codec = if applied_bitrate_bps == HIRES_PCM24_BITRATE_BPS {
+            AudioCodec::PcmI24
+        } else if applied_bitrate_bps == 0 || opus_encoder.is_none() {
             AudioCodec::PcmI16
         } else {
             AudioCodec::Opus
@@ -787,6 +794,7 @@ async fn run_sender_with_reconnect(
                 let desired_bitrate = target_bitrate_bps.load(Ordering::Relaxed);
                 if desired_bitrate != applied_bitrate_bps {
                     if desired_bitrate > 0
+                        && desired_bitrate != HIRES_PCM24_BITRATE_BPS
                         && let Some(enc) = opus_encoder.as_mut()
                     {
                         enc.set_bitrate_bps(desired_bitrate);
@@ -794,43 +802,60 @@ async fn run_sender_with_reconnect(
                     applied_bitrate_bps = desired_bitrate;
                 }
 
-                let (codec, payload) = if desired_bitrate == 0 {
-                    (AudioCodec::PcmI16, encode_pcm_f32_to_i16(&samples))
-                } else {
-                    match opus_encoder
-                        .as_mut()
-                        .and_then(|enc| enc.encode_frame(&samples).ok())
-                    {
-                        Some(opus_bytes) => (AudioCodec::Opus, opus_bytes),
-                        None => (AudioCodec::PcmI16, encode_pcm_f32_to_i16(&samples)),
-                    }
-                };
-                active_codec = codec;
+                // Hi-Res 24-bit PCM splits a 5 ms stereo frame into two 2.5 ms MTU-safe datagrams (720 B each).
+                let payloads: Vec<(AudioCodec, Vec<u8>)> =
+                    if desired_bitrate == HIRES_PCM24_BITRATE_BPS {
+                        let half = (samples.len() / 2) & !1;
+                        if half > 0 && half < samples.len() {
+                            vec![
+                                (AudioCodec::PcmI24, encode_pcm_f32_to_i24(&samples[..half])),
+                                (AudioCodec::PcmI24, encode_pcm_f32_to_i24(&samples[half..])),
+                            ]
+                        } else {
+                            vec![(AudioCodec::PcmI24, encode_pcm_f32_to_i24(&samples))]
+                        }
+                    } else if desired_bitrate == 0 {
+                        vec![(AudioCodec::PcmI16, encode_pcm_f32_to_i16(&samples))]
+                    } else {
+                        match opus_encoder
+                            .as_mut()
+                            .and_then(|enc| enc.encode_frame(&samples).ok())
+                        {
+                            Some(opus_bytes) => vec![(AudioCodec::Opus, opus_bytes)],
+                            None => vec![(AudioCodec::PcmI16, encode_pcm_f32_to_i16(&samples))],
+                        }
+                    };
 
-                let dgram = AudioDatagram {
-                    header: AudioDatagramHeader {
-                        protocol_major: PROTOCOL_MAJOR,
-                        session_id,
-                        stream_id,
-                        sequence: seq,
-                        capture_timestamp_us: u64::try_from(epoch.elapsed().as_micros())
-                            .unwrap_or(u64::MAX),
-                        codec,
-                        channels: DEFAULT_CHANNELS,
-                        sample_rate_khz: (DEFAULT_SAMPLE_RATE_HZ / 1000) as u8,
-                        flags: 0,
-                    },
-                    payload,
-                };
-                let encoded = dgram.encode();
-                let byte_len = encoded.len() as u64;
-                if conn.send_datagram(Bytes::from(encoded)).is_err() {
-                    disconnected = true;
+                for (codec, payload) in payloads {
+                    active_codec = codec;
+                    let dgram = AudioDatagram {
+                        header: AudioDatagramHeader {
+                            protocol_major: PROTOCOL_MAJOR,
+                            session_id,
+                            stream_id,
+                            sequence: seq,
+                            capture_timestamp_us: u64::try_from(epoch.elapsed().as_micros())
+                                .unwrap_or(u64::MAX),
+                            codec,
+                            channels: DEFAULT_CHANNELS,
+                            sample_rate_khz: (DEFAULT_SAMPLE_RATE_HZ / 1000) as u8,
+                            flags: 0,
+                        },
+                        payload,
+                    };
+                    let encoded = dgram.encode();
+                    let byte_len = encoded.len() as u64;
+                    if conn.send_datagram(Bytes::from(encoded)).is_err() {
+                        disconnected = true;
+                        break;
+                    }
+                    seq = seq.wrapping_add(1);
+                    packets_sent += 1;
+                    bytes_window += byte_len;
+                }
+                if disconnected {
                     break;
                 }
-                seq = seq.wrapping_add(1);
-                packets_sent += 1;
-                bytes_window += byte_len;
             }
 
             if disconnected {
@@ -993,6 +1018,7 @@ async fn run_plain_udp_sender(
             let desired_bitrate = target_bitrate_bps.load(Ordering::Relaxed);
             if desired_bitrate != applied_bitrate_bps {
                 if desired_bitrate > 0
+                    && desired_bitrate != HIRES_PCM24_BITRATE_BPS
                     && let Some(enc) = opus_encoder.as_mut()
                 {
                     enc.set_bitrate_bps(desired_bitrate);
@@ -1000,44 +1026,57 @@ async fn run_plain_udp_sender(
                 applied_bitrate_bps = desired_bitrate;
             }
 
-            let (codec, payload) = if desired_bitrate == 0 {
-                (AudioCodec::PcmI16, encode_pcm_f32_to_i16(&samples))
+            let payloads: Vec<(AudioCodec, Vec<u8>)> = if desired_bitrate == HIRES_PCM24_BITRATE_BPS
+            {
+                let half = (samples.len() / 2) & !1;
+                if half > 0 && half < samples.len() {
+                    vec![
+                        (AudioCodec::PcmI24, encode_pcm_f32_to_i24(&samples[..half])),
+                        (AudioCodec::PcmI24, encode_pcm_f32_to_i24(&samples[half..])),
+                    ]
+                } else {
+                    vec![(AudioCodec::PcmI24, encode_pcm_f32_to_i24(&samples))]
+                }
+            } else if desired_bitrate == 0 {
+                vec![(AudioCodec::PcmI16, encode_pcm_f32_to_i16(&samples))]
             } else {
                 match opus_encoder
                     .as_mut()
                     .and_then(|enc| enc.encode_frame(&samples).ok())
                 {
-                    Some(opus_bytes) => (AudioCodec::Opus, opus_bytes),
-                    None => (AudioCodec::PcmI16, encode_pcm_f32_to_i16(&samples)),
+                    Some(opus_bytes) => vec![(AudioCodec::Opus, opus_bytes)],
+                    None => vec![(AudioCodec::PcmI16, encode_pcm_f32_to_i16(&samples))],
                 }
             };
-            active_codec = codec;
 
-            let packet = PlainAudioPacket {
-                protocol_major: PROTOCOL_MAJOR,
-                device_id: local_device_id.to_string(),
-                datagram: AudioDatagram {
-                    header: AudioDatagramHeader {
-                        protocol_major: PROTOCOL_MAJOR,
-                        session_id,
-                        stream_id,
-                        sequence: seq,
-                        capture_timestamp_us: u64::try_from(epoch.elapsed().as_micros())
-                            .unwrap_or(u64::MAX),
-                        codec,
-                        channels: DEFAULT_CHANNELS,
-                        sample_rate_khz: (DEFAULT_SAMPLE_RATE_HZ / 1000) as u8,
-                        flags: 0,
+            for (codec, payload) in payloads {
+                active_codec = codec;
+                let packet = PlainAudioPacket {
+                    protocol_major: PROTOCOL_MAJOR,
+                    device_id: local_device_id.to_string(),
+                    datagram: AudioDatagram {
+                        header: AudioDatagramHeader {
+                            protocol_major: PROTOCOL_MAJOR,
+                            session_id,
+                            stream_id,
+                            sequence: seq,
+                            capture_timestamp_us: u64::try_from(epoch.elapsed().as_micros())
+                                .unwrap_or(u64::MAX),
+                            codec,
+                            channels: DEFAULT_CHANNELS,
+                            sample_rate_khz: (DEFAULT_SAMPLE_RATE_HZ / 1000) as u8,
+                            flags: 0,
+                        },
+                        payload,
                     },
-                    payload,
-                },
-            };
-            let encoded = packet.encode();
-            let byte_len = encoded.len() as u64;
-            if socket.send_to(&encoded, plain_target).await.is_ok() {
-                seq = seq.wrapping_add(1);
-                packets_sent += 1;
-                bytes_window += byte_len;
+                };
+                let encoded = packet.encode();
+                let byte_len = encoded.len() as u64;
+                if socket.send_to(&encoded, plain_target).await.is_ok() {
+                    seq = seq.wrapping_add(1);
+                    packets_sent += 1;
+                    bytes_window += byte_len;
+                }
             }
         }
 
@@ -1206,6 +1245,13 @@ async fn run_plain_udp_receiver(
                 }
             }
             AudioCodec::PcmI16 => match decode_pcm_i16_to_f32(&dgram.payload) {
+                Ok(pcm) => pcm,
+                Err(_) => {
+                    debug_counters.decode_errors.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+            },
+            AudioCodec::PcmI24 => match decode_pcm_i24_to_f32(&dgram.payload) {
                 Ok(pcm) => pcm,
                 Err(_) => {
                     debug_counters.decode_errors.fetch_add(1, Ordering::Relaxed);
@@ -1441,6 +1487,13 @@ async fn handle_incoming_connection(
                 }
             }
             AudioCodec::PcmI16 => match decode_pcm_i16_to_f32(&dgram.payload) {
+                Ok(pcm) => pcm,
+                Err(_) => {
+                    debug_counters.decode_errors.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+            },
+            AudioCodec::PcmI24 => match decode_pcm_i24_to_f32(&dgram.payload) {
                 Ok(pcm) => pcm,
                 Err(_) => {
                     debug_counters.decode_errors.fetch_add(1, Ordering::Relaxed);

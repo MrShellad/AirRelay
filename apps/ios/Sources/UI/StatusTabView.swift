@@ -39,7 +39,7 @@ struct StatusTabView: View {
                     )
                     statTile(
                         title: "实时码率",
-                        value: streaming.measuredBitrateBps.map { "\($0 / 1000) kbps" } ?? "—",
+                        value: streaming.measuredBitrateBps.map { AudioBitratePreset.formatMeasuredBitrate($0) } ?? "—",
                         tint: .primary
                     )
                     statTile(

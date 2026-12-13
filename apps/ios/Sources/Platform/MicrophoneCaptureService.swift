@@ -154,14 +154,23 @@ final class MicrophoneCaptureService {
     /// Ensures the iOS audio session is configured for duplex low-latency 48 kHz audio
     /// without redundantly calling `setCategory` on an active session (which would trigger
     /// infinite `AVAudioSession.routeChangeNotification` feedback loops on iOS).
-    static func configureSharedDuplexAudioSession(activate: Bool) throws {
+    static func configureSharedDuplexAudioSession(
+        activate: Bool,
+        outputPreference: AudioOutputRoutePreference? = nil
+    ) throws {
         let session = AVAudioSession.sharedInstance()
-        let desiredOptions: AVAudioSession.CategoryOptions = [.allowBluetooth, .defaultToSpeaker, .mixWithOthers]
+        let desiredOptions: AVAudioSession.CategoryOptions = [
+            .allowBluetooth,
+            .allowBluetoothA2DP,
+            .defaultToSpeaker,
+            .mixWithOthers
+        ]
         do {
             let needsCategoryUpdate =
                 session.category != .playAndRecord
                 || session.mode != .measurement
                 || !session.categoryOptions.contains(.allowBluetooth)
+                || !session.categoryOptions.contains(.allowBluetoothA2DP)
                 || !session.categoryOptions.contains(.defaultToSpeaker)
             if needsCategoryUpdate {
                 try session.setCategory(.playAndRecord, mode: .measurement, options: desiredOptions)
@@ -175,8 +184,70 @@ final class MicrophoneCaptureService {
             if activate {
                 try session.setActive(true, options: [])
             }
+            if let outputPreference {
+                applyOutputRoutePreference(outputPreference)
+            }
         } catch {
             throw MicrophoneCaptureError.audioSessionFailed(error.localizedDescription)
+        }
+    }
+
+    /// Applies the user's output route preference idempotently (checks current port first so it
+    /// never triggers redundant `routeChangeNotification` loops).
+    /// Pass `recheckExternalRoute: true` only on explicit user preference changes (never inside
+    /// `routeChangeNotification`) so switching from forced `.speaker` back to `.autoSpeaker`
+    /// restores connected AirPods/Bluetooth/headphones if available.
+    static func applyOutputRoutePreference(
+        _ preference: AudioOutputRoutePreference,
+        recheckExternalRoute: Bool = false
+    ) {
+        let session = AVAudioSession.sharedInstance()
+        let currentPortType = session.currentRoute.outputs.first?.portType
+
+        switch preference {
+        case .autoSpeaker:
+            if recheckExternalRoute && currentPortType == .builtInSpeaker {
+                try? session.overrideOutputAudioPort(.none)
+            }
+            let resolvedPortType = session.currentRoute.outputs.first?.portType
+            // In `.playAndRecord` + `.measurement` mode, iOS defaults built-in output to the quiet
+            // phone earpiece (`builtInReceiver`). Override to the loud loudspeaker ONLY when no
+            // external headphones / Bluetooth / USB audio device is active.
+            if resolvedPortType == .builtInReceiver || resolvedPortType == nil {
+                try? session.overrideOutputAudioPort(.speaker)
+            }
+        case .speaker:
+            if currentPortType != .builtInSpeaker {
+                try? session.overrideOutputAudioPort(.speaker)
+            }
+        case .receiver:
+            if currentPortType == .builtInSpeaker {
+                try? session.overrideOutputAudioPort(.none)
+            }
+        }
+    }
+
+    /// Returns the actual active iOS audio output route display name and SF Symbol.
+    static func currentOutputRouteInfo() -> (name: String, symbolName: String) {
+        let session = AVAudioSession.sharedInstance()
+        guard let output = session.currentRoute.outputs.first else {
+            return ("外放扬声器", "speaker.wave.3.fill")
+        }
+        switch output.portType {
+        case .builtInSpeaker:
+            return ("iPhone 外放扬声器", "speaker.wave.3.fill")
+        case .builtInReceiver:
+            return ("iPhone 听筒", "iphone.gen3")
+        case .bluetoothA2DP, .bluetoothHFP, .bluetoothLE:
+            return (output.portName, "airpodspro")
+        case .headphones:
+            return (output.portName, "headphones")
+        case .usbAudio:
+            return (output.portName, "cable.connector")
+        case .airPlay:
+            return (output.portName, "airplayaudio")
+        default:
+            return (output.portName, "speaker.wave.2.fill")
         }
     }
 
@@ -344,10 +415,16 @@ final class MicrophoneCaptureService {
         )
     }
 
-    func start(onSamples: @escaping SamplesHandler) throws {
+    func start(
+        outputPreference: AudioOutputRoutePreference = .autoSpeaker,
+        onSamples: @escaping SamplesHandler
+    ) throws {
         stop(deactivateSession: false)
 
-        try Self.configureSharedDuplexAudioSession(activate: true)
+        try Self.configureSharedDuplexAudioSession(
+            activate: true,
+            outputPreference: outputPreference
+        )
         applyPreferredInputIfConfigured()
 
         let session = AVAudioSession.sharedInstance()

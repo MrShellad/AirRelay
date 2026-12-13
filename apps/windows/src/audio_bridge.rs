@@ -2066,7 +2066,16 @@ impl AudioBridge {
                     bitrate_kbps,
                 } => {
                     let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
-                    if ui.allow_remote_control && matches!(bitrate_kbps, 0 | 64 | 128 | 192 | 320) {
+                    if ui.allow_remote_control
+                        && matches!(
+                            bitrate_kbps,
+                            0 | 64
+                                | 128
+                                | 192
+                                | 320
+                                | relay_protocol::media::HIRES_PCM24_BITRATE_KBPS
+                        )
+                    {
                         ui.master_bus.stream_bitrate_kbps = bitrate_kbps;
                         if let Some(transport) = self.transport.as_ref() {
                             transport.set_target_bitrate_bps(u32::from(bitrate_kbps) * 1_000);

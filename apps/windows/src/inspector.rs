@@ -581,7 +581,16 @@ impl DesktopView {
                                             .text_size(px(typography::MICRO))
                                             .text_color(theme.cyan_400)
                                             .child(
-                                                if self.ui.master_bus.stream_bitrate_kbps == 0 {
+                                                if self.ui.master_bus.stream_bitrate_kbps
+                                                    == relay_protocol::media::HIRES_PCM24_BITRATE_KBPS
+                                                {
+                                                    format!(
+                                                        "Hi-Res 24-bit PCM · {} ms",
+                                                        self.ui.master_bus.output_buffer_ms
+                                                    )
+                                                } else if self.ui.master_bus.stream_bitrate_kbps
+                                                    == 0
+                                                {
                                                     format!(
                                                         "无损 PCM · {} ms",
                                                         self.ui.master_bus.output_buffer_ms
@@ -1019,11 +1028,16 @@ impl DesktopView {
                 .map(|s| s.capturable_apps.clone())
                 .unwrap_or_default();
             let remote_kbps = snapshot.map(|s| s.stream_bitrate_kbps).unwrap_or(128);
-            let remote_quality_label = if remote_kbps == 0 {
-                "无损 PCM · 1.5 Mbps".to_string()
+            let remote_is_hires = remote_kbps == relay_protocol::media::HIRES_PCM24_BITRATE_KBPS;
+            let remote_quality_label = if remote_is_hires {
+                "Hi-Res 24-bit · 2.30 Mbps".to_string()
+            } else if remote_kbps == 0 {
+                "无损 PCM · 1.54 Mbps".to_string()
             } else {
                 format!("Opus {remote_kbps} kbps")
             };
+            let hires_addr_s = dev_addr_str.clone();
+            let hires_dev_id = dev_id.clone();
             panel = panel
                 .child(
                     div()
@@ -1050,7 +1064,11 @@ impl DesktopView {
                                     div()
                                         .font_family(typography::FONT_MONO)
                                         .text_size(px(typography::MICRO))
-                                        .text_color(theme.cyan_400)
+                                        .text_color(if remote_is_hires {
+                                            theme.amber_400
+                                        } else {
+                                            theme.cyan_400
+                                        })
                                         .child(remote_quality_label),
                                 ),
                         )
@@ -1085,6 +1103,79 @@ impl DesktopView {
                                     },
                                 ))
                                 .render(theme),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .px(px(8.0))
+                                .py(px(6.0))
+                                .rounded(px(radius::LG))
+                                .bg(if remote_is_hires {
+                                    theme.surface_selected
+                                } else {
+                                    theme.surface_base
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(icons::render(
+                                            Icon::HiResBadge,
+                                            18.0,
+                                            if remote_is_hires {
+                                                theme.amber_400
+                                            } else {
+                                                theme.text_muted
+                                            },
+                                        ))
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .flex_1()
+                                                .text_size(px(typography::MICRO))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(if remote_is_hires {
+                                                    theme.text_white
+                                                } else {
+                                                    theme.text_secondary
+                                                })
+                                                .truncate()
+                                                .child("Hi-Res 24-bit 无损母带 (2.30 Mbps)"),
+                                        ),
+                                )
+                                .child(
+                                    Switch::new(
+                                        "remote-hires-pcm24-switch",
+                                        "切换远端 Hi-Res 24-bit 无损",
+                                        remote_is_hires,
+                                    )
+                                    .active_color(theme.amber_400)
+                                    .disabled(!dev_online || !remote_allowed)
+                                    .on_toggle(cx.listener(move |this, _, _, cx| {
+                                        let next_kbps = if remote_is_hires {
+                                            0
+                                        } else {
+                                            relay_protocol::media::HIRES_PCM24_BITRATE_KBPS
+                                        };
+                                        if let Some(snap) =
+                                            this.ui.remote_peer_states.get_mut(&hires_dev_id)
+                                        {
+                                            snap.stream_bitrate_kbps = next_kbps;
+                                        }
+                                        if let Ok(addr) = hires_addr_s.parse() {
+                                            this.audio.set_remote_stream_bitrate(addr, next_kbps);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .render(theme),
+                                ),
                         ),
                 )
                 .child(

@@ -28,6 +28,7 @@ pub enum Icon {
     SlidersHorizontal,
     Gear,
     PushPin,
+    HiResBadge,
 }
 
 pub const fn for_device_kind(kind: DeviceKind) -> Icon {
@@ -89,6 +90,7 @@ fn svg_bytes(icon: Icon) -> &'static [u8] {
         }
         Icon::Gear => include_bytes!("../assets/phosphor/regular/gear.svg"),
         Icon::PushPin => include_bytes!("../assets/phosphor/regular/push-pin.svg"),
+        Icon::HiResBadge => include_bytes!("../assets/badges/hires.svg"),
     }
 }
 

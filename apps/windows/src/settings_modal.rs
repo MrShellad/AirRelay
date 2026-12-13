@@ -729,6 +729,7 @@ impl DesktopView {
 
     fn render_audio_settings(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
         let kbps = self.ui.master_bus.stream_bitrate_kbps;
+        let is_hires = kbps == relay_protocol::media::HIRES_PCM24_BITRATE_KBPS;
         let tier = AUDIO_BITRATE_OPTIONS_KBPS
             .iter()
             .find(|(k, _, _)| *k == kbps)
@@ -766,9 +767,15 @@ impl DesktopView {
                                 div()
                                     .font_family(typography::FONT_MONO)
                                     .text_size(px(typography::MICRO))
-                                    .text_color(theme.cyan_400)
-                                    .child(if kbps == 0 {
-                                        "无损 PCM · 1.5 Mbps".to_string()
+                                    .text_color(if is_hires {
+                                        theme.amber_400
+                                    } else {
+                                        theme.cyan_400
+                                    })
+                                    .child(if is_hires {
+                                        "Hi-Res 24-bit PCM · 2.30 Mbps".to_string()
+                                    } else if kbps == 0 {
+                                        "无损 PCM · 1.54 Mbps".to_string()
                                     } else {
                                         format!("{kbps} kbps · {tier}")
                                     }),
@@ -803,6 +810,116 @@ impl DesktopView {
                                     ))
                                 },
                             ))
+                            .render(theme),
+                    ),
+            )
+            // Separate extra Hi-Res 24-bit lossless PCM tier with Hi-Res SVG badge
+            .child(
+                div()
+                    .w_full()
+                    .p_3()
+                    .rounded(px(radius::XL))
+                    .bg(if is_hires {
+                        theme.surface_selected
+                    } else {
+                        theme.surface_raised
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .gap_2p5()
+                            .child(
+                                div()
+                                    .size(px(34.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(radius::LG))
+                                    .bg(theme.surface_base)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icons::render(
+                                        Icon::HiResBadge,
+                                        24.0,
+                                        if is_hires {
+                                            theme.amber_400
+                                        } else {
+                                            theme.text_secondary
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(
+                                                div()
+                                                    .text_size(px(typography::XS))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(theme.text_white)
+                                                    .child("Hi-Res 24-bit 无损母带"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .px(px(5.0))
+                                                    .py(px(1.0))
+                                                    .rounded(px(radius::MD))
+                                                    .bg(theme.surface_base)
+                                                    .font_family(typography::FONT_MONO)
+                                                    .text_size(px(typography::MICRO))
+                                                    .text_color(theme.amber_400)
+                                                    .child("2.30 Mbps"),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(typography::MICRO))
+                                            .text_color(theme.text_muted)
+                                            .child(
+                                                "48 kHz · 24-bit 立体声直传（2.5 ms 超短帧，建议千兆有线或 5 GHz Wi-Fi）",
+                                            ),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        Switch::new(
+                            "settings-hires-pcm24-switch",
+                            "启用 Hi-Res 24-bit 无损",
+                            is_hires,
+                        )
+                        .active_color(theme.amber_400)
+                        .on_toggle(cx.listener(|this, _, _, cx| {
+                                let next_hires = this.ui.master_bus.stream_bitrate_kbps
+                                    != relay_protocol::media::HIRES_PCM24_BITRATE_KBPS;
+                                if next_hires {
+                                    this.ui.master_bus.stream_bitrate_kbps =
+                                        relay_protocol::media::HIRES_PCM24_BITRATE_KBPS;
+                                    this.ui.settings_notice = Some(
+                                        "已实时切换为 Hi-Res 24-bit 无损 PCM（48 kHz / 2.30 Mbps，不断流）"
+                                            .into(),
+                                    );
+                                } else {
+                                    this.ui.master_bus.stream_bitrate_kbps = 0;
+                                    this.ui.settings_notice = Some(
+                                        "已切回标准无损 PCM（48 kHz 16-bit / 1.54 Mbps）".into(),
+                                    );
+                                }
+                                cx.notify();
+                            }))
                             .render(theme),
                     ),
             )

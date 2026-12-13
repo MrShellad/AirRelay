@@ -111,6 +111,9 @@ impl DesktopView {
                                     AudioConnectionStatus::Connected {
                                         codec: AudioCodec::PcmI16,
                                     } => ("PCM 48kHz / 5ms".to_string(), theme.cyan_400),
+                                    AudioConnectionStatus::Connected {
+                                        codec: AudioCodec::PcmI24,
+                                    } => ("Hi-Res 24-bit / 2.5ms".to_string(), theme.amber_400),
                                     AudioConnectionStatus::Reconnecting { attempt } => {
                                         (format!("自动重连中 (#{attempt})…"), theme.amber_400)
                                     }
@@ -118,7 +121,25 @@ impl DesktopView {
                                         ("未配对已拦截".to_string(), theme.rose_400)
                                     }
                                 };
-                                div().text_color(color).child(label)
+                                let is_hires_live = matches!(
+                                    self.ui.audio_connection_status,
+                                    AudioConnectionStatus::Connected {
+                                        codec: AudioCodec::PcmI24
+                                    }
+                                );
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .when(is_hires_live, |row| {
+                                        row.child(icons::render(
+                                            Icon::HiResBadge,
+                                            14.0,
+                                            theme.amber_400,
+                                        ))
+                                    })
+                                    .text_color(color)
+                                    .child(label)
                             }),
                     )
                     .child(
@@ -179,6 +200,9 @@ impl DesktopView {
             AudioConnectionStatus::Connected {
                 codec: AudioCodec::PcmI16,
             } => "已连接 · PCM 48kHz / 5ms".to_string(),
+            AudioConnectionStatus::Connected {
+                codec: AudioCodec::PcmI24,
+            } => "已连接 · Hi-Res PCM 24-bit / 2.5ms".to_string(),
             AudioConnectionStatus::Reconnecting { attempt } => {
                 format!("自动重连中（第 {attempt} 次）")
             }

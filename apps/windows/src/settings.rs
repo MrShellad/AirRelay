@@ -358,7 +358,7 @@ impl AppSettings {
         }
         if !matches!(
             self.mixer.master_stream_bitrate_kbps,
-            0 | 64 | 128 | 192 | 320
+            0 | 64 | 128 | 192 | 320 | relay_protocol::media::HIRES_PCM24_BITRATE_KBPS
         ) {
             self.mixer.master_stream_bitrate_kbps = default_stream_bitrate_kbps();
         }

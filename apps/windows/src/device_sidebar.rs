@@ -41,13 +41,20 @@ pub struct DeviceCardView {
 }
 
 impl DesktopView {
+    pub(crate) fn project_discovery_into_ui(&mut self) {
+        let added_ids: Vec<String> = self.devices.iter().map(|d| d.id.clone()).collect();
+        self.discovery.project_into(&mut self.ui, &added_ids);
+    }
+
     pub(crate) fn trigger_lan_scan(&mut self, cx: &mut Context<Self>) {
-        self.discovery.trigger_scan(&mut self.ui);
+        let added_ids: Vec<String> = self.devices.iter().map(|d| d.id.clone()).collect();
+        self.discovery.trigger_scan(&mut self.ui, &added_ids);
         cx.notify();
     }
 
     pub(crate) fn add_paired_device(&mut self, record: &PairedDeviceRecord) {
         self.upsert_paired_device(record, true);
+        self.project_discovery_into_ui();
     }
 
     pub(crate) fn hydrate_persisted_device(&mut self, record: &PairedDeviceRecord) {
@@ -100,26 +107,30 @@ impl DesktopView {
                 base_level_r: 0.0,
             });
         }
+        self.project_discovery_into_ui();
     }
 
     pub(crate) fn sync_paired_devices_with_discovery(&mut self) {
         for device in &mut self.devices {
             if let Some(live) = self
-                .ui
-                .discovered_devices
+                .discovery
+                .live_peers()
                 .iter()
-                .find(|d| d.id == device.id)
+                .find(|p| p.device_id.as_str() == device.id)
                 .cloned()
             {
+                let live_addr = live.address.to_string();
+                let live_badge = live.transport_hint.badge_label();
+                let live_has_camera = live.capabilities.can_send_video();
                 let display_name = self
                     .pairing
                     .sync_discovered_metadata(
                         &device.id,
                         &live.name,
                         live.device_kind,
-                        &live.address,
-                        &live.transport_badge,
-                        live.has_camera,
+                        &live_addr,
+                        live_badge,
+                        live_has_camera,
                     )
                     .unwrap_or(live.name);
                 device.is_online = true;
@@ -127,11 +138,11 @@ impl DesktopView {
                 if live.device_kind != DeviceKind::Unknown {
                     device.device_kind = live.device_kind;
                 }
-                device.address = live.address.clone();
-                device.transport_badge = live.transport_badge.clone();
-                device.connection_label = format!("{} · {}", live.transport_badge, live.address);
+                device.address = live_addr.clone();
+                device.transport_badge = live_badge.into();
+                device.connection_label = format!("{live_badge} · {live_addr}");
                 device.latency_ms = live.latency_ms;
-                device.has_camera = live.has_camera;
+                device.has_camera = live_has_camera;
                 self.ui
                     .rename_audio_source_device(&device.audio_source_id, &display_name);
             } else if !device.id.starts_with("manual-") {
@@ -146,11 +157,13 @@ impl DesktopView {
         self.pairing.revoke_pairing(device_id, &mut self.ui);
         let paired_ids = self.ui.paired_device_ids.clone();
         self.audio.sync_allowed_peers(&paired_ids, &mut self.ui);
+        self.project_discovery_into_ui();
         cx.notify();
     }
 
     pub(crate) fn apply_remote_unpaired(&mut self, device_id: &str) {
         self.remove_device_card_only(device_id);
+        self.project_discovery_into_ui();
     }
 
     fn remove_device_card_only(&mut self, device_id: &str) {
@@ -217,6 +230,7 @@ impl DesktopView {
                 base_level_r: 0.0,
             });
         }
+        self.project_discovery_into_ui();
     }
 
     pub(crate) fn render_device_sidebar(
@@ -1130,21 +1144,14 @@ impl DesktopView {
                             ),
                     )
                 })
-                .child({
-                    let unadded_discovered: Vec<&DiscoveredDevice> = self
-                        .ui
-                        .discovered_devices
-                        .iter()
-                        .filter(|candidate| !self.devices.iter().any(|d| d.id == candidate.id))
-                        .collect();
-                    let all_already_added = !self.ui.discovered_devices.is_empty()
-                        && unadded_discovered.is_empty();
+                .child(
                     div()
                         .flex()
                         .flex_col()
                         .gap_2()
                         .when(
-                            unadded_discovered.is_empty() && self.ui.discovery_error.is_none(),
+                            self.ui.discovered_devices.is_empty()
+                                && self.ui.discovery_error.is_none(),
                             |list| {
                                 list.child(
                                     div()
@@ -1159,7 +1166,7 @@ impl DesktopView {
                                                 .text_size(px(typography::XS))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(theme.text_secondary)
-                                                .child(if all_already_added {
+                                                .child(if self.ui.all_discovered_already_added {
                                                     "局域网内发现的设备均已添加"
                                                 } else if self.ui.is_scanning {
                                                     "正在同网段搜寻 AirRelay 设备..."
@@ -1192,7 +1199,7 @@ impl DesktopView {
                                 )
                             },
                         )
-                        .children(unadded_discovered.into_iter().map(|candidate| {
+                        .children(self.ui.discovered_devices.iter().map(|candidate| {
                             let already_added = false;
                             let already_paired = self.ui.is_device_paired(&candidate.id);
                             let incompatible = !candidate.compatible;
@@ -1319,8 +1326,8 @@ impl DesktopView {
                                     }))
                                     .render(theme),
                                 )
-                        }))
-                })
+                        })),
+                )
                 .when_some(self.ui.pairing_notice.clone(), |col, notice| {
                     col.child(
                         div()

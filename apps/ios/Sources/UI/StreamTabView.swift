@@ -241,6 +241,47 @@ struct StreamTabView: View {
 
                 if coordinator.playbackEnabled {
                     VStack(spacing: 10) {
+                        // Output Route Selector (Loud Speaker / Earpiece / Auto + Native iOS AirPlay/Bluetooth Sheet)
+                        HStack(spacing: 8) {
+                            Image(systemName: coordinator.activeOutputDeviceSymbol)
+                                .font(.subheadline)
+                                .foregroundStyle(.cyan)
+                            Text("输出设备")
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+
+                            Menu {
+                                ForEach(AudioOutputRoutePreference.allCases) { pref in
+                                    Button {
+                                        coordinator.updateOutputRoutePreference(pref)
+                                    } label: {
+                                        Label(
+                                            pref.title,
+                                            systemImage: coordinator.outputRoutePreference == pref
+                                                ? "checkmark"
+                                                : pref.symbolName
+                                        )
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(coordinator.activeOutputDeviceName)
+                                        .font(.caption.weight(.semibold))
+                                        .lineLimit(1)
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.system(size: 10, weight: .semibold))
+                                }
+                                .foregroundStyle(.cyan)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+
+                            SystemAudioRoutePicker()
+                                .frame(width: 28, height: 28)
+                                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+
                         if receiving.active {
                             VStack(spacing: 6) {
                                 receiveChannelRow(label: "L", level: receiving.levelL)
@@ -335,13 +376,15 @@ struct StreamTabView: View {
                         background: (coordinator.encryptedTransport ? Color.blue : Color.green).opacity(0.15)
                     )
                     HIGBadgePill(
-                        text: coordinator.selectedBitrate.label,
-                        foreground: .cyan,
-                        background: Color.cyan.opacity(0.15)
+                        text: coordinator.selectedBitrate.isHiRes24Bit
+                            ? "Hi-Res 24-bit"
+                            : coordinator.selectedBitrate.label,
+                        foreground: coordinator.selectedBitrate.isHiRes24Bit ? Color.orange : Color.cyan,
+                        background: (coordinator.selectedBitrate.isHiRes24Bit ? Color.orange : Color.cyan).opacity(0.15)
                     )
                     Spacer()
                     if streaming.active, let bps = streaming.measuredBitrateBps {
-                        Text("\(bps / 1000) kbps")
+                        Text(AudioBitratePreset.formatMeasuredBitrate(bps))
                             .font(.caption.monospacedDigit().weight(.semibold))
                             .foregroundStyle(.secondary)
                     } else {

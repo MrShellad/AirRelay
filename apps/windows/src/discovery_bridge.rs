@@ -4,7 +4,9 @@
 //! GPUI widgets never open sockets or call transport APIs directly; they read
 //! projected view models from `MediaUiState` and invoke methods on this bridge.
 
-use relay_core::discovery::{DiscoveryEvent, DiscoveryPort, DiscoverySnapshot, DiscoveryStatus};
+use relay_core::discovery::{
+    DiscoveredPeer, DiscoveryEvent, DiscoveryPort, DiscoverySnapshot, DiscoveryStatus,
+};
 use relay_protocol::discovery::DeviceId;
 use relay_transport::{LanDiscoveryConfig, LanDiscoveryService, detect_local_endpoint};
 
@@ -61,18 +63,34 @@ impl DiscoveryBridge {
         }
     }
 
-    /// Projects the current discovery snapshot into UI state.
-    pub fn project_into(&self, ui: &mut MediaUiState) {
+    /// Authoritative live LAN peers (unfiltered) used to sync online/latency metadata of paired cards.
+    pub fn live_peers(&self) -> &[DiscoveredPeer] {
+        &self.snapshot.peers
+    }
+
+    /// Projects the current discovery snapshot into UI state, pre-filtering self and any
+    /// already-added/paired devices BEFORE exposing `ui.discovered_devices` to the frontend.
+    pub fn project_into(&self, ui: &mut MediaUiState, excluded_device_ids: &[String]) {
         ui.local_ip_text = self.snapshot.local_endpoint.ip_text();
         ui.local_port = self.snapshot.local_endpoint.port;
         ui.is_scanning = self.snapshot.is_scanning();
         ui.discovery_error = self.snapshot.last_error.clone();
-        ui.discovered_devices = self
-            .snapshot
-            .peers
-            .iter()
-            .map(|peer| DiscoveredDevice {
-                id: peer.device_id.as_str().to_string(),
+
+        let mut total_remote_peers = 0usize;
+        let mut addable = Vec::with_capacity(self.snapshot.peers.len());
+        for peer in &self.snapshot.peers {
+            let id = peer.device_id.as_str();
+            if id == self.local_device_id.as_str() {
+                continue;
+            }
+            total_remote_peers += 1;
+            let already_excluded = excluded_device_ids.iter().any(|x| x == id)
+                || ui.paired_device_ids.iter().any(|x| x == id);
+            if already_excluded {
+                continue;
+            }
+            addable.push(DiscoveredDevice {
+                id: id.to_string(),
                 name: peer.name.clone(),
                 device_kind: peer.device_kind,
                 transport_badge: peer.transport_hint.badge_label().into(),
@@ -80,13 +98,19 @@ impl DiscoveryBridge {
                 latency_ms: peer.latency_ms,
                 compatible: peer.compatible,
                 has_camera: peer.capabilities.can_send_video(),
-            })
-            .collect();
+            });
+        }
+        ui.all_discovered_already_added = total_remote_peers > 0 && addable.is_empty();
+        ui.discovered_devices = addable;
     }
 
-    /// Drains non-blocking events from the transport adapter and projects changes into `ui`.
+    /// Drains non-blocking events from the transport adapter and projects pre-filtered changes into `ui`.
     /// Returns `true` if any discovery state changed.
-    pub fn poll_and_project(&mut self, ui: &mut MediaUiState) -> bool {
+    pub fn poll_and_project(
+        &mut self,
+        ui: &mut MediaUiState,
+        excluded_device_ids: &[String],
+    ) -> bool {
         let Some(adapter) = self.adapter.as_ref() else {
             return false;
         };
@@ -98,13 +122,14 @@ impl DiscoveryBridge {
         for event in self.pending_events.drain(..) {
             self.snapshot.apply(event);
         }
-        self.project_into(ui);
+        self.project_into(ui, excluded_device_ids);
         true
     }
 
     /// Triggers an active LAN scan without blocking the UI thread.
-    pub fn trigger_scan(&mut self, ui: &mut MediaUiState) {
+    pub fn trigger_scan(&mut self, ui: &mut MediaUiState, excluded_device_ids: &[String]) {
         if self.snapshot.is_scanning() {
+            self.project_into(ui, excluded_device_ids);
             return;
         }
         if let Some(adapter) = self.adapter.as_ref() {
@@ -127,7 +152,7 @@ impl DiscoveryBridge {
                 self.service_port,
             );
         }
-        self.project_into(ui);
+        self.project_into(ui, excluded_device_ids);
     }
 }
 
@@ -218,15 +243,29 @@ mod tests {
             pending_events: Vec::new(),
         };
         let mut ui = MediaUiState::default();
-        bridge.project_into(&mut ui);
+        bridge.project_into(&mut ui, &[]);
 
         assert_eq!(ui.local_ip_text.as_deref(), Some("192.168.50.12"));
         assert_eq!(ui.local_port, 8899);
         assert!(!ui.is_scanning);
+        assert!(!ui.all_discovered_already_added);
         assert_eq!(ui.discovered_devices.len(), 1);
         assert_eq!(ui.discovered_devices[0].address, "192.168.50.99:8899");
         assert_eq!(ui.discovered_devices[0].latency_ms, Some(14));
         assert!(ui.discovered_devices[0].compatible);
         assert!(ui.discovered_devices[0].has_camera);
+
+        // Pre-filtering excludes already-added devices BEFORE exposing them to UI.
+        let excluded = vec!["android-1".to_string()];
+        bridge.project_into(&mut ui, &excluded);
+        assert!(ui.discovered_devices.is_empty());
+        assert!(ui.all_discovered_already_added);
+        // Live peer remains intact internally for paired-card metadata sync.
+        assert_eq!(bridge.live_peers().len(), 1);
+
+        // Removing the device immediately restores it into the pre-filtered discovery list.
+        bridge.project_into(&mut ui, &[]);
+        assert_eq!(ui.discovered_devices.len(), 1);
+        assert!(!ui.all_discovered_already_added);
     }
 }

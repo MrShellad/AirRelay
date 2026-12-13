@@ -207,7 +207,7 @@ struct ContentView: View {
                     return "推流 · \(ms) ms"
                 }
                 if let bps = streaming.measuredBitrateBps {
-                    return "推流 · \(bps / 1000)k"
+                    return "推流 · \(AudioBitratePreset.formatMeasuredBitrate(bps))"
                 }
                 return streaming.encryptedTransport ? "QUIC 推流" : "直连推流"
             case "connecting":

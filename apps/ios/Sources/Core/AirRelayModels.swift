@@ -272,8 +272,26 @@ enum AudioBitratePreset: UInt16, CaseIterable, Identifiable {
     case opus192 = 192
     case opus320 = 320
     case losslessPcm = 0
+    case hiresPcm24 = 2304
+
+    /// Five primary tiers matching Windows desktop Settings (`64k / 128k / 192k / 320k / 无损`).
+    static let primaryTiers: [AudioBitratePreset] = [
+        .opus64, .opus128, .opus192, .opus320, .losslessPcm
+    ]
 
     var id: UInt16 { rawValue }
+
+    var isLossless: Bool {
+        self == .losslessPcm || self == .hiresPcm24
+    }
+
+    var isHiRes24Bit: Bool {
+        self == .hiresPcm24
+    }
+
+    var primaryTierSelection: AudioBitratePreset {
+        isLossless ? .losslessPcm : self
+    }
 
     var shortLabel: String {
         switch self {
@@ -281,17 +299,54 @@ enum AudioBitratePreset: UInt16, CaseIterable, Identifiable {
         case .opus128: return "128k"
         case .opus192: return "192k"
         case .opus320: return "320k"
-        case .losslessPcm: return "PCM"
+        case .losslessPcm: return "无损"
+        case .hiresPcm24: return "24-bit"
         }
     }
 
     var label: String {
         switch self {
-        case .opus64: return "64 kbps"
-        case .opus128: return "128 kbps"
-        case .opus192: return "192 kbps"
-        case .opus320: return "320 kbps"
-        case .losslessPcm: return "无损 PCM"
+        case .opus64: return "Opus 64 kbps"
+        case .opus128: return "Opus 128 kbps"
+        case .opus192: return "Opus 192 kbps"
+        case .opus320: return "Opus 320 kbps"
+        case .losslessPcm: return "无损 PCM · 1.54 Mbps"
+        case .hiresPcm24: return "Hi-Res 24-bit · 2.30 Mbps"
+        }
+    }
+
+    static func formatMeasuredBitrate(_ bps: UInt64) -> String {
+        if bps >= 1_000_000 {
+            return String(format: "%.2f Mbps", Double(bps) / 1_000_000.0)
+        }
+        return "\(bps / 1000) kbps"
+    }
+}
+
+enum AudioOutputRoutePreference: String, CaseIterable, Identifiable {
+    /// Automatically uses connected headphones/Bluetooth/USB DAC, and forces bottom loudspeaker
+    /// instead of the quiet phone earpiece whenever using built-in audio.
+    case autoSpeaker
+    /// Forces loud bottom built-in speaker even if another route is available.
+    case speaker
+    /// Uses the phone earpiece receiver for private listening.
+    case receiver
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .autoSpeaker: return "智能外放 / 耳机"
+        case .speaker: return "外放扬声器"
+        case .receiver: return "听筒"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .autoSpeaker: return "hifispeaker.2.fill"
+        case .speaker: return "speaker.wave.3.fill"
+        case .receiver: return "iphone.gen3"
         }
     }
 }

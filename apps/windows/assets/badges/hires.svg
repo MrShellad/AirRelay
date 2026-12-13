@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor">
+  <!-- Outer Hi-Res Audio badge frame with inner gold bar & crisp geometric HR + audio spectrum bars -->
+  <path fill-rule="evenodd" d="M36 24h184a12 12 0 0 1 12 12v184a12 12 0 0 1-12 12H36a12 12 0 0 1-12-12V36a12 12 0 0 1 12-12Zm8 20v120h168V44H44Z"/>
+  <!-- Geometric 'H' -->
+  <path d="M64 64h20v32h32V64h20v80h-20v-30H84v30H64V64Z"/>
+  <!-- Geometric 'R' -->
+  <path fill-rule="evenodd" d="M148 64h40c16 0 26 9 26 24 0 11-6 19-16 22l18 34h-22l-16-31h-10v31h-20V64Zm20 17v17h18c6 0 10-3 10-8.5S192 81 186 81h-18Z"/>
+  <!-- Bottom bar: crisp 5-bar high-resolution audio spectrum mark -->
+  <path d="M68 188h14v20H68zm28-8h14v28H96zm28-6h14v34h-14zm28 6h14v28h-14zm28 8h14v20h-14z"/>
+</svg>

@@ -984,7 +984,11 @@ impl IosAudioEngine {
             AudioConnectionStatus::Connecting
         } else {
             AudioConnectionStatus::Connected {
-                codec: if self.stream_bitrate_kbps == 0 {
+                codec: if self.stream_bitrate_kbps
+                    == relay_protocol::media::HIRES_PCM24_BITRATE_KBPS
+                {
+                    AudioCodec::PcmI24
+                } else if self.stream_bitrate_kbps == 0 {
                     AudioCodec::PcmI16
                 } else {
                     AudioCodec::Opus
@@ -1059,10 +1063,13 @@ impl IosAudioEngine {
         self.audio_transport.set_encrypted_transport(enabled);
     }
 
-    /// Updates outbound bitrate in kbps (`0` = lossless PCM, otherwise 32..=510 kbps Opus).
+    /// Updates outbound bitrate in kbps (`0` = lossless 16-bit PCM, `HIRES_PCM24_BITRATE_KBPS`
+    /// (`2304`) = Hi-Res 24-bit lossless PCM, otherwise 32..=510 kbps Opus).
     pub fn set_bitrate_kbps(&mut self, bitrate_kbps: u16) {
         let normalized = if bitrate_kbps == 0 {
             0
+        } else if bitrate_kbps >= relay_protocol::media::HIRES_PCM24_BITRATE_KBPS {
+            relay_protocol::media::HIRES_PCM24_BITRATE_KBPS
         } else {
             bitrate_kbps.clamp(32, 510)
         };
@@ -1497,6 +1504,7 @@ fn codec_label(codec: AudioCodec) -> &'static str {
     match codec {
         AudioCodec::Opus => "Opus",
         AudioCodec::PcmI16 => "PCM 16-bit",
+        AudioCodec::PcmI24 => "Hi-Res PCM 24-bit",
     }
 }
 
@@ -1784,5 +1792,35 @@ mod tests {
             FRAME_SAMPLES_INTERLEAVED
         );
         assert!(out.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn set_bitrate_preserves_hires_24bit_lossless_and_standard_pcm() {
+        let slot = Arc::new(AudioIngestSlot::new());
+        let rx_slot = Arc::new(AudioReceiveSlot::new());
+        let mut engine = IosAudioEngine::start(
+            IosCoreConfig {
+                device_name: "HiRes Test iPhone".into(),
+                storage_path: String::new(),
+                preferred_port: 19475,
+                transport_hint: "wifi".into(),
+                encrypted_transport: false,
+            },
+            slot,
+            rx_slot,
+        )
+        .expect("iOS engine should start");
+
+        engine.set_bitrate_kbps(relay_protocol::media::HIRES_PCM24_BITRATE_KBPS);
+        assert_eq!(
+            engine.poll_snapshot().streaming.bitrate_kbps,
+            relay_protocol::media::HIRES_PCM24_BITRATE_KBPS
+        );
+
+        engine.set_bitrate_kbps(0);
+        assert_eq!(engine.poll_snapshot().streaming.bitrate_kbps, 0);
+
+        engine.set_bitrate_kbps(320);
+        assert_eq!(engine.poll_snapshot().streaming.bitrate_kbps, 320);
     }
 }

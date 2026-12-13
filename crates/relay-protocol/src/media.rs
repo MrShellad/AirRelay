@@ -48,11 +48,19 @@ pub const PCM_FRAME_DURATION_MS: u16 = 5;
 /// Samples per channel for a 5 ms frame at 48 kHz.
 pub const PCM_SAMPLES_PER_CHANNEL: usize = 240;
 
+/// Hi-Res 48 kHz / 24-bit stereo uncompressed PCM bitrate identifier in kbps (`48 * 24 * 2`).
+pub const HIRES_PCM24_BITRATE_KBPS: u16 = 2304;
+
+/// Hi-Res 48 kHz / 24-bit stereo uncompressed PCM bitrate in bits/sec.
+pub const HIRES_PCM24_BITRATE_BPS: u32 = 2_304_000;
+
 /// Audio payload codec identifier.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum AudioCodec {
     PcmI16,
     Opus,
+    /// Hi-Res 48 kHz / 24-bit signed little-endian lossless PCM (sent in 2.5 ms MTU-safe chunks).
+    PcmI24,
 }
 
 impl AudioCodec {
@@ -60,6 +68,7 @@ impl AudioCodec {
         match self {
             Self::PcmI16 => 1,
             Self::Opus => 2,
+            Self::PcmI24 => 3,
         }
     }
 
@@ -67,6 +76,7 @@ impl AudioCodec {
         match value {
             1 => Some(Self::PcmI16),
             2 => Some(Self::Opus),
+            3 => Some(Self::PcmI24),
             _ => None,
         }
     }
@@ -341,11 +351,41 @@ pub fn decode_pcm_i16_to_f32(bytes: &[u8]) -> Result<Vec<f32>, MediaCodecError> 
     Ok(out)
 }
 
+const PCM_I24_MAX_F32: f32 = 8_388_607.0;
+
+/// Quantizes normalized `f32` (`-1.0..=1.0`) interleaved samples into packed 24-bit signed
+/// little-endian PCM bytes (`3 bytes/sample`, preserving full `f32` 24-bit mantissa precision).
+pub fn encode_pcm_f32_to_i24(samples: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(samples.len() * 3);
+    for &sample in samples {
+        let clamped = sample.clamp(-1.0, 1.0);
+        let quantized = (clamped * PCM_I24_MAX_F32).round() as i32;
+        let le = quantized.to_le_bytes();
+        out.extend_from_slice(&le[..3]);
+    }
+    out
+}
+
+/// Decodes packed 24-bit signed little-endian PCM bytes into normalized `f32` (`-1.0..=1.0`) samples.
+pub fn decode_pcm_i24_to_f32(bytes: &[u8]) -> Result<Vec<f32>, MediaCodecError> {
+    if !bytes.len().is_multiple_of(3) {
+        return Err(MediaCodecError::MisalignedPcmPayload);
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 3);
+    for chunk in bytes.chunks_exact(3) {
+        let sign = if (chunk[2] & 0x80) != 0 { 0xFF } else { 0x00 };
+        let val = i32::from_le_bytes([chunk[0], chunk[1], chunk[2], sign]);
+        out.push((val as f32 / PCM_I24_MAX_F32).clamp(-1.0, 1.0));
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         AUDIO_HEADER_LEN, AudioCodec, AudioDatagram, AudioDatagramHeader, MediaCodecError,
-        PCM_SAMPLES_PER_CHANNEL, decode_pcm_i16_to_f32, encode_pcm_f32_to_i16,
+        PCM_SAMPLES_PER_CHANNEL, decode_pcm_i16_to_f32, decode_pcm_i24_to_f32,
+        encode_pcm_f32_to_i16, encode_pcm_f32_to_i24,
     };
     use crate::{PROTOCOL_MAJOR, SessionId, StreamId};
 
@@ -381,6 +421,20 @@ mod tests {
         let recovered = decode_pcm_i16_to_f32(&decoded.payload).unwrap();
         assert_eq!(recovered.len(), samples.len());
         assert!((recovered[0] - 0.5).abs() < 0.001);
+
+        // Hi-Res 24-bit 2.5 ms sub-frame (120 stereo pairs = 720 bytes) stays well under 1200 B MTU.
+        let hires_chunk = vec![0.123_456_7f32, -0.765_432_1f32]
+            .into_iter()
+            .cycle()
+            .take(PCM_SAMPLES_PER_CHANNEL)
+            .collect::<Vec<_>>();
+        let p24 = encode_pcm_f32_to_i24(&hires_chunk);
+        assert_eq!(p24.len(), 720);
+        assert!(AUDIO_HEADER_LEN + p24.len() < 1200);
+        let back24 = decode_pcm_i24_to_f32(&p24).unwrap();
+        assert_eq!(back24.len(), hires_chunk.len());
+        assert!((back24[0] - 0.123_456_7).abs() < 1e-6);
+        assert!((back24[1] + 0.765_432_1).abs() < 1e-6);
     }
 
     #[test]
