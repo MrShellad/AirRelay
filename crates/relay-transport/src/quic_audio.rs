@@ -1254,6 +1254,9 @@ async fn run_plain_udp_receiver(
                         | std::io::ErrorKind::Interrupted
                 ) =>
             {
+                // Yield briefly on Windows WSAECONNRESET so the single-threaded Tokio
+                // runtime never starves shutdown/control commands.
+                tokio::time::sleep(Duration::from_millis(5)).await;
                 continue;
             }
             Err(_) => break,

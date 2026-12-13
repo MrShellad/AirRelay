@@ -8,6 +8,7 @@ struct SettingsTabView: View {
         VStack(spacing: 18) {
             diagnosticsSection
             audioTransportSection
+            powerProtectionSection
             experienceSection
             aboutSection
         }
@@ -162,6 +163,72 @@ struct SettingsTabView: View {
                             .tint(.green)
                         }
                         Text("检测到电话、微信语音、FaceTime 或 Siri 时自动暂停采集与播放并让出硬件，结束后自动恢复串流（保留与普通音乐混音）。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineSpacing(3)
+                    }
+                    .padding(16)
+                }
+            }
+        }
+    }
+
+    private var powerProtectionSection: some View {
+        VStack(spacing: 8) {
+            HIGSectionHeader("省电与断线保护")
+
+            HIGCard(padding: 0) {
+                VStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("闲置自动关闭串流")
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            Text(coordinator.idleAutoStopPreset.label)
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(Color.accentColor)
+                        }
+
+                        Picker("闲置自动关闭串流", selection: Binding(
+                            get: { coordinator.idleAutoStopPreset },
+                            set: { coordinator.updateIdleAutoStopPreset($0) }
+                        )) {
+                            ForEach(IdleAutoStopPreset.allCases) { preset in
+                                Text(preset.shortLabel).tag(preset)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        Text("关闭单个通道时保持串流待命，方便随时重新启用；若全部通道均无有效传输超过设定时长，将自动停止串流进入省电状态。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineSpacing(3)
+                    }
+                    .padding(16)
+
+                    HIGCardDivider().padding(.leading, 16)
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("非正常断线最大重连次数")
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            Text(coordinator.maxReconnectAttempts.label)
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(Color.accentColor)
+                        }
+
+                        Picker("非正常断线最大重连次数", selection: Binding(
+                            get: { coordinator.maxReconnectAttempts },
+                            set: { coordinator.updateMaxReconnectAttempts($0) }
+                        )) {
+                            ForEach(MaxReconnectAttemptsPreset.allCases) { preset in
+                                Text(preset.shortLabel).tag(preset)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        Text("与对端异常断线时按退避策略低负载重连；超过次数仍失败则自动关闭串流进入省电状态，避免后台高负载耗电。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineSpacing(3)

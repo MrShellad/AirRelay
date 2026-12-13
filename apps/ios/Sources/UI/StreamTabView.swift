@@ -13,12 +13,75 @@ struct StreamTabView: View {
             if coordinator.isPausedByInterruption {
                 interruptionBanner
             }
+            if let notice = coordinator.powerSavingNotice {
+                powerSavingBanner(message: notice)
+            }
+            if coordinator.isSessionCurrentlyIdle {
+                idleStandbyStrip
+            }
             targetSummaryCard
             microphoneCard(streaming: streaming)
             videoCaptureCard
             pcAudioReceiveCard(receiving: receiving)
             pipelineSummaryStrip(streaming: streaming)
             primaryStreamButton
+        }
+    }
+
+    private func powerSavingBanner(message: String) -> some View {
+        HIGCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 10) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.green.opacity(0.18))
+                        Image(systemName: "leaf.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.green)
+                    }
+                    .frame(width: 28, height: 28)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("已进入省电状态")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.green)
+                        Text(message)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineSpacing(3)
+                    }
+
+                    Spacer()
+
+                    Button("忽略") {
+                        coordinator.dismissPowerSavingNotice()
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var idleStandbyStrip: some View {
+        HIGCard(padding: 13) {
+            HStack(spacing: 10) {
+                Image(systemName: "moon.zzz.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(.cyan)
+                Text("串流待命中 · 随时可开启任意音视频通道")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                if let countdown = coordinator.formattedIdleCountdown {
+                    HIGBadgePill(
+                        text: "\(countdown) 后省电",
+                        foreground: .cyan,
+                        background: Color.cyan.opacity(0.15)
+                    )
+                }
+            }
         }
     }
 

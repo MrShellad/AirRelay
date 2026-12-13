@@ -258,6 +258,12 @@ struct ContentView: View {
             let fps = coordinator.videoTelemetry.fps
             return fps > 0 ? "视频 · \(fps)fps" : "视频串流"
         }
+        if coordinator.isSessionCurrentlyIdle {
+            if let countdown = coordinator.formattedIdleCountdown {
+                return "待命 · \(countdown)"
+            }
+            return "串流待命"
+        }
         return "串流就绪"
     }
 }
