@@ -13,6 +13,7 @@ settings:
     ENABLE_BITCODE: "NO"
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
+    AIRRELAY_APP_BUNDLE_ID: "com.airrelay.ios"
 
 targets:
   AirRelay:
@@ -36,23 +37,53 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         UIBackgroundModes:
           - audio
+        NSCameraUsageDescription: "AirRelay 需要访问相机，以将本机摄像头画面低延迟 H.264 串流至已配对的设备。"
         NSMicrophoneUsageDescription: "AirRelay 需要访问麦克风，以将本机语音低延迟串流至已配对的设备。"
-        NSLocalNetworkUsageDescription: "AirRelay 需要访问本地网络，用于在局域网内发现、配对并向电脑传输实时音频。"
+        NSLocalNetworkUsageDescription: "AirRelay 需要访问本地网络，用于在局域网内发现、配对并向电脑传输实时音视频。"
         NSBonjourServices:
           - _airrelay._udp
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.airrelay.ios
+        PRODUCT_BUNDLE_IDENTIFIER: $(AIRRELAY_APP_BUNDLE_ID)
         PRODUCT_NAME: AirRelay
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
         OTHER_LDFLAGS: "$(inherited) -lresolv"
     dependencies:
+      - target: AirRelayBroadcast
+        embed: true
       - framework: Frameworks/AirRelayCoreFFI.xcframework
         embed: false
       - sdk: AudioToolbox.framework
       - sdk: AVFoundation.framework
       - sdk: AVKit.framework
       - sdk: CallKit.framework
+      - sdk: CoreMedia.framework
+      - sdk: CoreVideo.framework
       - sdk: Network.framework
+      - sdk: ReplayKit.framework
       - sdk: Security.framework
+      - sdk: VideoToolbox.framework
+
+  AirRelayBroadcast:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: BroadcastExtension
+        excludes:
+          - Info.plist
+    settings:
+      base:
+        INFOPLIST_FILE: BroadcastExtension/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: $(AIRRELAY_APP_BUNDLE_ID).broadcast
+        PRODUCT_NAME: AirRelayBroadcast
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+    dependencies:
+      - sdk: AVFoundation.framework
+      - sdk: CoreMedia.framework
+      - sdk: CoreVideo.framework
+      - sdk: Network.framework
+      - sdk: ReplayKit.framework
+      - sdk: VideoToolbox.framework

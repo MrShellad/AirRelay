@@ -11,6 +11,7 @@ mod settings_modal;
 mod status_bar;
 mod theme;
 mod titlebar;
+mod video_bridge;
 mod view_model;
 mod workspace;
 
@@ -37,6 +38,7 @@ use settings::{
     SavedDeviceTrack, VideoUserSettings, WindowLayoutSettings,
 };
 use theme::{AppThemePreset, Theme, layout, typography};
+use video_bridge::VideoBridge;
 use view_model::{LayoutBreakpoint, MediaUiState};
 
 actions!(
@@ -89,6 +91,7 @@ pub(crate) struct DesktopView {
     pub(crate) discovery: DiscoveryBridge,
     pub(crate) pairing: PairingBridge,
     pub(crate) audio: AudioBridge,
+    pub(crate) video: VideoBridge,
     pub(crate) ui: MediaUiState,
     pub(crate) devices: Vec<DeviceCardView>,
     pub(crate) selected_device_id: Option<String>,
@@ -154,7 +157,8 @@ impl DesktopView {
             host_name,
             pairing.service_port(),
         );
-        let audio = AudioBridge::start(pairing.service_port(), device_id, allowed_peers);
+        let audio = AudioBridge::start(pairing.service_port(), device_id, allowed_peers.clone());
+        let video = VideoBridge::start(pairing.service_port(), allowed_peers);
         audio.set_encrypted_transport(initial_settings.general.encrypted_transport);
         let mut ui = MediaUiState {
             active_mixer_tab: initial_settings.mixer.parsed_tab(),
@@ -192,15 +196,18 @@ impl DesktopView {
             custom_device_name: initial_settings.general.device_name.clone(),
             preferred_service_port: initial_settings.general.service_port,
             port_draft_input: initial_settings.general.service_port.to_string(),
+            video_listen_port: video.listen_port(),
             ..MediaUiState::default()
         };
         pairing.project_into(&mut ui);
         discovery.project_into(&mut ui, &[]);
 
         cx.spawn(async move |this, cx| {
+            let mut fast_video_tick = false;
             loop {
+                let tick_ms = if fast_video_tick { 16 } else { 50 };
                 cx.background_executor()
-                    .timer(Duration::from_millis(50))
+                    .timer(Duration::from_millis(tick_ms))
                     .await;
                 let keep_running = this.update(cx, |view, cx| {
                     let added_ids: Vec<String> =
@@ -226,9 +233,12 @@ impl DesktopView {
                     if poll.changed {
                         let paired_ids = view.ui.paired_device_ids.clone();
                         view.audio.sync_allowed_peers(&paired_ids, &mut view.ui);
+                        view.video.sync_allowed_peers(&paired_ids);
                     }
                     view.audio.sync_playback_controls(&view.ui);
                     let audio_changed = view.audio.poll_and_project(&mut view.ui);
+                    let video_changed = view.video.poll_and_project(&mut view.ui);
+                    fast_video_tick = view.ui.video_telemetry.active && view.ui.vcam_enabled;
                     view.maybe_schedule_settings_save(cx);
                     if view.ui.is_scanning {
                         view.ui.scan_angle_rad = (view.ui.scan_angle_rad + 0.35) % TAU;
@@ -236,7 +246,7 @@ impl DesktopView {
                     } else if view.ui.scan_angle_rad != 0.0 {
                         view.ui.scan_angle_rad = 0.0;
                         cx.notify();
-                    } else if discovery_changed || poll.changed || audio_changed {
+                    } else if discovery_changed || poll.changed || audio_changed || video_changed {
                         cx.notify();
                     }
                 });
@@ -279,6 +289,7 @@ impl DesktopView {
             discovery,
             pairing,
             audio,
+            video,
             ui,
             devices: Vec::new(),
             selected_device_id: None,
@@ -723,6 +734,7 @@ impl DesktopView {
             self.add_paired_device(&record);
             let paired_ids = self.ui.paired_device_ids.clone();
             self.audio.sync_allowed_peers(&paired_ids, &mut self.ui);
+            self.video.sync_allowed_peers(&paired_ids);
         }
         cx.notify();
     }
@@ -817,6 +829,7 @@ impl Render for DesktopView {
 
         let sidebar_docked = breakpoint != LayoutBreakpoint::Compact && sidebar_visible;
         let sidebar_drawer = breakpoint == LayoutBreakpoint::Compact && sidebar_visible;
+        self.video.drain_stale_images(window);
         let inspector_docked = breakpoint == LayoutBreakpoint::Wide && inspector_visible;
         let inspector_drawer = breakpoint != LayoutBreakpoint::Wide && inspector_visible;
         let any_drawer_open = sidebar_drawer || inspector_drawer;

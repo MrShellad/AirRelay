@@ -482,6 +482,7 @@ pub struct IosReceivingStatusView {
     pub codec: Option<String>,
     pub level_l: f32,
     pub level_r: f32,
+    pub latency_ms: Option<u32>,
     pub measured_bitrate_bps: Option<u64>,
     pub packet_loss_ratio: Option<f32>,
     pub buffer_depth_ms: u32,
@@ -1470,6 +1471,7 @@ impl IosAudioEngine {
             } else {
                 0.0
             },
+            latency_ms: fresh_incoming.and_then(|t| t.metrics.latency_ms),
             measured_bitrate_bps: fresh_incoming.and_then(|t| t.metrics.bitrate_bps),
             packet_loss_ratio: fresh_incoming.and_then(|t| t.metrics.packet_loss_ratio),
             buffer_depth_ms: self.receive_slot.buffered_ms(),

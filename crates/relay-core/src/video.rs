@@ -1,0 +1,260 @@
+//! Platform-independent bounded video chunk reassembler and real-time video telemetry model.
+//!
+//! Enforces AirRelay real-time video invariants:
+//! - Bounded in-flight assembly window drops stale incomplete frames instead of growing memory.
+//! - Out-of-order UDP chunks within a frame are reassembled cleanly; expired frames older than
+//!   the last completed frame are dropped immediately.
+
+use std::collections::BTreeMap;
+
+use relay_protocol::video::{VideoChunkPacket, VideoCodec};
+
+const MAX_INFLIGHT_FRAMES: usize = 4;
+const MAX_CHUNKS_PER_FRAME: usize = 512;
+
+/// Complete reassembled H.264 Annex-B access unit ready for platform/transport decoding.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AssembledVideoFrame {
+    pub device_id: String,
+    pub frame_id: u32,
+    pub timestamp_us: u64,
+    pub width: u16,
+    pub height: u16,
+    pub codec: VideoCodec,
+    pub is_keyframe: bool,
+    pub is_screen_broadcast: bool,
+    pub annex_b_data: Vec<u8>,
+}
+
+/// Real-time video reception telemetry projected into the desktop UI.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct VideoTelemetry {
+    pub active: bool,
+    pub peer_device_id: Option<String>,
+    pub is_screen_broadcast: bool,
+    pub width: u16,
+    pub height: u16,
+    pub fps: u16,
+    pub bitrate_bps: u64,
+    pub frames_received: u64,
+    pub frames_dropped: u64,
+    pub decode_errors: u64,
+}
+
+struct PartialFrame {
+    device_id: String,
+    timestamp_us: u64,
+    width: u16,
+    height: u16,
+    codec: VideoCodec,
+    is_keyframe: bool,
+    is_screen_broadcast: bool,
+    chunk_count: usize,
+    received_count: usize,
+    total_bytes: usize,
+    chunks: Vec<Option<Vec<u8>>>,
+}
+
+/// Bounded per-peer UDP video chunk reassembler.
+#[derive(Default)]
+pub struct VideoFrameReassembler {
+    active_peer_id: Option<String>,
+    last_completed_frame_id: Option<u32>,
+    inflight: BTreeMap<u32, PartialFrame>,
+    frames_completed: u64,
+    frames_dropped: u64,
+}
+
+impl VideoFrameReassembler {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn frames_completed(&self) -> u64 {
+        self.frames_completed
+    }
+
+    pub fn frames_dropped(&self) -> u64 {
+        self.frames_dropped
+    }
+
+    /// Feeds one decoded UDP `VideoChunkPacket`. Returns `Some(AssembledVideoFrame)` the moment
+    /// all chunks for a frame have arrived.
+    pub fn push_chunk(&mut self, pkt: VideoChunkPacket) -> Option<AssembledVideoFrame> {
+        let chunk_count = usize::from(pkt.chunk_count);
+        let chunk_index = usize::from(pkt.chunk_index);
+        if chunk_count == 0 || chunk_count > MAX_CHUNKS_PER_FRAME || chunk_index >= chunk_count {
+            self.frames_dropped += 1;
+            return None;
+        }
+
+        // Reset sequence tracking cleanly if a different paired peer takes over the video stage
+        // or if the sender restarted its frame counter from 1.
+        let peer_changed = self.active_peer_id.as_deref() != Some(pkt.device_id.as_str());
+        let counter_restarted = self
+            .last_completed_frame_id
+            .is_some_and(|last| pkt.frame_id <= 2 && last > 10);
+        if peer_changed || counter_restarted {
+            self.active_peer_id = Some(pkt.device_id.clone());
+            self.last_completed_frame_id = None;
+            self.inflight.clear();
+        }
+
+        // Drop stale chunks belonging to frames older than the last completed frame.
+        if let Some(last) = self.last_completed_frame_id
+            && pkt.frame_id <= last
+        {
+            return None;
+        }
+
+        // Fast path for single-chunk frames (common for small P-frames).
+        let is_keyframe = pkt.is_keyframe();
+        let is_screen_broadcast = pkt.is_screen_broadcast();
+        if chunk_count == 1 {
+            self.evict_older_than(pkt.frame_id);
+            self.last_completed_frame_id = Some(pkt.frame_id);
+            self.frames_completed += 1;
+            return Some(AssembledVideoFrame {
+                device_id: pkt.device_id,
+                frame_id: pkt.frame_id,
+                timestamp_us: pkt.timestamp_us,
+                width: pkt.width,
+                height: pkt.height,
+                codec: pkt.codec,
+                is_keyframe,
+                is_screen_broadcast,
+                annex_b_data: pkt.payload,
+            });
+        }
+
+        if !self.inflight.contains_key(&pkt.frame_id) {
+            while self.inflight.len() >= MAX_INFLIGHT_FRAMES {
+                if let Some((&oldest_id, _)) = self.inflight.first_key_value() {
+                    self.inflight.remove(&oldest_id);
+                    self.frames_dropped += 1;
+                } else {
+                    break;
+                }
+            }
+            self.inflight.insert(
+                pkt.frame_id,
+                PartialFrame {
+                    device_id: pkt.device_id,
+                    timestamp_us: pkt.timestamp_us,
+                    width: pkt.width,
+                    height: pkt.height,
+                    codec: pkt.codec,
+                    is_keyframe,
+                    is_screen_broadcast,
+                    chunk_count,
+                    received_count: 0,
+                    total_bytes: 0,
+                    chunks: vec![None; chunk_count],
+                },
+            );
+        }
+
+        let entry = self.inflight.get_mut(&pkt.frame_id)?;
+        if entry.chunk_count != chunk_count {
+            self.inflight.remove(&pkt.frame_id);
+            self.frames_dropped += 1;
+            return None;
+        }
+        if entry.chunks[chunk_index].is_none() {
+            entry.total_bytes += pkt.payload.len();
+            entry.chunks[chunk_index] = Some(pkt.payload);
+            entry.received_count += 1;
+        }
+
+        if entry.received_count < entry.chunk_count {
+            return None;
+        }
+
+        let completed = self.inflight.remove(&pkt.frame_id)?;
+        self.evict_older_than(pkt.frame_id);
+        self.last_completed_frame_id = Some(pkt.frame_id);
+        self.frames_completed += 1;
+
+        let mut annex_b_data = Vec::with_capacity(completed.total_bytes);
+        for chunk in completed.chunks.into_iter().flatten() {
+            annex_b_data.extend_from_slice(&chunk);
+        }
+
+        Some(AssembledVideoFrame {
+            device_id: completed.device_id,
+            frame_id: pkt.frame_id,
+            timestamp_us: completed.timestamp_us,
+            width: completed.width,
+            height: completed.height,
+            codec: completed.codec,
+            is_keyframe: completed.is_keyframe,
+            is_screen_broadcast: completed.is_screen_broadcast,
+            annex_b_data,
+        })
+    }
+
+    fn evict_older_than(&mut self, frame_id: u32) {
+        let stale: Vec<u32> = self
+            .inflight
+            .keys()
+            .copied()
+            .filter(|&id| id < frame_id)
+            .collect();
+        for id in stale {
+            self.inflight.remove(&id);
+            self.frames_dropped += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use relay_protocol::{
+        PROTOCOL_MAJOR,
+        video::{VIDEO_FLAG_KEYFRAME, VideoChunkPacket, VideoCodec},
+    };
+
+    use super::VideoFrameReassembler;
+
+    fn make_chunk(frame_id: u32, idx: u16, count: u16, data: &[u8]) -> VideoChunkPacket {
+        VideoChunkPacket {
+            protocol_major: PROTOCOL_MAJOR,
+            frame_id,
+            chunk_index: idx,
+            chunk_count: count,
+            timestamp_us: u64::from(frame_id) * 33_333,
+            width: 1280,
+            height: 720,
+            codec: VideoCodec::H264AnnexB,
+            flags: if frame_id == 1 {
+                VIDEO_FLAG_KEYFRAME
+            } else {
+                0
+            },
+            device_id: "ios-1".into(),
+            payload: data.to_vec(),
+        }
+    }
+
+    #[test]
+    fn reassembles_out_of_order_chunks_and_drops_stale_incomplete_frames() {
+        let mut r = VideoFrameReassembler::new();
+        // Frame 1 arrives in 3 chunks out of order.
+        assert!(r.push_chunk(make_chunk(1, 2, 3, b"CCC")).is_none());
+        assert!(r.push_chunk(make_chunk(1, 0, 3, b"AAA")).is_none());
+        let f1 = r.push_chunk(make_chunk(1, 1, 3, b"BBB")).unwrap();
+        assert_eq!(f1.frame_id, 1);
+        assert!(f1.is_keyframe);
+        assert_eq!(f1.annex_b_data, b"AAABBBCCC");
+
+        // Frame 2 is incomplete when frame 3 finishes -> frame 2 evicted & counted as dropped.
+        assert!(r.push_chunk(make_chunk(2, 0, 2, b"XX")).is_none());
+        let f3 = r.push_chunk(make_chunk(3, 0, 1, b"ZZZ")).unwrap();
+        assert_eq!(f3.frame_id, 3);
+        assert_eq!(r.frames_completed(), 2);
+        assert_eq!(r.frames_dropped(), 1);
+
+        // Late chunk for frame 2 is ignored cleanly.
+        assert!(r.push_chunk(make_chunk(2, 1, 2, b"YY")).is_none());
+    }
+}

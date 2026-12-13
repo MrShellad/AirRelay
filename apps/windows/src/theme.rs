@@ -43,6 +43,7 @@ pub struct Theme {
     pub focus_surface: Rgba,
     /// Video preview stage backdrop and silhouette.
     pub preview_bg: Rgba,
+    #[allow(dead_code, reason = "reserved theme surface token")]
     pub preview_silhouette: Rgba,
     pub text_white: Rgba,
     /// High-contrast white ink used exclusively on saturated accent surfaces (`blue_600`, `rose_500`, switch knobs).

@@ -1,0 +1,389 @@
+import AVFoundation
+import CoreMedia
+import CoreVideo
+import Foundation
+import Network
+import ReplayKit
+import VideoToolbox
+
+private final class BroadcastEncoderBox {
+    var onEncoded: ((Data, Int, Int, Bool, UInt32) -> Void)?
+    var width: Int = 720
+    var height: Int = 1280
+}
+
+/// Lightweight ReplayKit Broadcast Upload Extension (`< 50 MB` memory budget).
+///
+/// Hardware-encodes screen video to H.264 Annex-B via `VideoToolbox` and forwards both
+/// video chunks (`b"BV"`) and `.audioApp` PCM (`b"BA"`) over localhost UDP (`127.0.0.1:48921`)
+/// to the main AirRelay app — requiring zero paid App Group entitlements.
+final class SampleHandler: RPBroadcastSampleHandler {
+    private static let loopbackPort: UInt16 = 48_921
+    private static let maxChunkPayload: Int = 1_100
+    private static let targetBitrateBps: Int = 4_000_000
+
+    private let workQueue = DispatchQueue(
+        label: "com.airrelay.ios.broadcast.work",
+        qos: .userInitiated
+    )
+    private var connection: NWConnection?
+    private var vtSession: VTCompressionSession?
+    private var encoderBox: BroadcastEncoderBox?
+    private var encodedWidth: Int = 0
+    private var encodedHeight: Int = 0
+    private var frameCounter: UInt32 = 0
+    private var epochTime: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
+
+    override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
+        workQueue.async { [weak self] in
+            guard let self else { return }
+            self.epochTime = CFAbsoluteTimeGetCurrent()
+            self.frameCounter = 0
+            if let port = NWEndpoint.Port(rawValue: Self.loopbackPort) {
+                let conn = NWConnection(
+                    host: NWEndpoint.Host("127.0.0.1"),
+                    port: port,
+                    using: .udp
+                )
+                conn.start(queue: self.workQueue)
+                self.connection = conn
+            }
+        }
+    }
+
+    override func broadcastPaused() {
+        // ReplayKit stops delivering frames automatically while paused.
+    }
+
+    override func broadcastResumed() {
+        // Next frame will resume encoding cleanly.
+    }
+
+    override func broadcastFinished() {
+        workQueue.sync {
+            teardownEncoderLocked()
+            connection?.cancel()
+            connection = nil
+        }
+    }
+
+    override func processSampleBuffer(
+        _ sampleBuffer: CMSampleBuffer,
+        with sampleBufferType: RPSampleBufferType
+    ) {
+        switch sampleBufferType {
+        case .video:
+            guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+            let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+            workQueue.async { [weak self] in
+                self?.encodeVideoFrameLocked(pixelBuffer: pixelBuffer, pts: pts)
+            }
+        case .audioApp:
+            if let pcmData = Self.extractStereoFloat32(from: sampleBuffer) {
+                workQueue.async { [weak self] in
+                    self?.sendSystemAudioLocked(pcmData)
+                }
+            }
+        case .audioMic:
+            // Microphone audio is handled directly by the main app's low-latency RemoteIO engine.
+            break
+        @unknown default:
+            break
+        }
+    }
+
+    private func encodeVideoFrameLocked(pixelBuffer: CVPixelBuffer, pts: CMTime) {
+        let srcW = CVPixelBufferGetWidth(pixelBuffer)
+        let srcH = CVPixelBufferGetHeight(pixelBuffer)
+        let (targetW, targetH) = Self.scaledDimensions(width: srcW, height: srcH, maxLongEdge: 1280)
+
+        if vtSession == nil || encodedWidth != targetW || encodedHeight != targetH {
+            configureEncoderLocked(width: targetW, height: targetH)
+        }
+        guard let session = vtSession else { return }
+
+        var flagsOut = VTEncodeInfoFlags()
+        VTCompressionSessionEncodeFrame(
+            session,
+            imageBuffer: pixelBuffer,
+            presentationTimeStamp: pts,
+            duration: CMTime(value: 1, timescale: 30),
+            frameProperties: nil,
+            sourceFrameRefcon: nil,
+            infoFlagsOut: &flagsOut
+        )
+    }
+
+    private func configureEncoderLocked(width: Int, height: Int) {
+        teardownEncoderLocked()
+
+        let box = BroadcastEncoderBox()
+        box.width = width
+        box.height = height
+        box.onEncoded = { [weak self] annexB, w, h, isKeyframe, tsMs in
+            self?.sendVideoAnnexBLocked(
+                annexB: annexB,
+                width: w,
+                height: h,
+                isKeyframe: isKeyframe,
+                tsMs: tsMs
+            )
+        }
+
+        var created: VTCompressionSession?
+        let status = VTCompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            width: Int32(width),
+            height: Int32(height),
+            codecType: kCMVideoCodecType_H264,
+            encoderSpecification: nil,
+            imageBufferAttributes: nil,
+            compressedDataAllocator: nil,
+            outputCallback: broadcastVTCallback,
+            refcon: Unmanaged.passUnretained(box).toOpaque(),
+            compressionSessionOut: &created
+        )
+        guard status == noErr, let session = created else { return }
+
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_Baseline_AutoLevel)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: 30))
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: 60))
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: Self.targetBitrateBps))
+        VTCompressionSessionPrepareToEncodeFrames(session)
+
+        vtSession = session
+        encoderBox = box
+        encodedWidth = width
+        encodedHeight = height
+    }
+
+    private func teardownEncoderLocked() {
+        if let session = vtSession {
+            VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
+            VTCompressionSessionInvalidate(session)
+            vtSession = nil
+        }
+        encoderBox = nil
+    }
+
+    private func sendVideoAnnexBLocked(
+        annexB: Data,
+        width: Int,
+        height: Int,
+        isKeyframe: Bool,
+        tsMs: UInt32
+    ) {
+        guard let conn = connection, !annexB.isEmpty else { return }
+        let chunkSize = Self.maxChunkPayload
+        let chunkCount = (annexB.count + chunkSize - 1) / chunkSize
+        guard chunkCount > 0, chunkCount <= Int(UInt16.max) else { return }
+
+        frameCounter &+= 1
+        let frameId = frameCounter
+        let flags: UInt8 = (isKeyframe ? 1 : 0) | (1 << 1)
+        let w16 = UInt16(clamping: width)
+        let h16 = UInt16(clamping: height)
+        let cnt16 = UInt16(chunkCount)
+
+        for idx in 0..<chunkCount {
+            let start = idx * chunkSize
+            let end = min(start + chunkSize, annexB.count)
+            var packet = Data(capacity: 20 + (end - start))
+            packet.append(0x42) // 'B'
+            packet.append(0x56) // 'V'
+            appendBE(&packet, w16)
+            appendBE(&packet, h16)
+            packet.append(flags)
+            packet.append(0)
+            appendBE(&packet, frameId)
+            appendBE(&packet, UInt16(idx))
+            appendBE(&packet, cnt16)
+            appendBE(&packet, tsMs)
+            packet.append(annexB[start..<end])
+            conn.send(content: packet, completion: .idempotent)
+        }
+    }
+
+    private func sendSystemAudioLocked(_ stereoFloatData: Data) {
+        guard let conn = connection, !stereoFloatData.isEmpty else { return }
+        let maxBytesPerPacket = 960 // 120 stereo frames = 2.5 ms at 48 kHz
+        var offset = 0
+        while offset < stereoFloatData.count {
+            let end = min(offset + maxBytesPerPacket, stereoFloatData.count)
+            var packet = Data(capacity: 2 + (end - offset))
+            packet.append(0x42) // 'B'
+            packet.append(0x41) // 'A'
+            packet.append(stereoFloatData[offset..<end])
+            conn.send(content: packet, completion: .idempotent)
+            offset = end
+        }
+    }
+
+    private static func scaledDimensions(width: Int, height: Int, maxLongEdge: Int) -> (Int, Int) {
+        guard width > 0, height > 0 else { return (720, 1280) }
+        let longEdge = max(width, height)
+        if longEdge <= maxLongEdge {
+            return (width & ~1, height & ~1)
+        }
+        let scale = Double(maxLongEdge) / Double(longEdge)
+        let w = max(320, Int((Double(width) * scale).rounded()) & ~1)
+        let h = max(240, Int((Double(height) * scale).rounded()) & ~1)
+        return (w, h)
+    }
+
+    private static func extractStereoFloat32(from sampleBuffer: CMSampleBuffer) -> Data? {
+        guard let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
+              let asbdPtr = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc) else {
+            return nil
+        }
+        let asbd = asbdPtr.pointee
+        guard asbd.mFormatID == kAudioFormatLinearPCM,
+              let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else {
+            return nil
+        }
+
+        var totalLength: Int = 0
+        var dataPointer: UnsafeMutablePointer<Int8>?
+        let status = CMBlockBufferGetDataPointer(
+            blockBuffer,
+            atOffset: 0,
+            lengthAtOffsetOut: nil,
+            totalLengthOut: &totalLength,
+            dataPointerOut: &dataPointer
+        )
+        guard status == kCMBlockBufferNoErr, let dataPointer, totalLength > 0 else {
+            return nil
+        }
+
+        let channels = max(1, Int(asbd.mChannelsPerFrame))
+        let isFloat = (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0
+        let isBigEndian = (asbd.mFormatFlags & kAudioFormatFlagIsBigEndian) != 0
+        let isNonInterleaved = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
+        let bits = Int(asbd.mBitsPerChannel)
+
+        // ReplayKit typically delivers 16-bit big-endian interleaved LPCM at 44.1/48 kHz.
+        if !isFloat && bits == 16 && !isNonInterleaved {
+            let sampleCount = totalLength / 2
+            let frameCount = sampleCount / channels
+            guard frameCount > 0 else { return nil }
+            let raw16 = UnsafeRawPointer(dataPointer).assumingMemoryBound(to: UInt16.self)
+            var out = [Float](repeating: 0, count: frameCount * 2)
+            let inv: Float = 1.0 / 32767.0
+            for f in 0..<frameCount {
+                let rawL = raw16[f * channels]
+                let i16L = Int16(bitPattern: isBigEndian ? UInt16(bigEndian: rawL) : UInt16(littleEndian: rawL))
+                let l = max(-1.0, min(1.0, Float(i16L) * inv))
+                let r: Float
+                if channels >= 2 {
+                    let rawR = raw16[f * channels + 1]
+                    let i16R = Int16(bitPattern: isBigEndian ? UInt16(bigEndian: rawR) : UInt16(littleEndian: rawR))
+                    r = max(-1.0, min(1.0, Float(i16R) * inv))
+                } else {
+                    r = l
+                }
+                out[f * 2] = l
+                out[f * 2 + 1] = r
+            }
+            return out.withUnsafeBufferPointer { Data(buffer: $0) }
+        }
+
+        if isFloat && bits == 32 && !isNonInterleaved {
+            let sampleCount = totalLength / 4
+            let frameCount = sampleCount / channels
+            guard frameCount > 0 else { return nil }
+            let rawF = UnsafeRawPointer(dataPointer).assumingMemoryBound(to: Float.self)
+            var out = [Float](repeating: 0, count: frameCount * 2)
+            for f in 0..<frameCount {
+                let l = max(-1.0, min(1.0, rawF[f * channels]))
+                let r = channels >= 2 ? max(-1.0, min(1.0, rawF[f * channels + 1])) : l
+                out[f * 2] = l
+                out[f * 2 + 1] = r
+            }
+            return out.withUnsafeBufferPointer { Data(buffer: $0) }
+        }
+
+        return nil
+    }
+
+    private func appendBE<T: FixedWidthInteger>(_ data: inout Data, _ value: T) {
+        var be = value.bigEndian
+        withUnsafeBytes(of: &be) { bytes in
+            data.append(contentsOf: bytes)
+        }
+    }
+}
+
+private let broadcastAnnexBStartCode: [UInt8] = [0x00, 0x00, 0x00, 0x01]
+
+private func broadcastVTCallback(
+    outputCallbackRefCon: UnsafeMutableRawPointer?,
+    sourceFrameRefCon: UnsafeMutableRawPointer?,
+    status: OSStatus,
+    infoFlags: VTEncodeInfoFlags,
+    sampleBuffer: CMSampleBuffer?
+) {
+    guard status == noErr,
+          let outputCallbackRefCon,
+          let sampleBuffer,
+          CMSampleBufferDataIsReady(sampleBuffer) else {
+        return
+    }
+    let box = Unmanaged<BroadcastEncoderBox>.fromOpaque(outputCallbackRefCon).takeUnretainedValue()
+    guard let onEncoded = box.onEncoded else { return }
+
+    let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[CFString: Any]]
+    let isNotSync = (attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool) ?? false
+    let isKeyframe = !isNotSync
+
+    var annexB = Data()
+    if isKeyframe, let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer) {
+        var spsPtr: UnsafePointer<UInt8>?
+        var spsSize: Int = 0
+        var ppsPtr: UnsafePointer<UInt8>?
+        var ppsSize: Int = 0
+        if CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+            formatDesc, parameterSetIndex: 0, parameterSetPointerOut: &spsPtr,
+            parameterSetSizeOut: &spsSize, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil
+        ) == noErr, let spsPtr, spsSize > 0 {
+            annexB.append(contentsOf: broadcastAnnexBStartCode)
+            annexB.append(spsPtr, count: spsSize)
+        }
+        if CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+            formatDesc, parameterSetIndex: 1, parameterSetPointerOut: &ppsPtr,
+            parameterSetSizeOut: &ppsSize, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil
+        ) == noErr, let ppsPtr, ppsSize > 0 {
+            annexB.append(contentsOf: broadcastAnnexBStartCode)
+            annexB.append(ppsPtr, count: ppsSize)
+        }
+    }
+
+    guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
+    var totalLength: Int = 0
+    var dataPointer: UnsafeMutablePointer<Int8>?
+    guard CMBlockBufferGetDataPointer(
+        blockBuffer, atOffset: 0, lengthAtOffsetOut: nil,
+        totalLengthOut: &totalLength, dataPointerOut: &dataPointer
+    ) == kCMBlockBufferNoErr, let dataPointer, totalLength > 4 else { return }
+
+    let rawBytes = UnsafeRawPointer(dataPointer).assumingMemoryBound(to: UInt8.self)
+    var offset = 0
+    while offset + 4 <= totalLength {
+        let nalLen = (Int(rawBytes[offset]) << 24)
+            | (Int(rawBytes[offset + 1]) << 16)
+            | (Int(rawBytes[offset + 2]) << 8)
+            | Int(rawBytes[offset + 3])
+        offset += 4
+        guard nalLen > 0, offset + nalLen <= totalLength else { break }
+        annexB.append(contentsOf: broadcastAnnexBStartCode)
+        annexB.append(rawBytes.advanced(by: offset), count: nalLen)
+        offset += nalLen
+    }
+
+    guard !annexB.isEmpty else { return }
+    let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+    let ptsSec = CMTimeGetSeconds(pts)
+    let tsMs = ptsSec.isFinite && ptsSec >= 0 ? UInt32(clamping: Int64(ptsSec * 1000.0)) : 0
+    onEncoded(annexB, box.width, box.height, isKeyframe, tsMs)
+}

@@ -23,11 +23,19 @@ enum MicPermissionState: Equatable {
 final class AirRelayCoordinator: ObservableObject {
     @Published var currentTab: AppTab = .stream
     @Published private(set) var isSessionActive: Bool = false
+    @Published private(set) var isPausedByInterruption: Bool = false
+    @Published private(set) var interruptionReason: String?
+    @Published private(set) var idleCountdownSeconds: Int?
+    @Published private(set) var powerSavingNotice: String?
     @Published private(set) var snapshot: IosCoreSnapshot?
     @Published private(set) var bonjourPublishing = false
     @Published private(set) var micPermission: MicPermissionState = .undetermined
+    @Published private(set) var cameraPermission: MicPermissionState = .undetermined
     @Published private(set) var captureDiagnostics: MicrophoneCaptureDiagnostics = .idle
     @Published private(set) var playbackDiagnostics: AudioPlaybackDiagnostics = .idle
+    @Published private(set) var videoTelemetry: VideoStreamTelemetry = .idle
+    @Published private(set) var isBroadcastReceiving: Bool = false
+    @Published private(set) var availableCameraLenses: [CameraLensOption] = []
     @Published private(set) var routeChangeCount: UInt64 = 0
     @Published private(set) var lastPollDurationMs: Double = 0
     @Published private(set) var availableInputDevices: [AudioInputDeviceOption] = []
@@ -47,12 +55,25 @@ final class AirRelayCoordinator: ObservableObject {
     @Published var playbackMuted: Bool = false
     @Published var playbackGainPercent: Double = 100.0
     @Published var outputRoutePreference: AudioOutputRoutePreference = .autoSpeaker
+    @Published var videoEnabled: Bool = false
+    @Published var videoSourceMode: VideoSourceMode = .camera
+    @Published var videoResolution: VideoResolutionPreset = .p1080
+    @Published var videoFps: VideoFpsPreset = .fps30
+    @Published var videoBitrate: VideoBitratePreset = .mbps6
+    @Published var selectedCameraLensId: String?
+    @Published var cameraMirrored: Bool = true
+    @Published var torchEnabled: Bool = false
+    @Published var broadcastSystemAudioEnabled: Bool = true
+    @Published var autoResumeAfterInterruption: Bool = true
+    @Published var idleAutoStopPreset: IdleAutoStopPreset = .min15
+    @Published var maxReconnectAttempts: MaxReconnectAttemptsPreset = .times5
     @Published var testToneEnabled: Bool = false
     @Published var hapticsEnabled: Bool = true
     @Published var appearanceMode: AppAppearanceMode = .dark
     @Published var bannerError: String?
     @Published var copiedDiagnosticsNotice: Bool = false
     @Published var isRefreshingDiscovery: Bool = false
+    @Published var showDiagnosticsSheet: Bool = false
 
     private enum DefaultsKey {
         static let encryptedTransport = "airrelay.encrypted_transport"
@@ -65,6 +86,17 @@ final class AirRelayCoordinator: ObservableObject {
         static let playbackMuted = "airrelay.playback_muted"
         static let playbackGainPercent = "airrelay.playback_gain_percent"
         static let outputRoutePreference = "airrelay.output_route_preference"
+        static let videoEnabled = "airrelay.video_enabled"
+        static let videoSourceMode = "airrelay.video_source_mode"
+        static let videoResolution = "airrelay.video_resolution"
+        static let videoFps = "airrelay.video_fps"
+        static let videoBitrate = "airrelay.video_bitrate"
+        static let selectedCameraLens = "airrelay.selected_camera_lens_id"
+        static let cameraMirrored = "airrelay.camera_mirrored"
+        static let broadcastSystemAudio = "airrelay.broadcast_system_audio"
+        static let autoResumeAfterInterruption = "airrelay.auto_resume_after_interruption"
+        static let idleAutoStopMinutes = "airrelay.idle_auto_stop_minutes"
+        static let maxReconnectAttempts = "airrelay.max_reconnect_attempts"
         static let hapticsEnabled = "airrelay.haptics_enabled"
         static let appearanceMode = "airrelay.appearance_mode"
     }
@@ -84,9 +116,19 @@ final class AirRelayCoordinator: ObservableObject {
     private let bonjour = BonjourDiscoveryService()
     private let micCapture = MicrophoneCaptureService()
     private let audioPlayback: AudioReceivePlaybackPort = AudioPlaybackService()
+    private let interruptionMonitor = AudioInterruptionMonitor()
+    let cameraCapture = CameraCaptureService()
+    private let videoEncoder = VideoHardwareEncoder()
+    private let videoSender = VideoUdpSender()
+    private let broadcastBridge = LocalBroadcastBridge()
     private var routeObserver: NSObjectProtocol?
     private var pollTimer: Timer?
+    private var pendingResumeTask: Task<Void, Never>?
     private var isMicCapturing = false
+    private var isVideoStreaming = false
+    private var isVideoTabVisible = false
+    private var idleSince: Date?
+    private var standbyPollCounter = 0
     private var isPlaybackTransitioning = false
     private var desiredPlaybackRunning = false
     private var pendingPlaybackRestart = false
@@ -96,15 +138,27 @@ final class AirRelayCoordinator: ObservableObject {
     init() {
         loadPersistedPreferences()
         refreshMicPermissionState()
+        refreshCameraPermissionState()
+        availableCameraLenses = CameraCaptureService.discoverAvailableLenses()
+        if selectedCameraLensId == nil || !availableCameraLenses.contains(where: { $0.id == selectedCameraLensId }) {
+            selectedCameraLensId = availableCameraLenses.first?.id
+        }
         refreshInputDevices(configureSessionIfNeeded: true)
         restoreSelectedInputDevice()
         MicrophoneCaptureService.applyOutputRoutePreference(outputRoutePreference)
         refreshActiveOutputRoute()
         installGlobalRouteObserver()
+        wireVideoPipeline()
         startEngine()
     }
 
     deinit {
+        pendingResumeTask?.cancel()
+        interruptionMonitor.stop()
+        broadcastBridge.stop()
+        videoSender.stop()
+        videoEncoder.stop()
+        cameraCapture.stopPreview()
         if let routeObserver {
             NotificationCenter.default.removeObserver(routeObserver)
         }
@@ -143,6 +197,43 @@ final class AirRelayCoordinator: ObservableObject {
            let parsedOutput = AudioOutputRoutePreference(rawValue: rawOutput) {
             outputRoutePreference = parsedOutput
         }
+        if defaults.object(forKey: DefaultsKey.videoEnabled) != nil {
+            videoEnabled = defaults.bool(forKey: DefaultsKey.videoEnabled)
+        }
+        if let rawVideoSource = defaults.string(forKey: DefaultsKey.videoSourceMode),
+           let parsedSource = VideoSourceMode(rawValue: rawVideoSource) {
+            videoSourceMode = parsedSource
+        }
+        if let rawRes = defaults.string(forKey: DefaultsKey.videoResolution),
+           let parsedRes = VideoResolutionPreset(rawValue: rawRes) {
+            videoResolution = parsedRes
+        }
+        if defaults.object(forKey: DefaultsKey.videoFps) != nil,
+           let parsedFps = VideoFpsPreset(rawValue: defaults.integer(forKey: DefaultsKey.videoFps)) {
+            videoFps = parsedFps
+        }
+        if defaults.object(forKey: DefaultsKey.videoBitrate) != nil,
+           let parsedBitrate = VideoBitratePreset(rawValue: defaults.integer(forKey: DefaultsKey.videoBitrate)) {
+            videoBitrate = parsedBitrate
+        }
+        selectedCameraLensId = defaults.string(forKey: DefaultsKey.selectedCameraLens)
+        if defaults.object(forKey: DefaultsKey.cameraMirrored) != nil {
+            cameraMirrored = defaults.bool(forKey: DefaultsKey.cameraMirrored)
+        }
+        if defaults.object(forKey: DefaultsKey.broadcastSystemAudio) != nil {
+            broadcastSystemAudioEnabled = defaults.bool(forKey: DefaultsKey.broadcastSystemAudio)
+        }
+        if defaults.object(forKey: DefaultsKey.autoResumeAfterInterruption) != nil {
+            autoResumeAfterInterruption = defaults.bool(forKey: DefaultsKey.autoResumeAfterInterruption)
+        }
+        if defaults.object(forKey: DefaultsKey.idleAutoStopMinutes) != nil,
+           let parsedIdle = IdleAutoStopPreset(rawValue: defaults.integer(forKey: DefaultsKey.idleAutoStopMinutes)) {
+            idleAutoStopPreset = parsedIdle
+        }
+        if defaults.object(forKey: DefaultsKey.maxReconnectAttempts) != nil,
+           let parsedReconnect = MaxReconnectAttemptsPreset(rawValue: defaults.integer(forKey: DefaultsKey.maxReconnectAttempts)) {
+            maxReconnectAttempts = parsedReconnect
+        }
         if defaults.object(forKey: DefaultsKey.hapticsEnabled) != nil {
             hapticsEnabled = defaults.bool(forKey: DefaultsKey.hapticsEnabled)
         }
@@ -166,6 +257,72 @@ final class AirRelayCoordinator: ObservableObject {
             return matched.name
         }
         return availableInputDevices.first?.name ?? "默认系统麦克风"
+    }
+
+    /// Unified one-way LAN latency from either outbound mic stream or inbound PC stream.
+    var effectiveLatencyMs: UInt32? {
+        snapshot?.streaming.latencyMs ?? snapshot?.receiving.latencyMs
+    }
+
+    var selectedCameraLens: CameraLensOption? {
+        if let id = selectedCameraLensId,
+           let matched = availableCameraLenses.first(where: { $0.id == id }) {
+            return matched
+        }
+        return availableCameraLenses.first
+    }
+
+    /// True when the streaming session is armed (`isSessionActive`) but no media channel is actively
+    /// capturing, sending, or receiving (so the idle power-saving countdown should tick).
+    var isSessionCurrentlyIdle: Bool {
+        guard isSessionActive && !isPausedByInterruption else { return false }
+        let hasActiveAudioTx = isMicCapturing || testToneEnabled
+        let hasActiveAudioRx = playbackEnabled && (snapshot?.receiving.active == true)
+        let hasActiveVideoTx = isVideoStreaming && (videoSourceMode == .camera || isBroadcastReceiving)
+        return !hasActiveAudioTx && !hasActiveAudioRx && !hasActiveVideoTx
+    }
+
+    var formattedIdleCountdown: String? {
+        guard let sec = idleCountdownSeconds else { return nil }
+        let mins = sec / 60
+        let rem = sec % 60
+        return String(format: "%02d:%02d", mins, rem)
+    }
+
+    var activeVideoPort: UInt16 {
+        VideoUdpSender.videoPort(forServicePort: snapshot?.servicePort ?? 8899)
+    }
+
+    private func wireVideoPipeline() {
+        let encoder = videoEncoder
+        let sender = videoSender
+        cameraCapture.onPixelBuffer = { pixelBuffer, pts in
+            encoder.encode(pixelBuffer: pixelBuffer, presentationTime: pts)
+        }
+        videoEncoder.onEncodedFrame = { frame in
+            sender.sendEncodedFrame(frame)
+        }
+        broadcastBridge.onVideoChunk = { frameId, chunkIdx, chunkCnt, tsUs, width, height, flags, payload in
+            sender.relayPreChunkedPacket(
+                frameId: frameId,
+                chunkIndex: chunkIdx,
+                chunkCount: chunkCnt,
+                timestampUs: tsUs,
+                width: width,
+                height: height,
+                flags: flags,
+                chunkPayload: payload
+            )
+        }
+    }
+
+    private func syncBroadcastAudioForwardingFlag() {
+        let shouldForward = isSessionActive
+            && !isPausedByInterruption
+            && videoEnabled
+            && videoSourceMode == .screenBroadcast
+            && broadcastSystemAudioEnabled
+        broadcastBridge.setForwardSystemAudio(shouldForward)
     }
 
     var playbackGainDbText: String {
@@ -266,17 +423,46 @@ final class AirRelayCoordinator: ObservableObject {
                 Task { @MainActor in
                     guard let self else { return }
                     self.stopMicChannelOnly()
-                    if !self.playbackEnabled {
-                        self.stopStreamingSession()
-                    }
                     self.bannerError = reason
                     self.appendLog(reason, isWarning: true)
                 }
             }
 
+            broadcastBridge.onSystemAudioSamples = { [weak coreBridge] ptr, count in
+                coreBridge?.pushInterleavedAudio(samples: ptr, sampleCount: count)
+            }
+            syncBroadcastAudioForwardingFlag()
+
+            interruptionMonitor.onYieldBegan = { [weak self] reason in
+                Task { @MainActor in
+                    self?.handleInterruptionBegan(reason: reason)
+                }
+            }
+            interruptionMonitor.onYieldEnded = { [weak self] in
+                Task { @MainActor in
+                    self?.handleInterruptionEnded()
+                }
+            }
+            interruptionMonitor.onMediaServicesReset = { [weak self] in
+                Task { @MainActor in
+                    self?.handleMediaServicesReset()
+                }
+            }
+            interruptionMonitor.start()
+
             pollTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
                 Task { @MainActor in
-                    self?.pollTick()
+                    guard let self else { return }
+                    // Throttle polling to 2 Hz in standby / power-saving mode to cut idle CPU & battery use.
+                    if !self.isSessionActive && self.snapshot?.activePairing == nil && !self.isVideoTabVisible {
+                        self.standbyPollCounter += 1
+                        if self.standbyPollCounter % 5 != 0 {
+                            return
+                        }
+                    } else {
+                        self.standbyPollCounter = 0
+                    }
+                    self.pollTick()
                 }
             }
         } catch {
@@ -350,23 +536,64 @@ final class AirRelayCoordinator: ObservableObject {
             isMicCapturing = false
             captureDiagnostics = .idle
             reconcilePlaybackSessionProfileIfNeeded()
-            if !playbackEnabled {
-                isSessionActive = false
-            }
-            appendLog("远端或本机已终止麦克风串流")
+            appendLog("远端或本机已终止麦克风发送，串流保持待命")
         }
         if !next.streaming.active && testToneEnabled {
             testToneEnabled = false
         }
 
-        // PC audio receiving is strictly gated by the master streaming switch (`isSessionActive`).
-        let wantPlaybackActive = isSessionActive && playbackEnabled
+        // Enforce abnormal-disconnect max reconnect limit to prevent high-load retry loops.
+        if isSessionActive && !isPausedByInterruption {
+            let maxAttempts = maxReconnectAttempts.rawValue
+            if maxAttempts > 0,
+               let attempt = next.streaming.reconnectAttempt,
+               attempt > UInt32(maxAttempts) {
+                enterPowerSavingStandby(
+                    reason: "与目标设备异常断线且连续 \(maxAttempts) 次重连失败，已自动关闭串流进入省电状态"
+                )
+                return
+            }
+        }
+
+        // Track session idleness and automatically enter power-saving mode after configured timeout.
+        if isSessionCurrentlyIdle {
+            if let timeoutSec = idleAutoStopPreset.timeoutSeconds {
+                let start = idleSince ?? Date()
+                if idleSince == nil {
+                    idleSince = start
+                }
+                let elapsed = Date().timeIntervalSince(start)
+                let remaining = max(0, Int((timeoutSec - elapsed).rounded(.up)))
+                if idleCountdownSeconds != remaining {
+                    idleCountdownSeconds = remaining
+                }
+                if elapsed >= timeoutSec {
+                    enterPowerSavingStandby(
+                        reason: "串流已闲置满 \(idleAutoStopPreset.label)，已自动关闭串流进入省电状态"
+                    )
+                    return
+                }
+            } else {
+                idleSince = nil
+                if idleCountdownSeconds != nil {
+                    idleCountdownSeconds = nil
+                }
+            }
+        } else {
+            idleSince = nil
+            if idleCountdownSeconds != nil {
+                idleCountdownSeconds = nil
+            }
+        }
+
+        // PC audio receiving is strictly gated by the master streaming switch and interruption pause.
+        let wantPlaybackActive = isSessionActive && !isPausedByInterruption && playbackEnabled
         if !isPlaybackTransitioning {
             if next.receiving.muted != playbackMuted {
                 playbackMuted = next.receiving.muted
                 UserDefaults.standard.set(next.receiving.muted, forKey: DefaultsKey.playbackMuted)
             }
-            if !isSessionActive && next.receiving.enabled {
+            if (!isSessionActive || isPausedByInterruption) && next.receiving.enabled {
                 bridge.setPlaybackEnabled(false)
             }
             if wantPlaybackActive != audioPlayback.isRunning {
@@ -381,6 +608,14 @@ final class AirRelayCoordinator: ObservableObject {
         let nextPbDiag = audioPlayback.diagnosticsSnapshot()
         if playbackDiagnostics != nextPbDiag {
             playbackDiagnostics = nextPbDiag
+        }
+        let nextVideoTel = isVideoStreaming ? videoSender.telemetrySnapshot() : .idle
+        if videoTelemetry != nextVideoTel {
+            videoTelemetry = nextVideoTel
+        }
+        let nextBroadcastActive = broadcastBridge.isBroadcastReceiving
+        if isBroadcastReceiving != nextBroadcastActive {
+            isBroadcastReceiving = nextBroadcastActive
         }
 
         let livePeak: Float = next.streaming.active
@@ -437,16 +672,29 @@ final class AirRelayCoordinator: ObservableObject {
 
     func startStreamingSession(to deviceId: String) {
         guard let bridge else { return }
-        guard micEnabled || playbackEnabled else {
-            bannerError = "请至少开启「高精度无线麦克风」或「接收电脑音频」后再开始串流"
-            appendLog("未启用任何音频通道，无法开始串流", isWarning: true)
+
+        bannerError = nil
+        powerSavingNotice = nil
+        idleSince = nil
+        idleCountdownSeconds = nil
+        selectedTargetDeviceId = deviceId
+        UserDefaults.standard.set(deviceId, forKey: DefaultsKey.selectedTarget)
+        pendingResumeTask?.cancel()
+        pendingResumeTask = nil
+        isSessionActive = true
+
+        // If a cellular/VoIP call or Siri is active right now, defer hardware start cleanly.
+        if interruptionMonitor.isYielding {
+            isPausedByInterruption = true
+            interruptionReason = "当前正在通话或使用其他语音服务，结束后将自动开始串流"
+            bridge.setPlaybackEnabled(false)
+            appendLog(interruptionReason ?? "正在避让系统通话", isWarning: true)
+            pollTick()
             return
         }
 
-        bannerError = nil
-        selectedTargetDeviceId = deviceId
-        UserDefaults.standard.set(deviceId, forKey: DefaultsKey.selectedTarget)
-        isSessionActive = true
+        isPausedByInterruption = false
+        interruptionReason = nil
 
         if playbackEnabled {
             bridge.setPlaybackEnabled(true)
@@ -458,19 +706,49 @@ final class AirRelayCoordinator: ObservableObject {
             }
         }
 
+        if videoEnabled {
+            startVideoChannel(to: deviceId)
+        } else {
+            stopVideoChannelOnly()
+        }
+
         if micEnabled {
             startMicChannelIfPermitted(to: deviceId)
         } else {
             stopMicChannelOnly()
             let targetName = snapshot?.pairedDevices.first(where: { $0.deviceId == deviceId })?.displayName ?? deviceId
-            appendLog("已开始串流：接收 \(targetName) 电脑音频（麦克风未开启）")
+            if !playbackEnabled && !videoEnabled {
+                appendLog("已进入串流待命（目标：\(targetName)），随时可开启麦克风/视频/接收通道")
+            } else {
+                appendLog("已开始向 \(targetName) 串流（麦克风未开启）")
+            }
             pollTick()
         }
     }
 
     func stopStreamingSession() {
+        teardownActiveSession(powerSavingReason: nil)
+        appendLog("已停止串流（音频与视频采集通道均已关闭）")
+        pollTick()
+    }
+
+    private func enterPowerSavingStandby(reason: String) {
+        teardownActiveSession(powerSavingReason: reason)
+        appendLog(reason, isWarning: true)
+        pollTick()
+    }
+
+    private func teardownActiveSession(powerSavingReason: String?) {
+        pendingResumeTask?.cancel()
+        pendingResumeTask = nil
         isSessionActive = false
+        isPausedByInterruption = false
+        interruptionReason = nil
+        idleSince = nil
+        idleCountdownSeconds = nil
+        powerSavingNotice = powerSavingReason
         testToneEnabled = false
+        stopVideoChannelOnly()
         let playbackRunning = audioPlayback.isRunning
         micCapture.stop(deactivateSession: !playbackRunning)
         isMicCapturing = false
@@ -481,8 +759,128 @@ final class AirRelayCoordinator: ObservableObject {
             syncPlaybackEngineAsync(wantEnabled: false, bridge: bridge)
         }
         refreshActiveOutputRoute()
-        appendLog("已停止串流（麦克风采集与接收电脑音频均已关闭）")
+    }
+
+    func dismissPowerSavingNotice() {
+        powerSavingNotice = nil
+    }
+
+    func updateIdleAutoStopPreset(_ preset: IdleAutoStopPreset) {
+        triggerHaptic(.light)
+        idleAutoStopPreset = preset
+        UserDefaults.standard.set(preset.rawValue, forKey: DefaultsKey.idleAutoStopMinutes)
+        if preset == .never {
+            idleSince = nil
+            idleCountdownSeconds = nil
+        }
+        appendLog("闲置自动省电已设为：\(preset.label)")
+    }
+
+    func updateMaxReconnectAttempts(_ preset: MaxReconnectAttemptsPreset) {
+        triggerHaptic(.light)
+        maxReconnectAttempts = preset
+        UserDefaults.standard.set(preset.rawValue, forKey: DefaultsKey.maxReconnectAttempts)
+        appendLog("断线最大重连次数已设为：\(preset.label)")
+    }
+
+    func updateAutoResumeAfterInterruption(_ enabled: Bool) {
+        triggerHaptic(.light)
+        autoResumeAfterInterruption = enabled
+        UserDefaults.standard.set(enabled, forKey: DefaultsKey.autoResumeAfterInterruption)
+        appendLog(enabled ? "已开启通话/语音结束后自动恢复串流" : "已关闭通话/语音结束后自动恢复串流")
+    }
+
+    private func handleInterruptionBegan(reason: String) {
+        pendingResumeTask?.cancel()
+        pendingResumeTask = nil
+        guard isSessionActive else { return }
+        if isPausedByInterruption {
+            interruptionReason = reason
+            return
+        }
+
+        isPausedByInterruption = true
+        interruptionReason = reason
+        testToneEnabled = false
+        stopVideoChannelOnly()
+
+        let playbackRunning = audioPlayback.isRunning
+        micCapture.stop(deactivateSession: !playbackRunning)
+        isMicCapturing = false
+        captureDiagnostics = .idle
+        bridge?.stopMicStream()
+        bridge?.setPlaybackEnabled(false)
+        if let bridge, playbackRunning || isPlaybackTransitioning || desiredPlaybackRunning {
+            syncPlaybackEngineAsync(wantEnabled: false, bridge: bridge)
+        }
+        refreshActiveOutputRoute()
+        appendLog(reason, isWarning: true)
         pollTick()
+    }
+
+    private func handleInterruptionEnded() {
+        guard isSessionActive && isPausedByInterruption else {
+            isPausedByInterruption = false
+            interruptionReason = nil
+            return
+        }
+
+        guard autoResumeAfterInterruption else {
+            isPausedByInterruption = false
+            interruptionReason = nil
+            stopStreamingSession()
+            appendLog("通话或语音服务已结束（未开启自动恢复，保持停止）")
+            return
+        }
+
+        pendingResumeTask?.cancel()
+        pendingResumeTask = Task { [weak self] in
+            // Allow iOS telephony / Bluetooth HFP teardown to finish before reactivating RemoteIO.
+            try? await Task.sleep(nanoseconds: 650_000_000)
+            guard !Task.isCancelled, let self else { return }
+            guard self.isSessionActive && self.isPausedByInterruption && !self.interruptionMonitor.isYielding else {
+                return
+            }
+            self.resumeFromInterruption()
+        }
+    }
+
+    private func resumeFromInterruption() {
+        guard let targetId = selectedTargetDevice?.deviceId, let bridge else {
+            stopStreamingSession()
+            return
+        }
+        isPausedByInterruption = false
+        interruptionReason = nil
+
+        if playbackEnabled {
+            bridge.setPlaybackEnabled(true)
+            syncPlaybackEngineAsync(wantEnabled: true, bridge: bridge, forceRestart: true)
+        }
+        if videoEnabled {
+            startVideoChannel(to: targetId)
+        }
+        if micEnabled {
+            startMicChannelIfPermitted(to: targetId)
+        }
+        appendLog("通话或语音服务已结束，已自动恢复串流")
+        pollTick()
+    }
+
+    private func handleMediaServicesReset() {
+        guard isSessionActive && !isPausedByInterruption,
+              let targetId = selectedTargetDevice?.deviceId,
+              let bridge else {
+            return
+        }
+        if playbackEnabled {
+            bridge.setPlaybackEnabled(true)
+            syncPlaybackEngineAsync(wantEnabled: true, bridge: bridge, forceRestart: true)
+        }
+        if micEnabled {
+            startMicChannelIfPermitted(to: targetId)
+        }
+        appendLog("系统音频服务已重置，已自动重建音频通道", isWarning: true)
     }
 
     func refreshDiscovery() {
@@ -655,21 +1053,21 @@ final class AirRelayCoordinator: ObservableObject {
         UserDefaults.standard.set(enabled, forKey: DefaultsKey.micEnabled)
         micCapture.setMuted(!enabled)
 
-        guard isSessionActive else {
+        guard isSessionActive && !isPausedByInterruption else {
             if !enabled && isMicCapturing {
                 stopMicChannelOnly()
             }
-            appendLog(enabled ? "麦克风通道已启用（开始串流后生效）" : "麦克风通道已关闭")
+            if isPausedByInterruption {
+                appendLog(enabled ? "麦克风通道已启用（通话避让结束后自动生效）" : "麦克风通道已关闭")
+            } else {
+                appendLog(enabled ? "麦克风通道已启用（开始串流后生效）" : "麦克风通道已关闭")
+            }
             return
         }
 
         if !enabled {
             stopMicChannelOnly()
-            if !playbackEnabled {
-                stopStreamingSession()
-            } else {
-                appendLog("已关闭麦克风采集，仅保留接收电脑音频（全功率立体声）")
-            }
+            appendLog("已关闭麦克风采集（串流保持开启，随时可重新启用）")
             return
         }
 
@@ -726,9 +1124,13 @@ final class AirRelayCoordinator: ObservableObject {
         playbackEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: DefaultsKey.playbackEnabled)
 
-        guard isSessionActive else {
+        guard isSessionActive && !isPausedByInterruption else {
             bridge?.setPlaybackEnabled(false)
-            appendLog(enabled ? "接收电脑音频已启用（开始串流后生效）" : "接收电脑音频已关闭")
+            if isPausedByInterruption {
+                appendLog(enabled ? "接收电脑音频已启用（通话避让结束后自动生效）" : "接收电脑音频已关闭")
+            } else {
+                appendLog(enabled ? "接收电脑音频已启用（开始串流后生效）" : "接收电脑音频已关闭")
+            }
             return
         }
 
@@ -743,11 +1145,286 @@ final class AirRelayCoordinator: ObservableObject {
             if let bridge {
                 syncPlaybackEngineAsync(wantEnabled: false, bridge: bridge)
             }
-            if !micEnabled {
-                stopStreamingSession()
-            } else {
-                appendLog("已关闭接收电脑音频")
+            appendLog("已关闭接收电脑音频（串流保持开启，随时可重新启用）")
+        }
+    }
+
+    // MARK: - Video Capture & Broadcast Orchestration
+
+    func setVideoTabVisible(_ visible: Bool) {
+        isVideoTabVisible = visible
+        if visible && videoSourceMode == .camera {
+            startCameraPreviewIfPermitted()
+        } else if !visible && !(isVideoStreaming && videoSourceMode == .camera) {
+            cameraCapture.stopPreview()
+        }
+    }
+
+    func updateVideoEnabled(_ enabled: Bool) {
+        triggerHaptic(.light)
+        videoEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: DefaultsKey.videoEnabled)
+
+        guard isSessionActive && !isPausedByInterruption else {
+            if !enabled {
+                stopVideoChannelOnly()
             }
+            appendLog(enabled ? "视频采集推流已启用（开始串流后生效）" : "视频采集推流已关闭")
+            return
+        }
+
+        if enabled {
+            if let targetId = selectedTargetDevice?.deviceId {
+                startVideoChannel(to: targetId)
+            }
+        } else {
+            stopVideoChannelOnly()
+            appendLog("已关闭视频采集推流（串流保持开启，随时可重新启用）")
+        }
+    }
+
+    func updateVideoSourceMode(_ mode: VideoSourceMode) {
+        guard mode != videoSourceMode else { return }
+        triggerHaptic(.light)
+        videoSourceMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: DefaultsKey.videoSourceMode)
+
+        if isVideoStreaming, let targetId = selectedTargetDevice?.deviceId {
+            stopVideoChannelOnly()
+            startVideoChannel(to: targetId)
+        } else if isVideoTabVisible {
+            if mode == .camera {
+                startCameraPreviewIfPermitted()
+            } else {
+                cameraCapture.stopPreview()
+            }
+        }
+        appendLog("视频采集源已切换为：\(mode.title)")
+    }
+
+    func updateVideoResolution(_ resolution: VideoResolutionPreset) {
+        triggerHaptic(.light)
+        videoResolution = resolution
+        UserDefaults.standard.set(resolution.rawValue, forKey: DefaultsKey.videoResolution)
+        applyCameraAndEncoderConfig()
+    }
+
+    func updateVideoFps(_ fps: VideoFpsPreset) {
+        triggerHaptic(.light)
+        videoFps = fps
+        UserDefaults.standard.set(fps.rawValue, forKey: DefaultsKey.videoFps)
+        applyCameraAndEncoderConfig()
+    }
+
+    func updateVideoBitrate(_ bitrate: VideoBitratePreset) {
+        triggerHaptic(.light)
+        videoBitrate = bitrate
+        UserDefaults.standard.set(bitrate.rawValue, forKey: DefaultsKey.videoBitrate)
+        applyCameraAndEncoderConfig()
+    }
+
+    func selectCameraLens(_ lens: CameraLensOption) {
+        triggerHaptic(.light)
+        selectedCameraLensId = lens.id
+        UserDefaults.standard.set(lens.id, forKey: DefaultsKey.selectedCameraLens)
+        if !lens.supportsTorch {
+            torchEnabled = false
+        }
+        applyCameraAndEncoderConfig()
+        appendLog("摄像头镜头切换为：\(lens.name)")
+    }
+
+    func flipCamera() {
+        let wantFront = !(selectedCameraLens?.isFront ?? false)
+        if let target = availableCameraLenses.first(where: { $0.isFront == wantFront }) {
+            selectCameraLens(target)
+        }
+    }
+
+    func updateCameraMirrored(_ mirrored: Bool) {
+        triggerHaptic(.light)
+        cameraMirrored = mirrored
+        UserDefaults.standard.set(mirrored, forKey: DefaultsKey.cameraMirrored)
+        applyCameraAndEncoderConfig()
+    }
+
+    func toggleTorch() {
+        guard selectedCameraLens?.supportsTorch == true else { return }
+        triggerHaptic(.light)
+        torchEnabled.toggle()
+        applyCameraAndEncoderConfig()
+    }
+
+    func updateBroadcastSystemAudioEnabled(_ enabled: Bool) {
+        triggerHaptic(.light)
+        broadcastSystemAudioEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: DefaultsKey.broadcastSystemAudio)
+        syncBroadcastAudioForwardingFlag()
+        appendLog(enabled ? "录屏同时采集系统声音已开启" : "录屏同时采集系统声音已关闭")
+    }
+
+    func requestVideoKeyframe() {
+        triggerHaptic(.light)
+        videoEncoder.forceKeyFrame()
+    }
+
+    private func applyCameraAndEncoderConfig() {
+        cameraCapture.updateConfiguration(
+            lensId: selectedCameraLensId,
+            resolution: videoResolution,
+            fps: videoFps,
+            mirrored: cameraMirrored,
+            torchEnabled: torchEnabled
+        )
+        if isVideoStreaming && videoSourceMode == .camera {
+            let dims = videoResolution.dimensions
+            videoEncoder.configure(
+                width: dims.width,
+                height: dims.height,
+                fps: videoFps.rawValue,
+                bitrateBps: videoBitrate.rawValue,
+                isScreenBroadcast: false
+            )
+        }
+    }
+
+    private func startCameraPreviewIfPermitted() {
+        Task {
+            let granted = await ensureCameraPermission()
+            guard granted else { return }
+            guard isVideoTabVisible || (isVideoStreaming && videoSourceMode == .camera) else { return }
+            cameraCapture.startPreview(
+                lensId: selectedCameraLensId,
+                resolution: videoResolution,
+                fps: videoFps,
+                mirrored: cameraMirrored,
+                torchEnabled: torchEnabled
+            )
+        }
+    }
+
+    private func startVideoChannel(to deviceId: String) {
+        guard let target = snapshot?.pairedDevices.first(where: { $0.deviceId == deviceId }),
+              let (host, servicePort) = Self.parseHostAndPort(target.address) else {
+            bannerError = "无法解析目标设备的局域网视频地址"
+            return
+        }
+        let localId = snapshot?.localDeviceId ?? "ios-unknown"
+
+        switch videoSourceMode {
+        case .camera:
+            Task {
+                let granted = await ensureCameraPermission()
+                guard isSessionActive && !isPausedByInterruption && videoEnabled && videoSourceMode == .camera else {
+                    return
+                }
+                guard granted else {
+                    bannerError = "未获得相机权限，请在“设置 → 隐私与安全性 → 相机”中允许 AirRelay"
+                    appendLog("相机权限未授权，无法开始摄像头串流", isWarning: true)
+                    if !micEnabled && !playbackEnabled {
+                        stopStreamingSession()
+                    }
+                    return
+                }
+                let dims = videoResolution.dimensions
+                videoEncoder.configure(
+                    width: dims.width,
+                    height: dims.height,
+                    fps: videoFps.rawValue,
+                    bitrateBps: videoBitrate.rawValue,
+                    isScreenBroadcast: false
+                )
+                videoSender.start(
+                    targetHost: host,
+                    servicePort: servicePort,
+                    localDeviceId: localId,
+                    sourceLabel: "摄像头 · \(selectedCameraLens?.shortName ?? "主摄")"
+                )
+                cameraCapture.startPreview(
+                    lensId: selectedCameraLensId,
+                    resolution: videoResolution,
+                    fps: videoFps,
+                    mirrored: cameraMirrored,
+                    torchEnabled: torchEnabled
+                )
+                cameraCapture.setStreamingFrames(true)
+                isVideoStreaming = true
+                let vPort = VideoUdpSender.videoPort(forServicePort: servicePort)
+                appendLog("摄像头 H.264 串流已启动 → \(host):\(vPort) (\(videoResolution.label) \(videoFps.label))")
+            }
+
+        case .screenBroadcast:
+            cameraCapture.setStreamingFrames(false)
+            videoEncoder.stop()
+            videoSender.start(
+                targetHost: host,
+                servicePort: servicePort,
+                localDeviceId: localId,
+                sourceLabel: "屏幕录制 (ReplayKit)"
+            )
+            broadcastBridge.start()
+            isVideoStreaming = true
+            syncBroadcastAudioForwardingFlag()
+            let vPort = VideoUdpSender.videoPort(forServicePort: servicePort)
+            appendLog("录屏中继已就绪 → \(host):\(vPort)，请在「视频」页点击系统录屏按钮开始广播")
+        }
+    }
+
+    private func stopVideoChannelOnly() {
+        isVideoStreaming = false
+        broadcastBridge.setForwardSystemAudio(false)
+        cameraCapture.setStreamingFrames(false)
+        videoEncoder.stop()
+        videoSender.stop()
+        broadcastBridge.stop()
+        if !isVideoTabVisible {
+            cameraCapture.stopPreview()
+        }
+        videoTelemetry = .idle
+        isBroadcastReceiving = false
+    }
+
+    private static func parseHostAndPort(_ address: String) -> (String, UInt16)? {
+        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let lastColon = trimmed.lastIndex(of: ":") else {
+            return trimmed.isEmpty ? nil : (trimmed, 8899)
+        }
+        let host = String(trimmed[..<lastColon]).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        let portStr = String(trimmed[trimmed.index(after: lastColon)...])
+        guard !host.isEmpty, let port = UInt16(portStr) else { return nil }
+        return (host, port)
+    }
+
+    private func refreshCameraPermissionState() {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            cameraPermission = .granted
+        case .denied, .restricted:
+            cameraPermission = .denied
+        case .notDetermined:
+            cameraPermission = .undetermined
+        @unknown default:
+            cameraPermission = .undetermined
+        }
+    }
+
+    private func ensureCameraPermission() async -> Bool {
+        refreshCameraPermissionState()
+        switch cameraPermission {
+        case .granted:
+            return true
+        case .denied:
+            return false
+        case .undetermined:
+            let granted = await AVCaptureDevice.requestAccess(for: .video)
+            refreshCameraPermissionState()
+            if granted {
+                availableCameraLenses = CameraCaptureService.discoverAvailableLenses()
+                if selectedCameraLensId == nil {
+                    selectedCameraLensId = availableCameraLenses.first?.id
+                }
+            }
+            return granted
         }
     }
 
@@ -936,7 +1613,7 @@ final class AirRelayCoordinator: ObservableObject {
     private func startMicChannelIfPermitted(to deviceId: String) {
         Task {
             let granted = await ensureMicrophonePermission()
-            guard isSessionActive && micEnabled else { return }
+            guard isSessionActive && !isPausedByInterruption && micEnabled else { return }
             guard granted else {
                 bannerError = "未获得麦克风权限，请在“设置 → 隐私与安全性 → 麦克风”中允许 AirRelay"
                 appendLog("麦克风权限未授权，无法采集麦克风", isWarning: true)
@@ -950,7 +1627,7 @@ final class AirRelayCoordinator: ObservableObject {
     }
 
     private func startMicChannelAuthorized(to deviceId: String) {
-        guard let bridge, isSessionActive && micEnabled else { return }
+        guard let bridge, isSessionActive && !isPausedByInterruption && micEnabled else { return }
         bannerError = nil
 
         do {
@@ -1028,6 +1705,9 @@ final class AirRelayCoordinator: ObservableObject {
         CaptureCB: \(cap.callbackCount) | LastFrames: \(cap.lastFrameCount) | AvgInterval: \(String(format: "%.2f", cap.avgCallbackIntervalMs)) ms | RenderErr: \(cap.renderErrors)
         Playback: enabled=\(r.enabled) active=\(r.active) running=\(pb.running) startMs=\(pb.startDurationMs) output=\(activeOutputDeviceName) (\(outputRoutePreference.title))
         AudioSession: \(MicrophoneCaptureService.currentSessionSummary())
+        Interruption: paused=\(isPausedByInterruption) yielding=\(interruptionMonitor.isYielding) autoResume=\(autoResumeAfterInterruption)
+        Latency: oneWayMs=\(effectiveLatencyMs.map(String.init) ?? "—") (tx=\(s.latencyMs.map(String.init) ?? "—") rx=\(r.latencyMs.map(String.init) ?? "—"))
+        Video: enabled=\(videoEnabled) mode=\(videoSourceMode.title) active=\(videoTelemetry.active) res=\(videoTelemetry.resolutionLabel) fps=\(videoTelemetry.fps) bitrate=\(AudioBitratePreset.formatMeasuredBitrate(videoTelemetry.bitrateBps)) frames=\(videoTelemetry.framesSent) dropped=\(videoTelemetry.droppedFrames)
         PlaybackCB: \(pb.callbackCount) | NonSilent: \(pb.nonSilentCallbacks) | LastFrames: \(pb.lastFrameCount) | BufMs: \(r.bufferDepthMs) | RxPkts: \(r.packetsReceived) | Overflows: \(r.overflowDrops)
         MainThread: pollMs=\(String(format: "%.2f", lastPollDurationMs)) | routeChanges=\(routeChangeCount)
         """

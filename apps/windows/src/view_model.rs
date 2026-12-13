@@ -5,8 +5,9 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use relay_core::audio::{
-    AudioCaptureTarget, AudioConnectionStatus, AudioOutputDeviceEntry, AudioProcessEntry,
+use relay_core::{
+    audio::{AudioCaptureTarget, AudioConnectionStatus, AudioOutputDeviceEntry, AudioProcessEntry},
+    video::VideoTelemetry,
 };
 use relay_protocol::{
     control::{PeerAudioRole, PeerAudioStateSnapshot},
@@ -457,6 +458,8 @@ pub struct MediaUiState {
     pub settings_notice: Option<String>,
     pub diagnostics_export_notice: Option<String>,
     pub pipeline_debug: AudioPipelineDebug,
+    pub video_telemetry: VideoTelemetry,
+    pub video_listen_port: u16,
     pub latency_ping_status: LatencyPingStatus,
     pub test_tone_active: bool,
     pub show_manual_connect_popover: bool,
@@ -548,6 +551,10 @@ impl Default for MediaUiState {
             settings_notice: None,
             diagnostics_export_notice: None,
             pipeline_debug: AudioPipelineDebug::default(),
+            video_telemetry: VideoTelemetry::default(),
+            video_listen_port: relay_protocol::video::video_port_for(
+                relay_protocol::discovery::DEFAULT_SERVICE_PORT,
+            ),
             latency_ping_status: LatencyPingStatus::Idle,
             test_tone_active: false,
             show_manual_connect_popover: false,
@@ -776,24 +783,12 @@ impl MediaUiState {
         }
     }
 
-    pub fn resolution_short(&self) -> &'static str {
-        RESOLUTION_OPTIONS[self.resolution_index % RESOLUTION_OPTIONS.len()].0
-    }
-
     pub fn resolution_label(&self) -> &'static str {
         RESOLUTION_OPTIONS[self.resolution_index % RESOLUTION_OPTIONS.len()].1
     }
 
-    pub fn fps_short(&self) -> &'static str {
-        FPS_OPTIONS[self.fps_index % FPS_OPTIONS.len()].0
-    }
-
     pub fn fps_label(&self) -> &'static str {
         FPS_OPTIONS[self.fps_index % FPS_OPTIONS.len()].1
-    }
-
-    pub fn codec_short(&self) -> &'static str {
-        CODEC_OPTIONS[self.codec_index % CODEC_OPTIONS.len()].0
     }
 
     pub fn codec_label(&self) -> &'static str {

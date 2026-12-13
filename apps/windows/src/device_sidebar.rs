@@ -157,6 +157,7 @@ impl DesktopView {
         self.pairing.revoke_pairing(device_id, &mut self.ui);
         let paired_ids = self.ui.paired_device_ids.clone();
         self.audio.sync_allowed_peers(&paired_ids, &mut self.ui);
+        self.video.sync_allowed_peers(&paired_ids);
         self.project_discovery_into_ui();
         cx.notify();
     }

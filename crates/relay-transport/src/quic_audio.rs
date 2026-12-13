@@ -34,8 +34,8 @@ use relay_protocol::{
     media::{
         AudioCodec, AudioDatagram, AudioDatagramHeader, AudioSessionAck, AudioSessionHello,
         DEFAULT_CHANNELS, DEFAULT_SAMPLE_RATE_HZ, HIRES_PCM24_BITRATE_BPS, PCM_FRAME_DURATION_MS,
-        PlainAudioPacket, decode_pcm_i16_to_f32, decode_pcm_i24_to_f32, encode_pcm_f32_to_i16,
-        encode_pcm_f32_to_i24, plain_udp_port_for,
+        PlainAudioPacket, PlainPingPacket, PlainPongPacket, decode_pcm_i16_to_f32,
+        decode_pcm_i24_to_f32, encode_pcm_f32_to_i16, encode_pcm_f32_to_i24, plain_udp_port_for,
     },
 };
 
@@ -53,6 +53,8 @@ const CONTROL_QUEUE_CAPACITY: usize = 32;
 const JITTER_BUFFER_MAX_FRAMES: usize = 16;
 const TELEMETRY_INTERVAL: Duration = Duration::from_millis(50);
 const HEARTBEAT_TELEMETRY_INTERVAL: Duration = Duration::from_millis(250);
+const PLAIN_RTT_PING_INTERVAL: Duration = Duration::from_millis(500);
+const PLAIN_DISCONNECT_MISSED_PONGS: u32 = 6;
 const PLAIN_PEER_IDLE_EVICT: Duration = Duration::from_secs(30);
 const AUTH_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_PLC_CONCEAL_FRAMES: u32 = 3;
@@ -974,19 +976,49 @@ async fn run_plain_udp_sender(
     let mut packets_sent: u64 = 0;
     let mut bytes_window: u64 = 0;
     let mut last_telemetry = Instant::now();
+    let mut last_ping_sent: Option<Instant> = None;
+    let mut missed_pongs: u32 = 0;
+    let mut reconnect_attempt: u32 = 0;
+    let mut measured_one_way_ms: Option<u32> = None;
     let mut peak_l = 0.0f32;
     let mut peak_r = 0.0f32;
-    let mut ack_buf = [0u8; 16];
+    let mut ack_buf = [0u8; 32];
 
     while !stop_sender.load(Ordering::Acquire) {
         if encrypted_transport.load(Ordering::Acquire) {
             return false;
         }
 
-        // Check for an unpaired rejection ack sent back by the plain UDP receiver.
+        // Check for RTT pong echoes or unpaired rejection acks sent back by the plain UDP receiver.
         while let Ok((n, _)) = socket.try_recv_from(&mut ack_buf) {
+            let slice = &ack_buf[..n];
+            if let Ok(pong) = PlainPongPacket::decode(slice) {
+                let now_us = u64::try_from(epoch.elapsed().as_micros()).unwrap_or(u64::MAX);
+                if now_us >= pong.sent_us {
+                    let rtt_us = now_us - pong.sent_us;
+                    let sample_one_way_ms =
+                        u32::try_from((rtt_us + 1_000) / 2_000).unwrap_or(u32::MAX);
+                    measured_one_way_ms = Some(match measured_one_way_ms {
+                        Some(prev) => (prev * 3 + sample_one_way_ms + 2) / 4,
+                        None => sample_one_way_ms,
+                    });
+                }
+                missed_pongs = 0;
+                if reconnect_attempt > 0 {
+                    reconnect_attempt = 0;
+                    emit_status(
+                        telemetry_tx,
+                        dropped_telemetry,
+                        target_addr,
+                        AudioConnectionStatus::Connected {
+                            codec: active_codec,
+                        },
+                    );
+                }
+                continue;
+            }
             if matches!(
-                AudioSessionAck::decode(&ack_buf[..n]),
+                AudioSessionAck::decode(slice),
                 Ok(AudioSessionAck::RejectedUnpaired)
             ) {
                 emit_status(
@@ -997,6 +1029,45 @@ async fn run_plain_udp_sender(
                 );
                 return true;
             }
+        }
+
+        // Periodically send a tiny 12-byte RTT ping; back off and stop blasting audio on peer loss.
+        let ping_interval = if reconnect_attempt == 0 {
+            PLAIN_RTT_PING_INTERVAL
+        } else {
+            let shift = (reconnect_attempt - 1).min(2);
+            Duration::from_millis((1_000u64 << shift).min(RECONNECT_MAX_DELAY_MS))
+        };
+        if last_ping_sent.is_none_or(|ts| ts.elapsed() >= ping_interval) {
+            if last_ping_sent.is_some() {
+                missed_pongs = missed_pongs.saturating_add(1);
+                if missed_pongs >= PLAIN_DISCONNECT_MISSED_PONGS {
+                    reconnect_attempt = reconnect_attempt.saturating_add(1);
+                    measured_one_way_ms = None;
+                    emit_status(
+                        telemetry_tx,
+                        dropped_telemetry,
+                        target_addr,
+                        AudioConnectionStatus::Reconnecting {
+                            attempt: reconnect_attempt,
+                        },
+                    );
+                }
+            }
+            let sent_us = u64::try_from(epoch.elapsed().as_micros()).unwrap_or(u64::MAX);
+            let ping = PlainPingPacket {
+                sent_us,
+                sender_one_way_ms: measured_one_way_ms.and_then(|ms| u16::try_from(ms).ok()),
+            };
+            let _ = socket.send_to(&ping.encode(), plain_target).await;
+            last_ping_sent = Some(Instant::now());
+        }
+
+        // While disconnected/reconnecting, drop stale frames and sleep longer to prevent CPU spin.
+        if reconnect_attempt > 0 {
+            while frame_rx.try_recv().is_ok() {}
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            continue;
         }
 
         let mut sent_any = false;
@@ -1102,7 +1173,7 @@ async fn run_plain_udp_sender(
                     level_l: peak_l,
                     level_r: peak_r,
                     metrics: AudioMetrics {
-                        latency_ms: None,
+                        latency_ms: measured_one_way_ms,
                         bitrate_bps,
                         packet_loss_ratio: None,
                         buffer_depth_ms: None,
@@ -1128,6 +1199,8 @@ async fn run_plain_udp_sender(
 
 struct PlainPeerDecoderState {
     session_id: SessionId,
+    last_addr: SocketAddr,
+    measured_one_way_ms: Option<u32>,
     opus_decoder: Option<OpusAudioDecoder>,
     jitter: AudioJitterBuffer,
     last_played_seq: Option<u32>,
@@ -1139,9 +1212,11 @@ struct PlainPeerDecoderState {
 }
 
 impl PlainPeerDecoderState {
-    fn new(session_id: SessionId, now: Instant) -> Self {
+    fn new(session_id: SessionId, addr: SocketAddr, now: Instant) -> Self {
         Self {
             session_id,
+            last_addr: addr,
+            measured_one_way_ms: None,
             opus_decoder: OpusAudioDecoder::new().ok(),
             jitter: AudioJitterBuffer::new(JITTER_BUFFER_MAX_FRAMES),
             last_played_seq: None,
@@ -1168,7 +1243,37 @@ async fn run_plain_udp_receiver(
     let mut peers: HashMap<String, PlainPeerDecoderState> = HashMap::new();
     let mut last_evict = Instant::now();
 
-    while let Ok((len, peer_addr)) = socket.recv_from(&mut buf).await {
+    loop {
+        let (len, peer_addr) = match socket.recv_from(&mut buf).await {
+            Ok(pair) => pair,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(_) => break,
+        };
+        // Echo lightweight 12-byte RTT ping packets immediately and capture sender's one-way ms.
+        if let Ok(ping) = PlainPingPacket::decode(&buf[..len]) {
+            let pong = PlainPongPacket {
+                sent_us: ping.sent_us,
+            };
+            let _ = socket.send_to(&pong.encode(), peer_addr).await;
+            if let Some(ow_ms) = ping.sender_one_way_ms {
+                for st in peers.values_mut() {
+                    if st.last_addr == peer_addr {
+                        st.measured_one_way_ms = Some(u32::from(ow_ms));
+                    }
+                }
+            }
+            continue;
+        }
+
         let Ok(packet) = PlainAudioPacket::decode(&buf[..len]) else {
             debug_counters.decode_errors.fetch_add(1, Ordering::Relaxed);
             continue;
@@ -1196,10 +1301,13 @@ async fn run_plain_udp_receiver(
         let dgram = packet.datagram;
         let state = peers
             .entry(packet.device_id.clone())
-            .or_insert_with(|| PlainPeerDecoderState::new(dgram.header.session_id, now));
+            .or_insert_with(|| PlainPeerDecoderState::new(dgram.header.session_id, peer_addr, now));
         if state.session_id != dgram.header.session_id {
-            *state = PlainPeerDecoderState::new(dgram.header.session_id, now);
+            let prev_latency = state.measured_one_way_ms;
+            *state = PlainPeerDecoderState::new(dgram.header.session_id, peer_addr, now);
+            state.measured_one_way_ms = prev_latency;
         }
+        state.last_addr = peer_addr;
         state.last_seen = now;
         state.bytes_window += len as u64;
 
@@ -1300,7 +1408,7 @@ async fn run_plain_udp_receiver(
                     level_l: state.peak_l,
                     level_r: state.peak_r,
                     metrics: AudioMetrics {
-                        latency_ms: None,
+                        latency_ms: state.measured_one_way_ms,
                         bitrate_bps: Some(bitrate_bps),
                         packet_loss_ratio: state.jitter.packet_loss_ratio(),
                         buffer_depth_ms: Some(state.jitter.buffer_depth_ms(PCM_FRAME_DURATION_MS)),

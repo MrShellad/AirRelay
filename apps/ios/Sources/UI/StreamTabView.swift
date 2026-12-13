@@ -10,11 +10,44 @@ struct StreamTabView: View {
         let receiving = coordinator.snapshot?.receiving ?? .empty
 
         VStack(spacing: 16) {
+            if coordinator.isPausedByInterruption {
+                interruptionBanner
+            }
             targetSummaryCard
             microphoneCard(streaming: streaming)
+            videoCaptureCard
             pcAudioReceiveCard(receiving: receiving)
             pipelineSummaryStrip(streaming: streaming)
             primaryStreamButton
+        }
+    }
+
+    private var interruptionBanner: some View {
+        HIGCard(padding: 14) {
+            HStack(alignment: .top, spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.orange.opacity(0.18))
+                    Image(systemName: "phone.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.orange)
+                }
+                .frame(width: 30, height: 30)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("正在避让电话 / 语音服务")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.orange)
+                    Text(
+                        coordinator.autoResumeAfterInterruption
+                            ? "已暂停麦克风采集与电脑音频播放，通话或语音结束后将自动恢复串流。"
+                            : "已暂停麦克风采集与电脑音频播放（当前未开启自动恢复）。"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(3)
+                }
+            }
         }
     }
 
@@ -206,6 +239,9 @@ struct StreamTabView: View {
         if !coordinator.micEnabled {
             return "已关闭麦克风采集，开启并在下方启动串流后生效"
         }
+        if coordinator.isPausedByInterruption {
+            return "通话 / 语音避让暂停中，结束后自动恢复采集"
+        }
         if !coordinator.isSessionActive {
             return "已启用 · 点击下方「开始串流」后开始采集并发送"
         }
@@ -213,6 +249,124 @@ struct StreamTabView: View {
             return "正在采集 · 48kHz / 5ms RemoteIO 直通电脑混音台"
         }
         return "正在连接目标设备..."
+    }
+
+    private var videoCaptureCard: some View {
+        let tel = coordinator.videoTelemetry
+        return HIGCard {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 12) {
+                        HStack(spacing: 8) {
+                            Image(systemName: coordinator.videoEnabled ? coordinator.videoSourceMode.symbolName : "video.slash")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(coordinator.videoEnabled ? Color.accentColor : Color.secondary)
+                            Text("视频采集推流")
+                                .font(.headline)
+                        }
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { coordinator.videoEnabled },
+                            set: { enabled in
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    coordinator.updateVideoEnabled(enabled)
+                                }
+                            }
+                        ))
+                        .labelsHidden()
+                        .tint(.green)
+                    }
+
+                    HStack(spacing: 8) {
+                        Text(videoCardSubtitle(telemetry: tel))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineSpacing(3)
+                            .lineLimit(2)
+                        Spacer()
+                        if coordinator.videoEnabled && tel.active {
+                            HIGBadgePill(
+                                text: tel.fps > 0 ? "\(tel.fps) fps" : "H.264",
+                                foreground: .green,
+                                background: Color.green.opacity(0.15)
+                            )
+                        }
+                    }
+                }
+
+                if coordinator.videoEnabled {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Picker("视频采集源", selection: Binding(
+                            get: { coordinator.videoSourceMode },
+                            set: { coordinator.updateVideoSourceMode($0) }
+                        )) {
+                            ForEach(VideoSourceMode.allCases) { mode in
+                                Text(mode.title).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(
+                                    coordinator.videoSourceMode == .camera
+                                        ? "\(coordinator.selectedCameraLens?.name ?? "后置广角") · \(coordinator.videoResolution.label) \(coordinator.videoFps.label)"
+                                        : (coordinator.isBroadcastReceiving ? "ReplayKit 屏幕广播推送中" : "ReplayKit 屏幕录制 · 等待广播启动")
+                                )
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+
+                                Text(
+                                    tel.active && tel.bitrateBps > 0
+                                        ? "实时码率 \(AudioBitratePreset.formatMeasuredBitrate(tel.bitrateBps)) · 已发 \(tel.framesSent) 帧"
+                                        : "目标码率 \(coordinator.videoBitrate.label) · UDP \(coordinator.activeVideoPort)"
+                                )
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            }
+                            Spacer()
+
+                            Button {
+                                coordinator.currentTab = .video
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Text("预览与调节")
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 10, weight: .bold))
+                                }
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.accentColor)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(Color(.tertiarySystemFill), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func videoCardSubtitle(telemetry: VideoStreamTelemetry) -> String {
+        if !coordinator.videoEnabled {
+            return "已关闭视频采集，支持摄像头与屏幕录制 H.264 硬件推流"
+        }
+        if coordinator.isPausedByInterruption {
+            return "通话 / 语音避让暂停中，结束后自动恢复推流"
+        }
+        if !coordinator.isSessionActive {
+            return "已启用（\(coordinator.videoSourceMode.title)）· 点击下方「开始串流」生效"
+        }
+        if coordinator.videoSourceMode == .screenBroadcast && !coordinator.isBroadcastReceiving {
+            return "录屏中继已就绪，前往「视频」页点击系统录屏按钮开始广播"
+        }
+        if telemetry.active {
+            return "正在推流 · \(telemetry.sourceLabel) · \(telemetry.resolutionLabel)"
+        }
+        return "正在初始化硬件编码器..."
     }
 
     private func pcAudioReceiveCard(receiving: IosReceivingStatus) -> some View {
@@ -375,6 +529,9 @@ struct StreamTabView: View {
         if !coordinator.playbackEnabled {
             return "开启并在下方启动串流后，将电脑音频低延迟播送到本机"
         }
+        if coordinator.isPausedByInterruption {
+            return "通话 / 语音避让暂停中，结束后自动恢复播放"
+        }
         if !coordinator.isSessionActive {
             return "已启用 · 点击下方「开始串流」后开始接收电脑音频"
         }
@@ -404,7 +561,11 @@ struct StreamTabView: View {
                         background: (coordinator.selectedBitrate.isHiRes24Bit ? Color.orange : Color.cyan).opacity(0.15)
                     )
                     Spacer()
-                    if coordinator.isSessionActive, let bps = streaming.measuredBitrateBps {
+                    if coordinator.isSessionActive, let latency = coordinator.effectiveLatencyMs {
+                        Text("\(latency) ms")
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(.green)
+                    } else if coordinator.isSessionActive, let bps = streaming.measuredBitrateBps {
                         Text(AudioBitratePreset.formatMeasuredBitrate(bps))
                             .font(.caption.monospacedDigit().weight(.semibold))
                             .foregroundStyle(.secondary)

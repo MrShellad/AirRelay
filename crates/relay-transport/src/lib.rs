@@ -7,6 +7,8 @@ pub mod opus_codec;
 pub mod pairing;
 pub mod quic_audio;
 pub mod storage;
+#[cfg(feature = "video-decode")]
+pub mod udp_video;
 
 #[cfg(feature = "mdns-rs")]
 pub use discovery::{LanDiscoveryConfig, LanDiscoveryService, TransportDiscoveryError};
@@ -17,3 +19,5 @@ pub use net_info::{
 pub use pairing::{LanPairingTransport, PairingTransportError, SystemPairingCodeGenerator};
 pub use quic_audio::{QuicAudioError, QuinnAudioTransport, RemoteControlInbound, StreamDebugStats};
 pub use storage::{DeviceStoreError, JsonPairedDeviceStore};
+#[cfg(feature = "video-decode")]
+pub use udp_video::{DecodedVideoFrame, UdpVideoError, UdpVideoReceiver};

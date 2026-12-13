@@ -238,6 +238,7 @@ struct IosReceivingStatus: Decodable, Equatable {
     let codec: String?
     let levelL: Float
     let levelR: Float
+    let latencyMs: UInt32?
     let measuredBitrateBps: UInt64?
     let packetLossRatio: Float?
     let bufferDepthMs: UInt32
@@ -254,6 +255,7 @@ struct IosReceivingStatus: Decodable, Equatable {
         case codec
         case levelL = "level_l"
         case levelR = "level_r"
+        case latencyMs = "latency_ms"
         case measuredBitrateBps = "measured_bitrate_bps"
         case packetLossRatio = "packet_loss_ratio"
         case bufferDepthMs = "buffer_depth_ms"
@@ -271,6 +273,7 @@ struct IosReceivingStatus: Decodable, Equatable {
         codec: nil,
         levelL: 0,
         levelR: 0,
+        latencyMs: nil,
         measuredBitrateBps: nil,
         packetLossRatio: nil,
         bufferDepthMs: 0,
@@ -403,10 +406,140 @@ enum AudioOutputRoutePreference: String, CaseIterable, Identifiable {
     }
 }
 
+enum VideoSourceMode: String, CaseIterable, Identifiable {
+    case camera
+    case screenBroadcast
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .camera: return "摄像头采集"
+        case .screenBroadcast: return "屏幕录制推送"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .camera: return "摄像头"
+        case .screenBroadcast: return "录屏"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .camera: return "camera.fill"
+        case .screenBroadcast: return "record.circle"
+        }
+    }
+}
+
+enum VideoResolutionPreset: String, CaseIterable, Identifiable {
+    case p720
+    case p1080
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .p720: return "720p"
+        case .p1080: return "1080p"
+        }
+    }
+
+    var dimensions: (width: Int, height: Int) {
+        switch self {
+        case .p720: return (720, 1280)
+        case .p1080: return (1080, 1920)
+        }
+    }
+}
+
+enum VideoFpsPreset: Int, CaseIterable, Identifiable {
+    case fps30 = 30
+    case fps60 = 60
+
+    var id: Int { rawValue }
+
+    var label: String { "\(rawValue) fps" }
+}
+
+enum VideoBitratePreset: Int, CaseIterable, Identifiable {
+    case mbps2 = 2_000_000
+    case mbps4 = 4_000_000
+    case mbps6 = 6_000_000
+    case mbps10 = 10_000_000
+
+    var id: Int { rawValue }
+
+    var label: String { "\(rawValue / 1_000_000) Mbps" }
+}
+
+enum IdleAutoStopPreset: Int, CaseIterable, Identifiable {
+    case min5 = 5
+    case min15 = 15
+    case min30 = 30
+    case min60 = 60
+    case never = 0
+
+    var id: Int { rawValue }
+
+    var shortLabel: String {
+        switch self {
+        case .min5: return "5分"
+        case .min15: return "15分"
+        case .min30: return "30分"
+        case .min60: return "60分"
+        case .never: return "从不"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .min5: return "5 分钟"
+        case .min15: return "15 分钟"
+        case .min30: return "30 分钟"
+        case .min60: return "60 分钟"
+        case .never: return "从不自动关闭"
+        }
+    }
+
+    var timeoutSeconds: TimeInterval? {
+        rawValue > 0 ? TimeInterval(rawValue * 60) : nil
+    }
+}
+
+enum MaxReconnectAttemptsPreset: Int, CaseIterable, Identifiable {
+    case times3 = 3
+    case times5 = 5
+    case times10 = 10
+    case unlimited = 0
+
+    var id: Int { rawValue }
+
+    var shortLabel: String {
+        switch self {
+        case .times3: return "3次"
+        case .times5: return "5次"
+        case .times10: return "10次"
+        case .unlimited: return "不限"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .times3: return "3 次"
+        case .times5: return "5 次"
+        case .times10: return "10 次"
+        case .unlimited: return "不限制"
+        }
+    }
+}
+
 enum AppTab: String, CaseIterable, Identifiable {
     case stream
+    case video
     case devices
-    case status
     case settings
 
     var id: String { rawValue }
@@ -414,8 +547,8 @@ enum AppTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .stream: return "串流"
+        case .video: return "视频"
         case .devices: return "设备"
-        case .status: return "状态"
         case .settings: return "设置"
         }
     }
@@ -423,8 +556,8 @@ enum AppTab: String, CaseIterable, Identifiable {
     var symbolName: String {
         switch self {
         case .stream: return "waveform"
+        case .video: return "video"
         case .devices: return "desktopcomputer"
-        case .status: return "waveform.path.ecg"
         case .settings: return "gearshape"
         }
     }

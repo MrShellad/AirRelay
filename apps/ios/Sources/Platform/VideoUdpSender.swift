@@ -1,0 +1,329 @@
+import Foundation
+import Network
+
+/// Live rate-limited video streaming telemetry projected from `VideoUdpSender` to UI.
+struct VideoStreamTelemetry: Equatable {
+    let active: Bool
+    let sourceLabel: String
+    let width: Int
+    let height: Int
+    let fps: Int
+    let bitrateBps: UInt64
+    let framesSent: UInt64
+    let droppedFrames: UInt64
+    let targetEndpoint: String?
+
+    static let idle = VideoStreamTelemetry(
+        active: false,
+        sourceLabel: "未开启",
+        width: 0,
+        height: 0,
+        fps: 0,
+        bitrateBps: 0,
+        framesSent: 0,
+        droppedFrames: 0,
+        targetEndpoint: nil
+    )
+
+    var resolutionLabel: String {
+        guard width > 0, height > 0 else { return "—" }
+        return "\(width)×\(height)"
+    }
+}
+
+/// MTU-safe LAN UDP sender implementing AirRelay's canonical `VideoChunkPacket` (`b"AV"`, `port + 2000`).
+///
+/// Decoupling & backpressure rules (`docs/architecture.md`):
+/// - Drops expired non-keyframes when in-flight UDP sends exceed the bounded ceiling.
+/// - Never blocks camera capture or `@MainActor`.
+final class VideoUdpSender {
+    static let videoPortOffset: UInt16 = 2_000
+    static let maxChunkPayloadBytes: Int = 1_120
+    private static let maxInFlightDatagrams: Int = 64
+    private static let protocolMajor: UInt16 = 0
+
+    private let sendQueue = DispatchQueue(
+        label: "com.airrelay.ios.video-udp-send",
+        qos: .userInitiated
+    )
+    private let statsLock = NSLock()
+
+    private var connection: NWConnection?
+    private var localDeviceIdBytes: Data = Data()
+    private var frameCounter: UInt32 = 0
+    private var inFlightDatagrams: Int = 0
+    private var isRunning = false
+    private var targetEndpointLabel: String?
+    private var sourceLabel: String = "摄像头"
+
+    // Rolling 1-second telemetry counters
+    private var windowStart = CFAbsoluteTimeGetCurrent()
+    private var windowBytes: UInt64 = 0
+    private var windowFrames: UInt64 = 0
+    private var lastWidth: Int = 0
+    private var lastHeight: Int = 0
+    private var lastFps: Int = 0
+    private var lastBitrateBps: UInt64 = 0
+    private var totalFramesSent: UInt64 = 0
+    private var totalDroppedFrames: UInt64 = 0
+
+    static func videoPort(forServicePort servicePort: UInt16) -> UInt16 {
+        if servicePort <= UInt16.max - videoPortOffset {
+            return servicePort + videoPortOffset
+        }
+        return servicePort - videoPortOffset
+    }
+
+    deinit {
+        stop()
+    }
+
+    func start(
+        targetHost: String,
+        servicePort: UInt16,
+        localDeviceId: String,
+        sourceLabel: String
+    ) {
+        let videoPortValue = Self.videoPort(forServicePort: servicePort)
+        guard let nwPort = NWEndpoint.Port(rawValue: videoPortValue) else { return }
+
+        sendQueue.async { [weak self] in
+            guard let self else { return }
+            self.connection?.cancel()
+
+            let conn = NWConnection(
+                host: NWEndpoint.Host(targetHost),
+                port: nwPort,
+                using: .udp
+            )
+            conn.start(queue: self.sendQueue)
+            self.connection = conn
+            self.localDeviceIdBytes = Data(localDeviceId.utf8.prefix(128))
+            self.frameCounter = 0
+            self.inFlightDatagrams = 0
+            self.isRunning = true
+
+            self.statsLock.lock()
+            self.sourceLabel = sourceLabel
+            self.targetEndpointLabel = "\(targetHost):\(videoPortValue)"
+            self.windowStart = CFAbsoluteTimeGetCurrent()
+            self.windowBytes = 0
+            self.windowFrames = 0
+            self.lastFps = 0
+            self.lastBitrateBps = 0
+            self.totalFramesSent = 0
+            self.totalDroppedFrames = 0
+            self.statsLock.unlock()
+        }
+    }
+
+    func stop() {
+        sendQueue.async { [weak self] in
+            guard let self else { return }
+            self.isRunning = false
+            self.connection?.cancel()
+            self.connection = nil
+            self.inFlightDatagrams = 0
+
+            self.statsLock.lock()
+            self.lastFps = 0
+            self.lastBitrateBps = 0
+            self.lastWidth = 0
+            self.lastHeight = 0
+            self.targetEndpointLabel = nil
+            self.statsLock.unlock()
+        }
+    }
+
+    func sendEncodedFrame(_ frame: EncodedVideoFrame) {
+        sendQueue.async { [weak self] in
+            guard let self, self.isRunning, let conn = self.connection else { return }
+            let payload = frame.annexBData
+            guard !payload.isEmpty else { return }
+
+            let chunkSize = Self.maxChunkPayloadBytes
+            let chunkCount = (payload.count + chunkSize - 1) / chunkSize
+            guard chunkCount > 0, chunkCount <= Int(UInt16.max) else { return }
+
+            if !frame.isKeyframe && self.inFlightDatagrams + chunkCount > Self.maxInFlightDatagrams {
+                self.statsLock.lock()
+                self.totalDroppedFrames &+= 1
+                self.statsLock.unlock()
+                return
+            }
+
+            self.frameCounter &+= 1
+            let frameId = self.frameCounter
+            var flags: UInt8 = 0
+            if frame.isKeyframe { flags |= 1 << 0 }
+            if frame.isScreenBroadcast { flags |= 1 << 1 }
+
+            var sentBytesThisFrame: UInt64 = 0
+            for idx in 0..<chunkCount {
+                let start = idx * chunkSize
+                let end = min(start + chunkSize, payload.count)
+                let slice = payload[start..<end]
+                let packet = self.buildWirePacket(
+                    frameId: frameId,
+                    chunkIndex: UInt16(idx),
+                    chunkCount: UInt16(chunkCount),
+                    timestampUs: frame.timestampUs,
+                    width: UInt16(clamping: frame.width),
+                    height: UInt16(clamping: frame.height),
+                    flags: flags,
+                    chunkPayload: slice
+                )
+                sentBytesThisFrame &+= UInt64(packet.count)
+                self.inFlightDatagrams += 1
+                conn.send(content: packet, completion: .contentProcessed { [weak self] _ in
+                    guard let self else { return }
+                    self.inFlightDatagrams = max(0, self.inFlightDatagrams - 1)
+                })
+            }
+
+            self.recordSentFrame(width: frame.width, height: frame.height, bytes: sentBytesThisFrame)
+        }
+    }
+
+    /// Relays a pre-chunked Annex-B video fragment (from the ReplayKit Broadcast Extension)
+    /// directly onto the canonical `b"AV"` LAN UDP stream with zero re-encoding.
+    func relayPreChunkedPacket(
+        frameId: UInt32,
+        chunkIndex: UInt16,
+        chunkCount: UInt16,
+        timestampUs: UInt64,
+        width: UInt16,
+        height: UInt16,
+        flags: UInt8,
+        chunkPayload: Data
+    ) {
+        sendQueue.async { [weak self] in
+            guard let self, self.isRunning, let conn = self.connection else { return }
+            let isKeyframe = (flags & 0x01) != 0
+            if !isKeyframe && self.inFlightDatagrams >= Self.maxInFlightDatagrams {
+                if chunkIndex == 0 {
+                    self.statsLock.lock()
+                    self.totalDroppedFrames &+= 1
+                    self.statsLock.unlock()
+                }
+                return
+            }
+
+            let packet = self.buildWirePacket(
+                frameId: frameId,
+                chunkIndex: chunkIndex,
+                chunkCount: chunkCount,
+                timestampUs: timestampUs,
+                width: width,
+                height: height,
+                flags: flags | (1 << 1),
+                chunkPayload: chunkPayload
+            )
+            self.inFlightDatagrams += 1
+            conn.send(content: packet, completion: .contentProcessed { [weak self] _ in
+                guard let self else { return }
+                self.inFlightDatagrams = max(0, self.inFlightDatagrams - 1)
+            })
+
+            self.recordRelayedChunk(
+                width: Int(width),
+                height: Int(height),
+                bytes: UInt64(packet.count),
+                isFrameEnd: chunkIndex + 1 == chunkCount
+            )
+        }
+    }
+
+    func telemetrySnapshot() -> VideoStreamTelemetry {
+        statsLock.lock()
+        defer { statsLock.unlock() }
+        guard let target = targetEndpointLabel else {
+            return .idle
+        }
+        let now = CFAbsoluteTimeGetCurrent()
+        let stale = (now - windowStart) > 2.5
+        return VideoStreamTelemetry(
+            active: true,
+            sourceLabel: sourceLabel,
+            width: lastWidth,
+            height: lastHeight,
+            fps: stale ? 0 : lastFps,
+            bitrateBps: stale ? 0 : lastBitrateBps,
+            framesSent: totalFramesSent,
+            droppedFrames: totalDroppedFrames,
+            targetEndpoint: target
+        )
+    }
+
+    private func buildWirePacket(
+        frameId: UInt32,
+        chunkIndex: UInt16,
+        chunkCount: UInt16,
+        timestampUs: UInt64,
+        width: UInt16,
+        height: UInt16,
+        flags: UInt8,
+        chunkPayload: Data
+    ) -> Data {
+        var packet = Data(capacity: 28 + localDeviceIdBytes.count + chunkPayload.count)
+        packet.append(0x41) // 'A'
+        packet.append(0x56) // 'V'
+        appendBE(&packet, Self.protocolMajor)
+        appendBE(&packet, frameId)
+        appendBE(&packet, chunkIndex)
+        appendBE(&packet, chunkCount)
+        appendBE(&packet, timestampUs)
+        appendBE(&packet, width)
+        appendBE(&packet, height)
+        packet.append(1) // VideoCodec::H264AnnexB
+        packet.append(flags)
+        packet.append(UInt8(truncatingIfNeeded: localDeviceIdBytes.count))
+        packet.append(0)
+        packet.append(localDeviceIdBytes)
+        packet.append(chunkPayload)
+        return packet
+    }
+
+    private func recordSentFrame(width: Int, height: Int, bytes: UInt64) {
+        statsLock.lock()
+        lastWidth = width
+        lastHeight = height
+        totalFramesSent &+= 1
+        windowFrames &+= 1
+        windowBytes &+= bytes
+        rollTelemetryWindowLocked()
+        statsLock.unlock()
+    }
+
+    private func recordRelayedChunk(width: Int, height: Int, bytes: UInt64, isFrameEnd: Bool) {
+        statsLock.lock()
+        lastWidth = width
+        lastHeight = height
+        windowBytes &+= bytes
+        if isFrameEnd {
+            totalFramesSent &+= 1
+            windowFrames &+= 1
+        }
+        rollTelemetryWindowLocked()
+        statsLock.unlock()
+    }
+
+    private func rollTelemetryWindowLocked() {
+        let now = CFAbsoluteTimeGetCurrent()
+        let elapsed = now - windowStart
+        if elapsed >= 0.8 {
+            lastFps = Int((Double(windowFrames) / elapsed).rounded())
+            lastBitrateBps = UInt64(Double(windowBytes * 8) / elapsed)
+            windowStart = now
+            windowFrames = 0
+            windowBytes = 0
+        }
+    }
+
+    private func appendBE<T: FixedWidthInteger>(_ data: inout Data, _ value: T) {
+        var be = value.bigEndian
+        withUnsafeBytes(of: &be) { bytes in
+            data.append(contentsOf: bytes)
+        }
+    }
+}

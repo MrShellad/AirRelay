@@ -6,6 +6,7 @@ pub mod control;
 pub mod discovery;
 pub mod media;
 pub mod pairing;
+pub mod video;
 
 pub const PROTOCOL_MAJOR: u16 = 0;
 pub const PROTOCOL_MINOR: u16 = 1;

@@ -22,6 +22,19 @@ struct ContentView: View {
                     onReject: { coordinator.rejectPairing() }
                 )
             }
+            .sheet(isPresented: $coordinator.showDiagnosticsSheet) {
+                NavigationStack {
+                    DiagnosticsView(coordinator: coordinator)
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("完成") {
+                                    coordinator.showDiagnosticsSheet = false
+                                }
+                                .fontWeight(.semibold)
+                            }
+                        }
+                }
+            }
     }
 
     @ViewBuilder
@@ -53,15 +66,15 @@ struct ContentView: View {
                 }
             }
 
-            Tab(AppTab.devices.title, systemImage: AppTab.devices.symbolName, value: AppTab.devices) {
-                tabPage(for: .devices) {
-                    DevicesTabView(coordinator: coordinator)
+            Tab(AppTab.video.title, systemImage: AppTab.video.symbolName, value: AppTab.video) {
+                tabPage(for: .video) {
+                    VideoTabView(coordinator: coordinator)
                 }
             }
 
-            Tab(AppTab.status.title, systemImage: AppTab.status.symbolName, value: AppTab.status) {
-                tabPage(for: .status) {
-                    StatusTabView(coordinator: coordinator)
+            Tab(AppTab.devices.title, systemImage: AppTab.devices.symbolName, value: AppTab.devices) {
+                tabPage(for: .devices) {
+                    DevicesTabView(coordinator: coordinator)
                 }
             }
 
@@ -83,6 +96,14 @@ struct ContentView: View {
             }
             .tag(AppTab.stream)
 
+            tabPage(for: .video) {
+                VideoTabView(coordinator: coordinator)
+            }
+            .tabItem {
+                Label(AppTab.video.title, systemImage: AppTab.video.symbolName)
+            }
+            .tag(AppTab.video)
+
             tabPage(for: .devices) {
                 DevicesTabView(coordinator: coordinator)
             }
@@ -90,14 +111,6 @@ struct ContentView: View {
                 Label(AppTab.devices.title, systemImage: AppTab.devices.symbolName)
             }
             .tag(AppTab.devices)
-
-            tabPage(for: .status) {
-                StatusTabView(coordinator: coordinator)
-            }
-            .tabItem {
-                Label(AppTab.status.title, systemImage: AppTab.status.symbolName)
-            }
-            .tag(AppTab.status)
 
             tabPage(for: .settings) {
                 SettingsTabView(coordinator: coordinator)
@@ -139,7 +152,7 @@ struct ContentView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        coordinator.currentTab = .status
+                        coordinator.showDiagnosticsSheet = true
                     } label: {
                         HStack(spacing: 6) {
                             Circle()
@@ -181,6 +194,9 @@ struct ContentView: View {
         guard coordinator.isSessionActive else {
             return Color.secondary.opacity(0.6)
         }
+        if coordinator.isPausedByInterruption {
+            return .orange
+        }
         if streaming.active {
             switch streaming.status {
             case "connected":
@@ -203,13 +219,19 @@ struct ContentView: View {
         guard coordinator.isSessionActive else {
             return "待机中"
         }
+        if coordinator.isPausedByInterruption {
+            return "通话避让中"
+        }
         if streaming.active && receiving.active {
+            if let ms = coordinator.effectiveLatencyMs {
+                return "双向 · \(ms) ms"
+            }
             return "双向串流"
         }
         if streaming.active {
             switch streaming.status {
             case "connected":
-                if let ms = streaming.latencyMs {
+                if let ms = coordinator.effectiveLatencyMs {
                     return "串流 · \(ms) ms"
                 }
                 if let bps = streaming.measuredBitrateBps {
@@ -227,7 +249,14 @@ struct ContentView: View {
             }
         }
         if receiving.active {
+            if let ms = coordinator.effectiveLatencyMs {
+                return "接收 · \(ms) ms"
+            }
             return "接收 PC 音频"
+        }
+        if coordinator.videoTelemetry.active {
+            let fps = coordinator.videoTelemetry.fps
+            return fps > 0 ? "视频 · \(fps)fps" : "视频串流"
         }
         return "串流就绪"
     }

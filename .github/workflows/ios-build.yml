@@ -90,7 +90,7 @@ jobs:
             -configuration "${CONFIGURATION}" \
             -sdk iphonesimulator \
             -destination "generic/platform=iOS Simulator" \
-            PRODUCT_BUNDLE_IDENTIFIER="${BUNDLE_ID}" \
+            AIRRELAY_APP_BUNDLE_ID="${BUNDLE_ID}" \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Build Unsigned IPA (for Sideloadly / AltStore / SideStore)
@@ -108,7 +108,7 @@ jobs:
             -sdk iphoneos \
             -destination "generic/platform=iOS" \
             -derivedDataPath "${DERIVED_DATA}" \
-            PRODUCT_BUNDLE_IDENTIFIER="${BUNDLE_ID}" \
+            AIRRELAY_APP_BUNDLE_ID="${BUNDLE_ID}" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" 2>&1 | tee "${PWD}/build/xcodebuild.log" || {
@@ -198,7 +198,7 @@ jobs:
             -sdk iphoneos \
             -archivePath "${ARCHIVE_PATH}" \
             DEVELOPMENT_TEAM="${APPLE_TEAM_ID}" \
-            PRODUCT_BUNDLE_IDENTIFIER="${BUNDLE_ID}" \
+            AIRRELAY_APP_BUNDLE_ID="${BUNDLE_ID}" \
             CODE_SIGN_STYLE=Manual \
             PROVISIONING_PROFILE_SPECIFIER="${PROFILE_NAME}"
 

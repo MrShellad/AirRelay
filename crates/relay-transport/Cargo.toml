@@ -5,13 +5,15 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = ["mdns-rs"]
+default = ["mdns-rs", "video-decode"]
 mdns-rs = ["dep:mdns-sd"]
+video-decode = ["dep:openh264"]
 
 [dependencies]
 bytes = "1"
 mdns-sd = { version = "0.13", optional = true }
 mousiki = "0.2.1"
+openh264 = { version = "0.9", optional = true }
 quinn = "0.11"
 rand = "0.9"
 rcgen = "0.13"

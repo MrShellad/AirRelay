@@ -3,6 +3,7 @@
 pub mod audio;
 pub mod discovery;
 pub mod pairing;
+pub mod video;
 
 use relay_protocol::{ProtocolVersion, StreamKind};
 

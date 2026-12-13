@@ -4,8 +4,8 @@
 //! 3. Lower OBS-style Multi-Track Audio Mixer + pinned Master Bus
 
 use gpui::{
-    Context, FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, Rgba, Role,
-    ScrollEvent, div, img, prelude::*, relative,
+    Context, FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit, Rgba,
+    Role, ScrollEvent, div, img, prelude::*, relative,
 };
 
 use crate::{
@@ -27,22 +27,80 @@ impl DesktopView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let active_device_name = self
-            .selected_device_id
+        let video_telemetry = &self.ui.video_telemetry;
+        let live_video_frame = if self.ui.vcam_enabled {
+            self.video.current_image()
+        } else {
+            None
+        };
+        let video_active = video_telemetry.active && live_video_frame.is_some();
+
+        let active_device_name = video_telemetry
+            .peer_device_id
             .as_deref()
             .and_then(|id| self.devices.iter().find(|d| d.id == id))
+            .or_else(|| {
+                self.selected_device_id
+                    .as_deref()
+                    .and_then(|id| self.devices.iter().find(|d| d.id == id))
+            })
             .map(|d| d.name.as_str())
             .unwrap_or("未选择设备");
 
-        let live_text = if self.ui.vcam_enabled {
-            "虚拟摄像头输出中"
-        } else {
+        let live_text = if !self.ui.vcam_enabled {
             "画面已暂停"
-        };
-        let live_dot_color = if self.ui.vcam_enabled {
-            theme.rose_500
+        } else if video_active {
+            if video_telemetry.is_screen_broadcast {
+                "手机录屏接收中"
+            } else {
+                "摄像头画面接收中"
+            }
         } else {
+            "等待视频推流"
+        };
+        let live_dot_color = if !self.ui.vcam_enabled {
             theme.text_dim
+        } else if video_active {
+            theme.emerald_500
+        } else {
+            theme.amber_400
+        };
+        let res_fps_badge = if video_active {
+            format!(
+                "{}×{} · {} FPS",
+                video_telemetry.width, video_telemetry.height, video_telemetry.fps
+            )
+        } else {
+            format!("UDP {}", self.ui.video_listen_port)
+        };
+        let codec_bitrate_badge = if video_active {
+            format!(
+                "H.264 · {}",
+                crate::video_bridge::format_video_bitrate(video_telemetry.bitrate_bps)
+            )
+        } else {
+            "H.264 Annex-B".to_string()
+        };
+        let source_badge = if video_active {
+            format!(
+                "{active_device_name} · {}",
+                crate::video_bridge::video_source_label(video_telemetry)
+            )
+        } else {
+            format!("{active_device_name} · 待机")
+        };
+        let bottom_meta_text = if video_active {
+            format!(
+                "已收 {} 帧 · 丢帧 {} · 旋转 {}°",
+                video_telemetry.frames_received,
+                video_telemetry.frames_dropped,
+                self.ui.rotation_deg
+            )
+        } else {
+            format!(
+                "监听端口 UDP {} · 仅接收已配对设备",
+                self.ui.video_listen_port
+            )
         };
 
         // In-viewport collapsible camera control drawer
@@ -210,6 +268,17 @@ impl DesktopView {
                 this.ui.inspector_target = InspectorTarget::VideoStage;
                 cx.notify();
             }))
+            .when_some(live_video_frame, |view, frame| {
+                view.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(img(frame).size_full().object_fit(ObjectFit::Contain)),
+                )
+            })
             .when(self.ui.show_grid && self.ui.vcam_enabled, |view| {
                 view.child(
                     div()
@@ -253,7 +322,7 @@ impl DesktopView {
                         ),
                 )
             })
-            .when(self.ui.vcam_enabled, |view| {
+            .when(self.ui.vcam_enabled && !video_active, |view| {
                 view.child(
                     div()
                         .absolute()
@@ -262,63 +331,37 @@ impl DesktopView {
                         .flex_col()
                         .items_center()
                         .justify_center()
+                        .gap_2()
                         .child(
                             div()
+                                .size(px(48.0))
+                                .rounded(px(radius::XL))
+                                .bg(theme.surface_raised)
                                 .flex()
-                                .flex_col()
                                 .items_center()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .px_2()
-                                        .py(px(2.0))
-                                        .rounded(px(4.0))
-                                        .bg(theme.cyan_tint_bg)
-                                        .font_family(typography::FONT_MONO)
-                                        .text_size(px(typography::XXS))
-                                        .text_color(theme.cyan_400)
-                                        .child("AF-C · FACE LOCK"),
-                                )
-                                .child(
-                                    div()
-                                        .relative()
-                                        .size(px(64.0))
-                                        .rounded(px(radius::XL))
-                                        .bg(theme.cyan_tint_bg)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(
-                                            div()
-                                                .size(px(40.0))
-                                                .rounded(px(radius::FULL))
-                                                .bg(theme.preview_silhouette),
-                                        )
-                                        .when(self.ui.show_grid, |box_el| {
-                                            box_el
-                                                .child(
-                                                    div()
-                                                        .absolute()
-                                                        .w(px(12.0))
-                                                        .h(px(1.0))
-                                                        .bg(theme.text_dim),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .absolute()
-                                                        .w(px(1.0))
-                                                        .h(px(12.0))
-                                                        .bg(theme.text_dim),
-                                                )
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(108.0))
-                                        .h(px(28.0))
-                                        .rounded_t(px(54.0))
-                                        .bg(theme.preview_silhouette),
-                                ),
+                                .justify_center()
+                                .child(icons::render(Icon::MonitorPlay, 22.0, theme.cyan_400)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(typography::SM))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text_secondary)
+                                .child("等待移动端摄像头或屏幕录制推流"),
+                        )
+                        .child(
+                            div()
+                                .px_2p5()
+                                .py_1()
+                                .rounded(px(radius::MD))
+                                .bg(theme.overlay_bg)
+                                .font_family(typography::FONT_MONO)
+                                .text_size(px(typography::MICRO))
+                                .text_color(theme.text_muted)
+                                .child(format!(
+                                    "已就绪 · UDP {} · H.264 实时解码",
+                                    self.ui.video_listen_port
+                                )),
                         ),
                 )
             })
@@ -390,13 +433,9 @@ impl DesktopView {
                                     )
                                     .child(live_text),
                             )
+                            .child(hud_mono_badge(res_fps_badge, theme.cyan_300, theme))
                             .child(hud_mono_badge(
-                                format!("{} {}", self.ui.resolution_short(), self.ui.fps_short()),
-                                theme.cyan_300,
-                                theme,
-                            ))
-                            .child(hud_mono_badge(
-                                self.ui.codec_short().to_string(),
+                                codec_bitrate_badge,
                                 theme.emerald_400,
                                 theme,
                             )),
@@ -413,7 +452,7 @@ impl DesktopView {
                             .text_size(px(typography::XXS))
                             .text_color(theme.text_primary)
                             .child(icons::render(Icon::DeviceMobile, 13.0, theme.cyan_400))
-                            .child(format!("{active_device_name} · {}", self.ui.lens_label())),
+                            .child(source_badge),
                     ),
             )
             .child(
@@ -437,7 +476,7 @@ impl DesktopView {
                                     .py(px(3.0))
                                     .rounded(px(radius::MD))
                                     .bg(theme.overlay_bg)
-                                    .child("ISO 160 · 1/120s · f/1.78"),
+                                    .child(bottom_meta_text),
                             )
                             .when(self.ui.vcam_enabled, |row| {
                                 let label = if self.ui.show_camera_drawer {

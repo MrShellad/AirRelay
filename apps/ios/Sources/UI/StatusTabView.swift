@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Tab 3: Status ("状态") — real-time link telemetry, RemoteIO capture diagnostics, permissions, and live logs.
-struct StatusTabView: View {
+/// Standalone Diagnostics Detail View (accessed from Settings or the top-right status pill).
+struct DiagnosticsView: View {
     @ObservedObject var coordinator: AirRelayCoordinator
 
     var body: some View {
@@ -9,17 +9,29 @@ struct StatusTabView: View {
         let receiving = coordinator.snapshot?.receiving ?? .empty
         let cap = coordinator.captureDiagnostics
 
-        VStack(spacing: 18) {
-            telemetryOverviewCard(streaming: streaming)
-            captureDiagnosticsSection(streaming: streaming, receiving: receiving, cap: cap)
-            permissionChecklistSection
-            eventLogSection
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: 18) {
+                telemetryOverviewCard(streaming: streaming)
+                captureDiagnosticsSection(streaming: streaming, receiving: receiving, cap: cap)
+                permissionChecklistSection
+                eventLogSection
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 28)
         }
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        .navigationTitle("运行状态与诊断")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func telemetryOverviewCard(streaming: IosStreamingStatus) -> some View {
-        HIGCard {
-            VStack(alignment: .leading, spacing: 12) {
+        let latencyMs = coordinator.effectiveLatencyMs
+        let measuredBps = streaming.measuredBitrateBps
+            ?? coordinator.snapshot?.receiving.measuredBitrateBps
+            ?? (coordinator.videoTelemetry.bitrateBps > 0 ? coordinator.videoTelemetry.bitrateBps : nil)
+        return HIGCard {
+            VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 8) {
                     Text("实时链路遥测")
                         .font(.headline)
@@ -34,18 +46,18 @@ struct StatusTabView: View {
                 HStack(spacing: 8) {
                     statTile(
                         title: "单程延迟",
-                        value: streaming.latencyMs.map { "\($0) ms" } ?? "—",
-                        tint: streaming.latencyMs == nil ? .secondary : .green
+                        value: latencyMs.map { "\($0) ms" } ?? "—",
+                        tint: latencyMs == nil ? .secondary : .green
                     )
                     statTile(
                         title: "实时码率",
-                        value: streaming.measuredBitrateBps.map { AudioBitratePreset.formatMeasuredBitrate($0) } ?? "—",
+                        value: measuredBps.map { AudioBitratePreset.formatMeasuredBitrate($0) } ?? "—",
                         tint: .primary
                     )
                     statTile(
                         title: "发送丢弃帧",
-                        value: "\(streaming.droppedTxFrames)",
-                        tint: streaming.droppedTxFrames == 0 ? Color.accentColor : .orange
+                        value: "\(streaming.droppedTxFrames + coordinator.videoTelemetry.droppedFrames)",
+                        tint: (streaming.droppedTxFrames + coordinator.videoTelemetry.droppedFrames) == 0 ? Color.accentColor : .orange
                     )
                 }
 
@@ -143,6 +155,13 @@ struct StatusTabView: View {
                     )
                     HIGCardDivider().padding(.leading, 16)
                     diagnosticRow(
+                        title: "视频 H.264 编码",
+                        value: coordinator.videoTelemetry.active
+                            ? "\(coordinator.videoTelemetry.resolutionLabel) · \(coordinator.videoTelemetry.fps) fps · \(AudioBitratePreset.formatMeasuredBitrate(coordinator.videoTelemetry.bitrateBps))"
+                            : "未开启"
+                    )
+                    HIGCardDivider().padding(.leading, 16)
+                    diagnosticRow(
                         title: "音频会话 / 系统音量",
                         value: coordinator.audioSessionSummary
                     )
@@ -202,6 +221,29 @@ struct StatusTabView: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
+
+                    HIGCardDivider().padding(.leading, 16)
+
+                    HStack(spacing: 8) {
+                        Text("相机视频采集权限")
+                            .font(.subheadline)
+                        Spacer()
+                        if coordinator.cameraPermission == .denied {
+                            Button("前往设置") {
+                                coordinator.openSystemSettings()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.red)
+                        } else {
+                            HIGBadgePill(
+                                text: coordinator.cameraPermission.label,
+                                foreground: coordinator.cameraPermission == .granted ? .green : .secondary,
+                                background: (coordinator.cameraPermission == .granted ? Color.green : Color.secondary).opacity(0.15)
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
 
                     HIGCardDivider().padding(.leading, 16)
 

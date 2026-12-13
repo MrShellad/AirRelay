@@ -6,9 +6,61 @@ struct SettingsTabView: View {
 
     var body: some View {
         VStack(spacing: 18) {
+            diagnosticsSection
             audioTransportSection
             experienceSection
             aboutSection
+        }
+    }
+
+    private var diagnosticsSection: some View {
+        VStack(spacing: 8) {
+            HIGSectionHeader("诊断与遥测")
+
+            HIGCard(padding: 0) {
+                NavigationLink {
+                    DiagnosticsView(coordinator: coordinator)
+                } label: {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(Color.cyan.opacity(0.16))
+                            Image(systemName: "waveform.path.ecg")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.cyan)
+                        }
+                        .frame(width: 32, height: 32)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("运行状态与诊断信息")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                            Text("单程延迟、码率、音频会话、权限自检与 440Hz 调试源")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+
+                        Spacer()
+
+                        if let latency = coordinator.effectiveLatencyMs, coordinator.isSessionActive {
+                            HIGBadgePill(
+                                text: "\(latency) ms",
+                                foreground: .green,
+                                background: Color.green.opacity(0.15)
+                            )
+                        }
+
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
         }
     }
 
@@ -94,6 +146,27 @@ struct SettingsTabView: View {
                             .lineSpacing(3)
                     }
                     .padding(16)
+
+                    HIGCardDivider().padding(.leading, 16)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 12) {
+                            Text("来电与语音结束后自动恢复")
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            Toggle("", isOn: Binding(
+                                get: { coordinator.autoResumeAfterInterruption },
+                                set: { coordinator.updateAutoResumeAfterInterruption($0) }
+                            ))
+                            .labelsHidden()
+                            .tint(.green)
+                        }
+                        Text("检测到电话、微信语音、FaceTime 或 Siri 时自动暂停采集与播放并让出硬件，结束后自动恢复串流（保留与普通音乐混音）。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineSpacing(3)
+                    }
+                    .padding(16)
                 }
             }
         }
@@ -158,6 +231,8 @@ struct SettingsTabView: View {
                     infoRow(title: "配对 / QUIC 端口", value: "\(port)")
                     HIGCardDivider().padding(.leading, 16)
                     infoRow(title: "免加密 UDP 端口", value: "\(port + 1000)")
+                    HIGCardDivider().padding(.leading, 16)
+                    infoRow(title: "视频 H.264 UDP 端口", value: "\(coordinator.activeVideoPort)")
                     HIGCardDivider().padding(.leading, 16)
                     infoRow(title: "版本", value: "v0.1.0")
                     HIGCardDivider().padding(.leading, 16)

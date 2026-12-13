@@ -14,8 +14,20 @@ pub const AUDIO_MAGIC: [u8; 2] = *b"AA";
 /// Two-byte magic prefix for unencrypted LAN UDP audio packets (`device_id` + `AudioDatagram`).
 pub const PLAIN_AUDIO_MAGIC: [u8; 2] = *b"AP";
 
+/// Two-byte magic prefix for lightweight 12-byte LAN UDP RTT ping packets.
+pub const PLAIN_PING_MAGIC: [u8; 2] = *b"PG";
+
+/// Two-byte magic prefix for lightweight 10-byte LAN UDP RTT pong echo packets.
+pub const PLAIN_PONG_MAGIC: [u8; 2] = *b"PO";
+
+/// Two-byte magic prefix for AirRelay MTU-safe LAN UDP video chunk packets.
+pub const VIDEO_MAGIC: [u8; 2] = *b"AV";
+
 /// Port offset separating optional unencrypted LAN UDP audio from the primary QUIC/TCP service port.
 pub const PLAIN_UDP_PORT_OFFSET: u16 = 1_000;
+
+/// Port offset separating LAN UDP video chunk streams from the primary QUIC/TCP service port.
+pub const VIDEO_UDP_PORT_OFFSET: u16 = 2_000;
 
 /// Deterministic unencrypted LAN UDP port derived from a peer's primary service port.
 /// Keeps up to 1,000 local multi-instance ports (8899..9898) collision-free.
@@ -24,6 +36,15 @@ pub const fn plain_udp_port_for(service_port: u16) -> u16 {
         service_port + PLAIN_UDP_PORT_OFFSET
     } else {
         service_port - PLAIN_UDP_PORT_OFFSET
+    }
+}
+
+/// Deterministic LAN UDP video port derived from a peer's primary service port (`port + 2000`).
+pub const fn video_udp_port_for(service_port: u16) -> u16 {
+    if service_port <= u16::MAX - VIDEO_UDP_PORT_OFFSET {
+        service_port + VIDEO_UDP_PORT_OFFSET
+    } else {
+        service_port - VIDEO_UDP_PORT_OFFSET
     }
 }
 
@@ -327,6 +348,193 @@ impl PlainAudioPacket {
     }
 }
 
+/// Fixed 12-byte LAN UDP RTT probe sent periodically by a plain UDP audio sender.
+/// Also carries the sender's most recently measured one-way latency so the receiver can display it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PlainPingPacket {
+    pub sent_us: u64,
+    pub sender_one_way_ms: Option<u16>,
+}
+
+impl PlainPingPacket {
+    pub const WIRE_LEN: usize = 12;
+
+    pub fn encode(self) -> [u8; Self::WIRE_LEN] {
+        let mut out = [0u8; Self::WIRE_LEN];
+        out[0..2].copy_from_slice(&PLAIN_PING_MAGIC);
+        out[2..10].copy_from_slice(&self.sent_us.to_be_bytes());
+        let reported = self.sender_one_way_ms.unwrap_or(u16::MAX);
+        out[10..12].copy_from_slice(&reported.to_be_bytes());
+        out
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, MediaCodecError> {
+        if bytes.len() < Self::WIRE_LEN {
+            return Err(MediaCodecError::PacketTooShort);
+        }
+        if bytes[0..2] != PLAIN_PING_MAGIC {
+            return Err(MediaCodecError::InvalidMagic);
+        }
+        let sent_us = u64::from_be_bytes([
+            bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9],
+        ]);
+        let reported = u16::from_be_bytes([bytes[10], bytes[11]]);
+        Ok(Self {
+            sent_us,
+            sender_one_way_ms: (reported != u16::MAX).then_some(reported),
+        })
+    }
+}
+
+/// Fixed 10-byte LAN UDP RTT pong echoed immediately by the plain UDP receiver.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PlainPongPacket {
+    pub sent_us: u64,
+}
+
+impl PlainPongPacket {
+    pub const WIRE_LEN: usize = 10;
+
+    pub fn encode(self) -> [u8; Self::WIRE_LEN] {
+        let mut out = [0u8; Self::WIRE_LEN];
+        out[0..2].copy_from_slice(&PLAIN_PONG_MAGIC);
+        out[2..10].copy_from_slice(&self.sent_us.to_be_bytes());
+        out
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, MediaCodecError> {
+        if bytes.len() < Self::WIRE_LEN {
+            return Err(MediaCodecError::PacketTooShort);
+        }
+        if bytes[0..2] != PLAIN_PONG_MAGIC {
+            return Err(MediaCodecError::InvalidMagic);
+        }
+        let sent_us = u64::from_be_bytes([
+            bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9],
+        ]);
+        Ok(Self { sent_us })
+    }
+}
+
+/// Video payload codec identifier for AirRelay LAN video chunk streams.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum VideoCodec {
+    H264AnnexB,
+}
+
+impl VideoCodec {
+    pub const fn to_wire(self) -> u8 {
+        match self {
+            Self::H264AnnexB => 1,
+        }
+    }
+
+    pub const fn from_wire(value: u8) -> Option<Self> {
+        match value {
+            1 => Some(Self::H264AnnexB),
+            _ => None,
+        }
+    }
+}
+
+/// Fixed 28-byte big-endian video chunk header (`b"AV"` magic) preceding `device_id` + payload.
+pub const VIDEO_HEADER_LEN: usize = 28;
+pub const VIDEO_FLAG_KEYFRAME: u8 = 1 << 0;
+pub const VIDEO_FLAG_SCREEN_BROADCAST: u8 = 1 << 1;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VideoChunkHeader {
+    pub protocol_major: u16,
+    pub frame_id: u32,
+    pub chunk_index: u16,
+    pub chunk_count: u16,
+    pub capture_timestamp_us: u64,
+    pub width: u16,
+    pub height: u16,
+    pub codec: VideoCodec,
+    pub flags: u8,
+}
+
+/// MTU-safe fragmented video access unit packet shared between iOS senders and desktop receivers.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VideoChunkPacket {
+    pub header: VideoChunkHeader,
+    pub device_id: String,
+    pub payload: Vec<u8>,
+}
+
+impl VideoChunkPacket {
+    pub fn encode(&self) -> Vec<u8> {
+        let id_bytes = self.device_id.as_bytes();
+        let id_len = id_bytes.len().min(MAX_SESSION_DEVICE_ID_LEN);
+        let mut buf = Vec::with_capacity(VIDEO_HEADER_LEN + id_len + self.payload.len());
+        buf.extend_from_slice(&VIDEO_MAGIC);
+        buf.extend_from_slice(&self.header.protocol_major.to_be_bytes());
+        buf.extend_from_slice(&self.header.frame_id.to_be_bytes());
+        buf.extend_from_slice(&self.header.chunk_index.to_be_bytes());
+        buf.extend_from_slice(&self.header.chunk_count.to_be_bytes());
+        buf.extend_from_slice(&self.header.capture_timestamp_us.to_be_bytes());
+        buf.extend_from_slice(&self.header.width.to_be_bytes());
+        buf.extend_from_slice(&self.header.height.to_be_bytes());
+        buf.push(self.header.codec.to_wire());
+        buf.push(self.header.flags);
+        buf.push(id_len as u8);
+        buf.push(0);
+        buf.extend_from_slice(&id_bytes[..id_len]);
+        buf.extend_from_slice(&self.payload);
+        buf
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, MediaCodecError> {
+        if bytes.len() < VIDEO_HEADER_LEN {
+            return Err(MediaCodecError::PacketTooShort);
+        }
+        if bytes[0..2] != VIDEO_MAGIC {
+            return Err(MediaCodecError::InvalidMagic);
+        }
+        let protocol_major = u16::from_be_bytes([bytes[2], bytes[3]]);
+        if protocol_major != PROTOCOL_MAJOR {
+            return Err(MediaCodecError::UnsupportedProtocolMajor(protocol_major));
+        }
+        let frame_id = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        let chunk_index = u16::from_be_bytes([bytes[8], bytes[9]]);
+        let chunk_count = u16::from_be_bytes([bytes[10], bytes[11]]);
+        let capture_timestamp_us = u64::from_be_bytes([
+            bytes[12], bytes[13], bytes[14], bytes[15], bytes[16], bytes[17], bytes[18], bytes[19],
+        ]);
+        let width = u16::from_be_bytes([bytes[20], bytes[21]]);
+        let height = u16::from_be_bytes([bytes[22], bytes[23]]);
+        let codec =
+            VideoCodec::from_wire(bytes[24]).ok_or(MediaCodecError::UnsupportedCodec(bytes[24]))?;
+        let flags = bytes[25];
+        let id_len = usize::from(bytes[26]);
+        if id_len == 0
+            || id_len > MAX_SESSION_DEVICE_ID_LEN
+            || bytes.len() < VIDEO_HEADER_LEN + id_len
+        {
+            return Err(MediaCodecError::PacketTooShort);
+        }
+        let device_id = std::str::from_utf8(&bytes[VIDEO_HEADER_LEN..VIDEO_HEADER_LEN + id_len])
+            .map_err(|_| MediaCodecError::InvalidMagic)?
+            .to_string();
+        Ok(Self {
+            header: VideoChunkHeader {
+                protocol_major,
+                frame_id,
+                chunk_index,
+                chunk_count,
+                capture_timestamp_us,
+                width,
+                height,
+                codec,
+                flags,
+            },
+            device_id,
+            payload: bytes[VIDEO_HEADER_LEN + id_len..].to_vec(),
+        })
+    }
+}
+
 /// Quantizes normalized `f32` (`-1.0..=1.0`) interleaved samples into little-endian `i16` PCM bytes.
 pub fn encode_pcm_f32_to_i16(samples: &[f32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(samples.len() * 2);
@@ -501,5 +709,44 @@ mod tests {
         );
         let decoded = PlainAudioPacket::decode(&encoded).unwrap();
         assert_eq!(decoded, pkt);
+    }
+
+    #[test]
+    fn plain_ping_pong_and_video_chunk_packets_round_trip() {
+        use super::{
+            PlainPingPacket, PlainPongPacket, VIDEO_FLAG_KEYFRAME, VideoChunkHeader,
+            VideoChunkPacket, VideoCodec, video_udp_port_for,
+        };
+
+        assert_eq!(video_udp_port_for(8899), 10899);
+
+        let ping = PlainPingPacket {
+            sent_us: 987_654_321,
+            sender_one_way_ms: Some(4),
+        };
+        assert_eq!(PlainPingPacket::decode(&ping.encode()).unwrap(), ping);
+
+        let pong = PlainPongPacket {
+            sent_us: 987_654_321,
+        };
+        assert_eq!(PlainPongPacket::decode(&pong.encode()).unwrap(), pong);
+
+        let vchunk = VideoChunkPacket {
+            header: VideoChunkHeader {
+                protocol_major: PROTOCOL_MAJOR,
+                frame_id: 42,
+                chunk_index: 0,
+                chunk_count: 3,
+                capture_timestamp_us: 1_234_567,
+                width: 1920,
+                height: 1080,
+                codec: VideoCodec::H264AnnexB,
+                flags: VIDEO_FLAG_KEYFRAME,
+            },
+            device_id: "ios-iphone-16pro".into(),
+            payload: vec![0x00, 0x00, 0x00, 0x01, 0x67, 0x42],
+        };
+        let encoded = vchunk.encode();
+        assert_eq!(VideoChunkPacket::decode(&encoded).unwrap(), vchunk);
     }
 }
