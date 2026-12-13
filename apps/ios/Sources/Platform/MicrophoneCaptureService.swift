@@ -244,7 +244,7 @@ final class MicrophoneCaptureService {
             if let targetDsId = option.dataSourceID,
                let ds = port.dataSources?.first(where: { $0.dataSourceID.intValue == targetDsId }) {
                 try port.setPreferredDataSource(ds)
-                try? session.setPreferredInputDataSource(ds)
+                try? session.setInputDataSource(ds)
             }
             preferredPortUID = option.portUID
             preferredDataSourceID = option.dataSourceID
@@ -265,7 +265,7 @@ final class MicrophoneCaptureService {
         if let targetDsId = preferredDataSourceID,
            let ds = port.dataSources?.first(where: { $0.dataSourceID.intValue == targetDsId }) {
             try? port.setPreferredDataSource(ds)
-            try? session.setPreferredInputDataSource(ds)
+            try? session.setInputDataSource(ds)
         }
     }
 

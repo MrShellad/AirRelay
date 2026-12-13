@@ -99,7 +99,7 @@ struct StreamTabView: View {
                         Spacer()
                         Text(coordinator.currentMicDbText)
                             .font(.caption2.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(streaming.active && coordinator.micEnabled ? .cyan : .secondary)
+                            .foregroundStyle(streaming.active && coordinator.micEnabled ? Color.cyan : Color.secondary)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
                             .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -210,7 +210,7 @@ struct StreamTabView: View {
                         HStack(spacing: 8) {
                             Image(systemName: receiving.active ? "speaker.wave.2.fill" : "speaker.wave.2")
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(receiving.active ? .cyan : .secondary)
+                                .foregroundStyle(receiving.active ? Color.cyan : Color.secondary)
                             Text("接收电脑音频")
                                 .font(.headline)
                         }
@@ -254,7 +254,7 @@ struct StreamTabView: View {
                             } label: {
                                 Image(systemName: coordinator.playbackMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(coordinator.playbackMuted ? .red : Color.accentColor)
+                                    .foregroundStyle(coordinator.playbackMuted ? Color.red : Color.accentColor)
                                     .frame(width: 32, height: 32)
                                     .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             }
@@ -268,7 +268,7 @@ struct StreamTabView: View {
                                     Spacer()
                                     Text("\(Int(coordinator.playbackGainPercent))% (\(coordinator.playbackGainDbText))")
                                         .font(.caption.monospacedDigit().weight(.semibold))
-                                        .foregroundStyle(coordinator.playbackMuted ? .red : .cyan)
+                                        .foregroundStyle(coordinator.playbackMuted ? Color.red : Color.cyan)
                                 }
                                 Slider(
                                     value: Binding(

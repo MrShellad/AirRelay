@@ -241,10 +241,10 @@ struct StatusTabView: View {
                             HStack(alignment: .top, spacing: 8) {
                                 Text(entry.timestamp)
                                     .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(entry.isWarning ? .orange : .cyan)
+                                    .foregroundStyle(entry.isWarning ? Color.orange : Color.cyan)
                                 Text(entry.message)
                                     .font(.caption2.monospaced())
-                                    .foregroundStyle(entry.isWarning ? .orange : .secondary)
+                                    .foregroundStyle(entry.isWarning ? Color.orange : Color.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }

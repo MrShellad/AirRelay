@@ -94,6 +94,8 @@ jobs:
         run: |
           DERIVED_DATA="${PWD}/build/DerivedData"
           rm -rf "${PWD}/build"
+          mkdir -p "${PWD}/build"
+          set -o pipefail
           xcodebuild build \
             -project AirRelay.xcodeproj \
             -scheme AirRelay \
@@ -104,7 +106,11 @@ jobs:
             PRODUCT_BUNDLE_IDENTIFIER="${BUNDLE_ID}" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
+            CODE_SIGN_IDENTITY="" 2>&1 | tee "${PWD}/build/xcodebuild.log" || {
+              echo "=== Swift/Xcode Compiler Errors ==="
+              grep -E "error:|fatal error:" "${PWD}/build/xcodebuild.log" || true
+              exit 65
+            }
 
           APP_PATH="${DERIVED_DATA}/Build/Products/${CONFIGURATION}-iphoneos/AirRelay.app"
           if [[ ! -d "${APP_PATH}" ]]; then

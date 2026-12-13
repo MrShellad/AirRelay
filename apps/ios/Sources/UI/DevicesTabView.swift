@@ -33,7 +33,7 @@ struct DevicesTabView: View {
                         .frame(width: 6, height: 6)
                     Text(target.online ? "在线接收端" : "已配对（离线）")
                         .font(.caption2.weight(.medium))
-                        .foregroundStyle(target.online ? .green : .orange)
+                        .foregroundStyle(target.online ? Color.green : Color.orange)
                 }
             }
 

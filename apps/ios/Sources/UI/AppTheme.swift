@@ -3,7 +3,7 @@ import SwiftUI
 /// Reusable Apple HIG grouped card container matching the iOS dark/light surface hierarchy.
 struct HIGCard<Content: View>: View {
     let padding: CGFloat
-    @ViewBuilder let content: Content
+    let content: Content
 
     init(padding: CGFloat = 16, @ViewBuilder content: () -> Content) {
         self.padding = padding
@@ -24,7 +24,7 @@ struct HIGCard<Content: View>: View {
 /// Reusable section header with compact HIG typography and optional trailing accessory.
 struct HIGSectionHeader<Trailing: View>: View {
     let title: String
-    @ViewBuilder let trailing: Trailing
+    let trailing: Trailing
 
     init(_ title: String, @ViewBuilder trailing: () -> Trailing) {
         self.title = title
