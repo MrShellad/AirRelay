@@ -27,9 +27,9 @@ use components::resizable::{ResizableHandle, ResizableOrientation, ResizableStat
 use device_sidebar::DeviceCardView;
 use discovery_bridge::DiscoveryBridge;
 use gpui::{
-    App, Bounds, Context, Entity, FocusHandle, Global, KeyBinding, MouseButton, MouseMoveEvent,
-    MouseUpEvent, QuitMode, Role, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions,
-    actions, div, point, prelude::*, px, size,
+    App, Bounds, BoxShadow, Context, Entity, FocusHandle, Global, KeyBinding, MouseButton,
+    MouseMoveEvent, MouseUpEvent, QuitMode, Role, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowOptions, actions, div, hsla, point, prelude::*, px, size,
 };
 use pairing_bridge::PairingBridge;
 use relay_core::{SessionSnapshot, pairing::PairingTarget};
@@ -980,7 +980,6 @@ impl Render for DesktopView {
                                 .occlude()
                                 .absolute()
                                 .inset_0()
-                                .bg(theme.modal_backdrop)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if this.last_breakpoint == LayoutBreakpoint::Compact {
                                         this.sidebar_override = Some(false);
@@ -993,26 +992,74 @@ impl Render for DesktopView {
                         )
                     })
                     .when(sidebar_drawer, |view| {
+                        let shadow_alpha = if self.ui.theme_preset == AppThemePreset::StudioLight {
+                            0.14
+                        } else {
+                            0.42
+                        };
                         view.child(
                             div()
                                 .id("left-sidebar-drawer")
+                                .occlude()
                                 .absolute()
                                 .top_0()
                                 .bottom_0()
                                 .left_0()
-                                .on_click(|_, _, _| {})
+                                .h_full()
+                                .flex()
+                                .flex_col()
+                                .shadow(vec![
+                                    BoxShadow {
+                                        color: hsla(0.0, 0.0, 0.0, shadow_alpha),
+                                        offset: point(px(8.0), px(0.0)),
+                                        blur_radius: px(24.0),
+                                        spread_radius: px(0.0),
+                                        inset: false,
+                                    },
+                                    BoxShadow {
+                                        color: hsla(0.0, 0.0, 0.0, shadow_alpha * 0.5),
+                                        offset: point(px(2.0), px(0.0)),
+                                        blur_radius: px(6.0),
+                                        spread_radius: px(0.0),
+                                        inset: false,
+                                    },
+                                ])
                                 .child(self.render_device_sidebar(theme, cx)),
                         )
                     })
                     .when(inspector_drawer, |view| {
+                        let shadow_alpha = if self.ui.theme_preset == AppThemePreset::StudioLight {
+                            0.14
+                        } else {
+                            0.42
+                        };
                         view.child(
                             div()
                                 .id("right-inspector-drawer")
+                                .occlude()
                                 .absolute()
                                 .top_0()
                                 .bottom_0()
                                 .right_0()
-                                .on_click(|_, _, _| {})
+                                .h_full()
+                                .flex()
+                                .flex_col()
+                                .shadow(vec![
+                                    BoxShadow {
+                                        color: hsla(0.0, 0.0, 0.0, shadow_alpha),
+                                        offset: point(px(-8.0), px(0.0)),
+                                        blur_radius: px(24.0),
+                                        spread_radius: px(0.0),
+                                        inset: false,
+                                    },
+                                    BoxShadow {
+                                        color: hsla(0.0, 0.0, 0.0, shadow_alpha * 0.5),
+                                        offset: point(px(-2.0), px(0.0)),
+                                        blur_radius: px(6.0),
+                                        spread_radius: px(0.0),
+                                        inset: false,
+                                    },
+                                ])
                                 .child(self.render_inspector(theme, cx)),
                         )
                     })

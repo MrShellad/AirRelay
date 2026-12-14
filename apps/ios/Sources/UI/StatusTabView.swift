@@ -11,7 +11,7 @@ struct DiagnosticsView: View {
 
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 18) {
-                telemetryOverviewCard(streaming: streaming)
+                telemetryOverviewCard(streaming: streaming, receiving: receiving)
                 captureDiagnosticsSection(streaming: streaming, receiving: receiving, cap: cap)
                 permissionChecklistSection
                 eventLogSection
@@ -25,10 +25,13 @@ struct DiagnosticsView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func telemetryOverviewCard(streaming: IosStreamingStatus) -> some View {
+    private func telemetryOverviewCard(
+        streaming: IosStreamingStatus,
+        receiving: IosReceivingStatus
+    ) -> some View {
         let latencyMs = coordinator.effectiveLatencyMs
         let measuredBps = streaming.measuredBitrateBps
-            ?? coordinator.snapshot?.receiving.measuredBitrateBps
+            ?? receiving.measuredBitrateBps
             ?? (coordinator.videoTelemetry.bitrateBps > 0 ? coordinator.videoTelemetry.bitrateBps : nil)
         return HIGCard {
             VStack(alignment: .leading, spacing: 14) {
@@ -68,7 +71,7 @@ struct DiagnosticsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Text(pipelineDescription(streaming: streaming))
+                    Text(pipelineDescription(streaming: streaming, receiving: receiving))
                         .font(.caption.monospaced().weight(.medium))
                         .foregroundStyle(.cyan)
                         .lineLimit(1)
@@ -342,17 +345,37 @@ struct DiagnosticsView: View {
             Text(value)
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 13)
     }
 
-    private func pipelineDescription(streaming: IosStreamingStatus) -> String {
-        if !streaming.active {
-            return "待机中 · \(coordinator.selectedBitrate.label)"
+    private func pipelineDescription(
+        streaming: IosStreamingStatus,
+        receiving: IosReceivingStatus
+    ) -> String {
+        let txCodec = streaming.codec ?? coordinator.selectedBitrate.shortLabel
+        let rxCodec = receiving.codec ?? coordinator.selectedBitrate.shortLabel
+
+        if streaming.active && receiving.active {
+            return "双向串流 · \(txCodec)"
         }
-        let source = streaming.testToneEnabled ? "440Hz 纯音" : "RemoteIO 48kHz"
-        let codec = streaming.codec ?? coordinator.selectedBitrate.shortLabel
-        return "\(source) · \(codec)"
+        if streaming.active {
+            let source = streaming.testToneEnabled ? "440Hz 纯音" : "RemoteIO 48kHz"
+            return "\(source) · \(txCodec)"
+        }
+        if receiving.active {
+            return "接收 PC · \(rxCodec)"
+        }
+        if coordinator.videoTelemetry.active {
+            let fps = coordinator.videoTelemetry.fps
+            let fpsText = fps > 0 ? " \(fps)fps" : ""
+            return "视频推流 · \(coordinator.videoTelemetry.resolutionLabel)\(fpsText)"
+        }
+        if coordinator.isSessionActive {
+            return "串流待命 · \(coordinator.selectedBitrate.shortLabel)"
+        }
+        return "待机中 · \(coordinator.selectedBitrate.label)"
     }
 }

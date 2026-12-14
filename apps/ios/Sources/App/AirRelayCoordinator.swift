@@ -68,6 +68,9 @@ final class AirRelayCoordinator: ObservableObject {
     @Published var torchEnabled: Bool = false
     @Published var broadcastSystemAudioEnabled: Bool = true
     @Published var autoResumeAfterInterruption: Bool = true
+    @Published var autoStartStreamingOnLaunch: Bool = false
+    @Published var autoStartTargetDeviceId: String?
+    @Published var restoreLastSessionStateOnly: Bool = true
     @Published var idleAutoStopPreset: IdleAutoStopPreset = .min15
     @Published var maxReconnectAttempts: MaxReconnectAttemptsPreset = .times5
     @Published var testToneEnabled: Bool = false
@@ -102,6 +105,10 @@ final class AirRelayCoordinator: ObservableObject {
         static let cameraMirrored = "airrelay.camera_mirrored"
         static let broadcastSystemAudio = "airrelay.broadcast_system_audio"
         static let autoResumeAfterInterruption = "airrelay.auto_resume_after_interruption"
+        static let autoStartStreamingOnLaunch = "airrelay.auto_start_streaming_on_launch"
+        static let autoStartTargetDeviceId = "airrelay.auto_start_target_device_id"
+        static let restoreLastSessionStateOnly = "airrelay.restore_last_session_state_only"
+        static let lastSessionActive = "airrelay.last_session_active"
         static let idleAutoStopMinutes = "airrelay.idle_auto_stop_minutes"
         static let maxReconnectAttempts = "airrelay.max_reconnect_attempts"
         static let diagnosticLoggingEnabled = "airrelay.diagnostic_logging_enabled"
@@ -145,6 +152,8 @@ final class AirRelayCoordinator: ObservableObject {
     private var knownDiscoveredIds: Set<String> = []
     private var knownPairedIds: Set<String> = []
     private var hasPersistedRemoteServices = false
+    private var wasSessionActiveOnLastRun = false
+    private var hasAttemptedLaunchAutoStart = false
     private var lastObservedPairingOutcome: String?
 
     init() {
@@ -257,6 +266,12 @@ final class AirRelayCoordinator: ObservableObject {
         if defaults.object(forKey: DefaultsKey.autoResumeAfterInterruption) != nil {
             autoResumeAfterInterruption = defaults.bool(forKey: DefaultsKey.autoResumeAfterInterruption)
         }
+        autoStartStreamingOnLaunch = defaults.bool(forKey: DefaultsKey.autoStartStreamingOnLaunch)
+        autoStartTargetDeviceId = defaults.string(forKey: DefaultsKey.autoStartTargetDeviceId)
+        if defaults.object(forKey: DefaultsKey.restoreLastSessionStateOnly) != nil {
+            restoreLastSessionStateOnly = defaults.bool(forKey: DefaultsKey.restoreLastSessionStateOnly)
+        }
+        wasSessionActiveOnLastRun = defaults.bool(forKey: DefaultsKey.lastSessionActive)
         if defaults.object(forKey: DefaultsKey.idleAutoStopMinutes) != nil,
            let parsedIdle = IdleAutoStopPreset(rawValue: defaults.integer(forKey: DefaultsKey.idleAutoStopMinutes)) {
             idleAutoStopPreset = parsedIdle
@@ -584,6 +599,8 @@ final class AirRelayCoordinator: ObservableObject {
                     self.pollTick()
                 }
             }
+
+            attemptLaunchAutoStartIfNeeded()
         } catch {
             bannerError = error.localizedDescription
             appendLog("启动核心引擎失败：\(error.localizedDescription)", isWarning: true)
@@ -686,6 +703,7 @@ final class AirRelayCoordinator: ObservableObject {
                         if let targetId {
                             selectedTargetDeviceId = targetId
                             isSessionActive = true
+        UserDefaults.standard.set(true, forKey: DefaultsKey.lastSessionActive)
                             startMicChannelIfPermitted(to: targetId)
                             appendLog("远端 PC 已启用本机麦克风推流")
                         }
@@ -839,6 +857,11 @@ final class AirRelayCoordinator: ObservableObject {
             nextReceive.formUnion(newlyPaired)
         }
         knownPairedIds = pairedIds
+
+        if let pinnedAutoId = autoStartTargetDeviceId, !pairedIds.contains(pinnedAutoId) {
+            autoStartTargetDeviceId = nil
+            UserDefaults.standard.removeObject(forKey: DefaultsKey.autoStartTargetDeviceId)
+        }
 
         let nextEnabled = nextSend.union(nextReceive)
         if nextSend != sendTargetDeviceIds || nextReceive != receiveSourceDeviceIds || nextEnabled != enabledRemoteServiceIds {
@@ -999,6 +1022,7 @@ final class AirRelayCoordinator: ObservableObject {
         pendingResumeTask?.cancel()
         pendingResumeTask = nil
         isSessionActive = true
+        UserDefaults.standard.set(true, forKey: DefaultsKey.lastSessionActive)
 
         // If a cellular/VoIP call or Siri is active right now, defer hardware start cleanly.
         if interruptionMonitor.isYielding {
@@ -1050,9 +1074,80 @@ final class AirRelayCoordinator: ObservableObject {
     }
 
     func stopStreamingSession() {
+        UserDefaults.standard.set(false, forKey: DefaultsKey.lastSessionActive)
         teardownActiveSession(powerSavingReason: nil)
         appendLog("已停止串流（音频与视频采集通道均已关闭）")
         pollTick()
+    }
+
+    var autoStartTargetDisplayName: String {
+        if let pinnedId = autoStartTargetDeviceId,
+           let matched = snapshot?.pairedDevices.first(where: { $0.deviceId == pinnedId }) {
+            return matched.displayName
+        }
+        return "上次使用的设备"
+    }
+
+    func updateAutoStartStreamingOnLaunch(_ enabled: Bool) {
+        triggerSwitchHaptic()
+        autoStartStreamingOnLaunch = enabled
+        UserDefaults.standard.set(enabled, forKey: DefaultsKey.autoStartStreamingOnLaunch)
+        appendLog(enabled ? "已开启启动时自动连接并串流" : "已关闭启动时自动串流")
+    }
+
+    func updateAutoStartTargetDevice(_ deviceId: String?) {
+        triggerHaptic(.light)
+        autoStartTargetDeviceId = deviceId
+        if let deviceId {
+            UserDefaults.standard.set(deviceId, forKey: DefaultsKey.autoStartTargetDeviceId)
+            let name = snapshot?.pairedDevices.first(where: { $0.deviceId == deviceId })?.displayName ?? deviceId
+            appendLog("启动默认连接设备已设为：\(name)")
+        } else {
+            UserDefaults.standard.removeObject(forKey: DefaultsKey.autoStartTargetDeviceId)
+            appendLog("启动默认连接设备已设为：上次使用的设备")
+        }
+    }
+
+    func updateRestoreLastSessionStateOnly(_ enabled: Bool) {
+        triggerSwitchHaptic()
+        restoreLastSessionStateOnly = enabled
+        UserDefaults.standard.set(enabled, forKey: DefaultsKey.restoreLastSessionStateOnly)
+        appendLog(enabled ? "启动时仅恢复上次未停止的串流" : "每次启动均自动开始串流")
+    }
+
+    private func attemptLaunchAutoStartIfNeeded() {
+        guard !hasAttemptedLaunchAutoStart else { return }
+        hasAttemptedLaunchAutoStart = true
+        guard autoStartStreamingOnLaunch else { return }
+        if restoreLastSessionStateOnly && !wasSessionActiveOnLastRun {
+            appendLog("上次退出前未处于串流状态，启动保持待机")
+            return
+        }
+
+        let targetId: String?
+        if let pinnedId = autoStartTargetDeviceId,
+           snapshot?.pairedDevices.contains(where: { $0.deviceId == pinnedId }) == true {
+            if !sendTargetDeviceIds.contains(pinnedId) && !receiveSourceDeviceIds.contains(pinnedId) {
+                sendTargetDeviceIds.insert(pinnedId)
+                receiveSourceDeviceIds.insert(pinnedId)
+                enabledRemoteServiceIds = sendTargetDeviceIds.union(receiveSourceDeviceIds)
+                persistEnabledRemoteServices()
+            }
+            targetId = pinnedId
+        } else {
+            targetId = selectedTargetDevice?.deviceId
+        }
+
+        guard let resolvedTargetId = targetId else {
+            return
+        }
+
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard let self, !self.isSessionActive else { return }
+            self.startStreamingSession(to: resolvedTargetId)
+            self.appendLog("已按启动配置自动连接并恢复上一次串流状态")
+        }
     }
 
     private func enterPowerSavingStandby(reason: String) {

@@ -39,6 +39,8 @@ impl DesktopView {
             .id("parameter-inspector")
             .w(px(self.inspector_size.size_dp))
             .h_full()
+            .min_h_0()
+            .overflow_hidden()
             .bg(theme.surface_base)
             .flex()
             .flex_col()

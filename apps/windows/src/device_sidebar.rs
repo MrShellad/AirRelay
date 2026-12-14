@@ -696,90 +696,101 @@ impl DesktopView {
             .id("device-list")
             .flex_1()
             .min_h_0()
+            .w_full()
             .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .when(self.devices.is_empty(), |list| {
-                list.child(
-                    div()
-                        .p_4()
-                        .rounded(px(radius::XL))
-                        .bg(theme.surface_raised)
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap_3()
-                        .child(
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .when(self.devices.is_empty(), |list| {
+                        list.child(
                             div()
-                                .size(px(36.0))
-                                .rounded(px(radius::FULL))
-                                .bg(theme.blue_tint_bg)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icons::render(Icon::DeviceMobile, 18.0, theme.cyan_400)),
-                        )
-                        .child(
-                            div()
+                                .p_4()
+                                .rounded(px(radius::XL))
+                                .bg(theme.surface_raised)
                                 .flex()
                                 .flex_col()
                                 .items_center()
-                                .gap_1()
+                                .gap_3()
                                 .child(
                                     div()
-                                        .text_size(px(typography::XS))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.text_white)
-                                        .child("暂无已配对设备"),
+                                        .size(px(36.0))
+                                        .rounded(px(radius::FULL))
+                                        .bg(theme.blue_tint_bg)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(icons::render(
+                                            Icon::DeviceMobile,
+                                            18.0,
+                                            theme.cyan_400,
+                                        )),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(typography::XXS))
-                                        .text_color(theme.text_muted)
-                                        .text_center()
-                                        .child("扫描同局域网设备并完成配对后将显示在此处"),
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_size(px(typography::XS))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.text_white)
+                                                .child("暂无已配对设备"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(typography::XXS))
+                                                .text_color(theme.text_muted)
+                                                .text_center()
+                                                .child("扫描同局域网设备并完成配对后将显示在此处"),
+                                        ),
+                                )
+                                .child(
+                                    Button::new("sidebar-empty-add-device", "+ 添加设备")
+                                        .variant(ButtonVariant::Tinted)
+                                        .size(ButtonSize::Sm)
+                                        .full_width(true)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.ui.show_add_device_popover = true;
+                                            this.ui.show_manual_connect_popover = false;
+                                            this.trigger_lan_scan(cx);
+                                        }))
+                                        .render(theme),
                                 ),
                         )
-                        .child(
-                            Button::new("sidebar-empty-add-device", "+ 添加设备")
-                                .variant(ButtonVariant::Tinted)
-                                .size(ButtonSize::Sm)
-                                .full_width(true)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.ui.show_add_device_popover = true;
-                                    this.ui.show_manual_connect_popover = false;
-                                    this.trigger_lan_scan(cx);
-                                }))
-                                .render(theme),
-                        ),
-                )
-            })
-            .when(
-                !self.devices.is_empty() && filtered_devices.is_empty(),
-                |list| {
-                    list.child(
-                        div()
-                            .p_4()
-                            .rounded(px(radius::XL))
-                            .bg(theme.surface_raised)
-                            .text_size(px(typography::XS))
-                            .text_color(theme.text_muted)
-                            .text_center()
-                            .child("没有匹配的设备或音频源"),
+                    })
+                    .when(
+                        !self.devices.is_empty() && filtered_devices.is_empty(),
+                        |list| {
+                            list.child(
+                                div()
+                                    .p_4()
+                                    .rounded(px(radius::XL))
+                                    .bg(theme.surface_raised)
+                                    .text_size(px(typography::XS))
+                                    .text_color(theme.text_muted)
+                                    .text_center()
+                                    .child("没有匹配的设备或音频源"),
+                            )
+                        },
                     )
-                },
-            )
-            .children(
-                filtered_devices
-                    .into_iter()
-                    .map(|device| self.render_device_card(device, theme, cx)),
+                    .children(
+                        filtered_devices
+                            .into_iter()
+                            .map(|device| self.render_device_card(device, theme, cx)),
+                    ),
             );
 
         div()
             .id("device-sidebar")
             .w(px(self.sidebar_size.size_dp))
             .h_full()
+            .min_h_0()
+            .overflow_hidden()
             .p_4()
             .bg(theme.surface_base)
             .flex()

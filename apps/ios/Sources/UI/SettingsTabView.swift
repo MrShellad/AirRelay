@@ -1,77 +1,121 @@
 import SwiftUI
 
-/// Tab 4: Settings ("设置") — audio codec, optional LAN QUIC encryption, haptics, appearance, and about.
+/// Tab 4: Settings ("设置") — grouped and ordered by daily priority:
+/// 1. Launch & Automation  2. Audio & Transport  3. Power & Reconnect
+/// 4. Appearance & Haptics  5. Diagnostics & Telemetry  6. About
 struct SettingsTabView: View {
     @ObservedObject var coordinator: AirRelayCoordinator
 
     var body: some View {
         VStack(spacing: 18) {
-            diagnosticsSection
+            startupAutomationSection
             audioTransportSection
             powerProtectionSection
             experienceSection
+            diagnosticsSection
             aboutSection
         }
     }
 
-    private var diagnosticsSection: some View {
-        VStack(spacing: 8) {
-            HIGSectionHeader("诊断与遥测")
+    private var startupAutomationSection: some View {
+        let paired = coordinator.snapshot?.pairedDevices ?? []
+        return VStack(spacing: 8) {
+            HIGSectionHeader("启动与自动化")
 
             HIGCard(padding: 0) {
                 VStack(spacing: 0) {
-                    NavigationLink {
-                        DiagnosticsView(coordinator: coordinator)
-                    } label: {
-                        HStack(spacing: 12) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(Color.cyan.opacity(0.16))
-                                Image(systemName: "waveform.path.ecg")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(.cyan)
-                            }
-                            .frame(width: 32, height: 32)
-
-                            Text("运行状态与诊断信息")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.primary)
-
-                            Spacer()
-
-                            if let latency = coordinator.effectiveLatencyMs, coordinator.isSessionActive {
-                                HIGBadgePill(
-                                    text: "\(latency) ms",
-                                    foreground: .green,
-                                    background: Color.green.opacity(0.15)
-                                )
-                            }
-
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 14)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    HIGCardDivider().padding(.leading, 16)
-
                     HStack(spacing: 12) {
-                        Text("记录诊断日志")
+                        Text("启动时自动开始串流")
                             .font(.subheadline.weight(.medium))
                         Spacer()
                         Toggle("", isOn: Binding(
-                            get: { coordinator.diagnosticLoggingEnabled },
-                            set: { coordinator.updateDiagnosticLoggingEnabled($0) }
+                            get: { coordinator.autoStartStreamingOnLaunch },
+                            set: { coordinator.updateAutoStartStreamingOnLaunch($0) }
                         ))
                         .labelsHidden()
                         .tint(.green)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 13)
+                    .padding(16)
+
+                    if coordinator.autoStartStreamingOnLaunch {
+                        HIGCardDivider().padding(.leading, 16)
+
+                        HStack(spacing: 12) {
+                            Text("默认连接设备")
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            Menu {
+                                Button {
+                                    coordinator.updateAutoStartTargetDevice(nil)
+                                } label: {
+                                    if coordinator.autoStartTargetDeviceId == nil {
+                                        Label("上次使用的设备", systemImage: "checkmark")
+                                    } else {
+                                        Text("上次使用的设备")
+                                    }
+                                }
+
+                                if !paired.isEmpty {
+                                    Divider()
+                                    ForEach(paired) { device in
+                                        Button {
+                                            coordinator.updateAutoStartTargetDevice(device.deviceId)
+                                        } label: {
+                                            if coordinator.autoStartTargetDeviceId == device.deviceId {
+                                                Label(device.displayName, systemImage: "checkmark")
+                                            } else {
+                                                Text(device.displayName)
+                                            }
+                                        }
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Text(coordinator.autoStartTargetDisplayName)
+                                        .font(.caption.weight(.semibold))
+                                        .lineLimit(1)
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.system(size: 9, weight: .bold))
+                                }
+                                .foregroundStyle(Color.accentColor)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color(.tertiarySystemFill), in: Capsule())
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 13)
+
+                        HIGCardDivider().padding(.leading, 16)
+
+                        HStack(spacing: 12) {
+                            Text("仅恢复上次未停止的串流")
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            Toggle("", isOn: Binding(
+                                get: { coordinator.restoreLastSessionStateOnly },
+                                set: { coordinator.updateRestoreLastSessionStateOnly($0) }
+                            ))
+                            .labelsHidden()
+                            .tint(.green)
+                        }
+                        .padding(16)
+                    }
+
+                    HIGCardDivider().padding(.leading, 16)
+
+                    HStack(spacing: 12) {
+                        Text("来电与语音结束后自动恢复")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { coordinator.autoResumeAfterInterruption },
+                            set: { coordinator.updateAutoResumeAfterInterruption($0) }
+                        ))
+                        .labelsHidden()
+                        .tint(.green)
+                    }
+                    .padding(16)
                 }
             }
         }
@@ -79,7 +123,7 @@ struct SettingsTabView: View {
 
     private var audioTransportSection: some View {
         VStack(spacing: 8) {
-            HIGSectionHeader("音频编码与局域网传输")
+            HIGSectionHeader("音频与传输")
 
             HIGCard(padding: 0) {
                 VStack(spacing: 0) {
@@ -147,21 +191,69 @@ struct SettingsTabView: View {
                         .tint(.green)
                     }
                     .padding(16)
+                }
+            }
+        }
+    }
+
+    private var diagnosticsSection: some View {
+        VStack(spacing: 8) {
+            HIGSectionHeader("诊断与遥测")
+
+            HIGCard(padding: 0) {
+                VStack(spacing: 0) {
+                    NavigationLink {
+                        DiagnosticsView(coordinator: coordinator)
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(Color.cyan.opacity(0.16))
+                                Image(systemName: "waveform.path.ecg")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(.cyan)
+                            }
+                            .frame(width: 32, height: 32)
+
+                            Text("运行状态与诊断信息")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+
+                            Spacer()
+
+                            if let latency = coordinator.effectiveLatencyMs, coordinator.isSessionActive {
+                                HIGBadgePill(
+                                    text: "\(latency) ms",
+                                    foreground: .green,
+                                    background: Color.green.opacity(0.15)
+                                )
+                            }
+
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
 
                     HIGCardDivider().padding(.leading, 16)
 
                     HStack(spacing: 12) {
-                        Text("来电与语音结束后自动恢复")
+                        Text("记录诊断日志")
                             .font(.subheadline.weight(.medium))
                         Spacer()
                         Toggle("", isOn: Binding(
-                            get: { coordinator.autoResumeAfterInterruption },
-                            set: { coordinator.updateAutoResumeAfterInterruption($0) }
+                            get: { coordinator.diagnosticLoggingEnabled },
+                            set: { coordinator.updateDiagnosticLoggingEnabled($0) }
                         ))
                         .labelsHidden()
                         .tint(.green)
                     }
-                    .padding(16)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 13)
                 }
             }
         }

@@ -226,9 +226,10 @@ impl Default for AudioIngestSlot {
     }
 }
 
-/// Maximum buffered incoming PC playback samples (`40 * 5 ms = 200 ms` stereo ceiling).
-/// Drops oldest samples when full so playback stays low-latency without blocking QUIC/UDP recv.
-const MAX_RX_PLAYBACK_SAMPLES: usize = FRAME_SAMPLES_INTERLEAVED * 40;
+/// Maximum buffered incoming PC playback samples (`12 * 5 ms = 60 ms` stereo ceiling).
+/// When exceeded (e.g. during initial CoreAudio startup), trims oldest samples back down
+/// to `RX_PLAYBACK_PREBUFFER_SAMPLES` so playback stays low-latency without trapping backlog.
+const MAX_RX_PLAYBACK_SAMPLES: usize = FRAME_SAMPLES_INTERLEAVED * 12;
 
 /// Pre-buffer threshold (`4 * 5 ms = 20 ms`) before starting playback after underrun to absorb Wi-Fi jitter.
 const RX_PLAYBACK_PREBUFFER_SAMPLES: usize = FRAME_SAMPLES_INTERLEAVED * 4;
@@ -376,20 +377,20 @@ impl AudioPlaybackSink for AudioReceiveSlot {
             return true;
         }
 
-        let Ok(mut guard) = self.ring.try_lock() else {
+        // Invoked on the async network receive task (not the real-time CoreAudio callback),
+        // so blocking briefly (<5 us) avoids dropping valid LAN packets on momentary lock contention.
+        let Ok(mut guard) = self.ring.lock() else {
             self.overflow_drops.fetch_add(1, Ordering::Relaxed);
             return false;
         };
 
         let mut ok = true;
         if guard.samples.len().saturating_add(samples.len()) > MAX_RX_PLAYBACK_SAMPLES {
-            let excess = guard
-                .samples
-                .len()
-                .saturating_add(samples.len())
-                .saturating_sub(MAX_RX_PLAYBACK_SAMPLES);
-            let drop_count = (excess & !1).min(guard.samples.len());
-            guard.samples.drain(..drop_count);
+            let target_len = RX_PLAYBACK_PREBUFFER_SAMPLES.saturating_sub(samples.len());
+            let drop_count = guard.samples.len().saturating_sub(target_len) & !1;
+            if drop_count > 0 {
+                guard.samples.drain(..drop_count);
+            }
             self.overflow_drops.fetch_add(1, Ordering::Relaxed);
             ok = false;
         }
