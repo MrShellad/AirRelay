@@ -15,6 +15,7 @@ use crate::{
         button_group::{ButtonGroup, ButtonGroupItem},
         popover::{Popover, PopoverPlacement},
         resizable::{ResizableHandle, ResizableOrientation},
+        tooltip::{TOOLTIP_SHOW_DELAY, Tooltip, TooltipTone},
     },
     icons::{self, Icon},
     theme::{Theme, radius, sp as px, typography},
@@ -429,7 +430,10 @@ impl DesktopView {
                                         div()
                                             .size(px(8.0))
                                             .rounded(px(radius::FULL))
-                                            .bg(live_dot_color),
+                                            .bg(live_dot_color)
+                                            .when(video_active, |dot| {
+                                                dot.shadow(theme.glow(live_dot_color, 8.0, 0.55))
+                                            }),
                                     )
                                     .child(live_text),
                             )
@@ -679,14 +683,16 @@ impl DesktopView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .px_3()
-            .py_2()
+            .pt_3()
+            .pb_0()
+            .px_0()
             .bg(theme.surface_base)
             .flex()
             .flex_col()
             .gap_2()
             .child(
                 div()
+                    .px_4()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -798,6 +804,19 @@ impl DesktopView {
                                     ButtonVariant::Tinted
                                 })
                                 .size(ButtonSize::Xs)
+                                .tooltip(Tooltip::state(
+                                    "视频预览舞台",
+                                    if self.ui.show_video_stage {
+                                        "已显示"
+                                    } else {
+                                        "已隐藏"
+                                    },
+                                    if self.ui.show_video_stage {
+                                        TooltipTone::Info
+                                    } else {
+                                        TooltipTone::Neutral
+                                    },
+                                ))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.ui.show_video_stage = !this.ui.show_video_stage;
                                     cx.notify();
@@ -812,11 +831,34 @@ impl DesktopView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .px_4()
+                    .pt(px(4.0))
+                    .pb_4()
                     .overflow_x_scroll()
+                    .track_scroll(&self.mixer_scroll_handle)
+                    .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                        if event.modifiers.control {
+                            return;
+                        }
+                        let delta = event.delta.pixel_delta(gpui::px(48.0));
+                        let dx = f32::from(delta.x);
+                        let dy = f32::from(delta.y);
+                        if dx.abs() < 0.5 && dy.abs() >= 0.5 {
+                            let max_x = f32::from(this.mixer_scroll_handle.max_offset().x).max(0.0);
+                            if max_x > 0.0 {
+                                let cur = this.mixer_scroll_handle.offset();
+                                let next_x = (f32::from(cur.x) + dy).clamp(-max_x, 0.0);
+                                this.mixer_scroll_handle
+                                    .set_offset(gpui::point(gpui::px(next_x), cur.y));
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        }
+                    }))
                     .flex()
                     .flex_row()
                     .items_stretch()
-                    .gap_2()
+                    .gap(px(10.0))
                     .when(visible_tracks.is_empty(), |list| {
                         let (empty_title, empty_hint) = match active_tab {
                             MixerTab::Devices => (
@@ -885,29 +927,47 @@ impl DesktopView {
         } else {
             (f32::from(track.gain) / 150.0).clamp(0.0, 1.0)
         };
+        let volume_pct_text = if track.muted {
+            "0%".into()
+        } else {
+            format!("{}%", track.gain)
+        };
+        let device_icon = self
+            .devices
+            .iter()
+            .find(|d| d.audio_source_id == track.source_id)
+            .map(|d| icons::for_device_kind(d.device_kind))
+            .unwrap_or(Icon::DeviceMobile);
 
         div()
             .id(format!("mixer-track-{}", track.source_id))
             .relative()
-            .w(px(124.0))
+            .w(px(134.0))
             .flex_shrink_0()
             .h_full()
-            .p_2()
-            .rounded(px(radius::LG))
+            .p(px(10.0))
+            .rounded(px(radius::XL))
             .bg(if track.muted {
-                theme.chrome
+                theme.surface_muted
             } else if selected {
                 theme.surface_selected
             } else {
                 theme.surface_raised
             })
+            .when(!track.muted, |card| {
+                card.shadow(if selected {
+                    theme.shadow_card_selected()
+                } else {
+                    theme.shadow_card()
+                })
+            })
             .when(!selected && !track.muted, |card| {
-                card.hover(move |style| style.bg(theme.surface_hover))
+                card.hover(move |style| style.bg(theme.surface_card_hover))
             })
             .flex()
             .flex_col()
             .justify_between()
-            .gap(px(6.0))
+            .gap(px(8.0))
             .cursor_pointer()
             .on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
                 if *is_hovered {
@@ -921,20 +981,61 @@ impl DesktopView {
                 this.ui.inspector_target = InspectorTarget::Track(id_select.clone());
                 cx.notify();
             }))
-            // Header: device name (full width; hover reveals remove button cleanly)
+            .on_scroll({
+                let id_scroll = track.source_id.clone();
+                cx.listener(move |this, event: &ScrollEvent, _, cx| {
+                    if !event.modifiers.control {
+                        return;
+                    }
+                    let delta = scroll_delta_gain(event);
+                    if delta != 0 {
+                        cx.stop_propagation();
+                        this.ui.nudge_track_gain(&id_scroll, delta);
+                        cx.notify();
+                    }
+                })
+            })
+            // Header: Device icon + name (synced 1:1 with software music strip; hover reveals remove button cleanly)
             .child(
                 div()
                     .w_full()
                     .pr(if hovered { px(20.0) } else { px(0.0) })
-                    .text_size(px(typography::XXS))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if track.muted {
-                        theme.text_muted
-                    } else {
-                        theme.text_white
-                    })
-                    .truncate()
-                    .child(track.device_name.clone()),
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .size(px(24.0))
+                            .flex_shrink_0()
+                            .rounded(px(radius::concentric(radius::XL, 8.0)))
+                            .bg(theme.surface_control)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icons::render(
+                                device_icon,
+                                13.0,
+                                if track.muted {
+                                    theme.text_dim
+                                } else {
+                                    theme.cyan_400
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .text_size(px(typography::XXS))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if track.muted {
+                                theme.text_muted
+                            } else {
+                                theme.text_white
+                            })
+                            .truncate()
+                            .child(track.device_name.clone()),
+                    ),
             )
             // Center: Draggable vertical fader with embedded spectrum + scale ticks (strictly centered)
             .child(
@@ -961,11 +1062,28 @@ impl DesktopView {
                             .role(Role::Slider)
                             .aria_label(format!("拖动调节音轨音量：{}%", track.gain))
                             .h_full()
-                            .w(px(24.0))
+                            .w(px(36.0))
                             .flex_shrink_0()
                             .flex()
                             .justify_center()
                             .cursor_ns_resize()
+                            .tooltip_show_delay(TOOLTIP_SHOW_DELAY)
+                            .tooltip(
+                                Tooltip::state(
+                                    track.device_name.clone(),
+                                    if track.muted {
+                                        "已静音".to_string()
+                                    } else {
+                                        format!("{}%", track.gain)
+                                    },
+                                    if track.muted {
+                                        TooltipTone::Danger
+                                    } else {
+                                        TooltipTone::Info
+                                    },
+                                )
+                                .build(theme),
+                            )
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -985,17 +1103,6 @@ impl DesktopView {
                                     cx.notify();
                                 }),
                             )
-                            .on_scroll({
-                                let id_scroll = track.source_id.clone();
-                                cx.listener(move |this, event: &ScrollEvent, _, cx| {
-                                    let delta = scroll_delta_gain(event);
-                                    if delta != 0 {
-                                        cx.stop_propagation();
-                                        this.ui.nudge_track_gain(&id_scroll, delta);
-                                        cx.notify();
-                                    }
-                                })
-                            })
                             .on_key_down({
                                 let id_key = track.source_id.clone();
                                 cx.listener(move |this, event: &KeyDownEvent, _, cx| {
@@ -1015,7 +1122,7 @@ impl DesktopView {
                     )
                     .child(div().flex_1()),
             )
-            // Bottom: Local/Remote route toggles + M / S / Monitor (fixed height)
+            // Bottom: Compact percentage + Local/Remote route toggles + M / S / Monitor (synced with app strip)
             .child({
                 let id_local = track.source_id.clone();
                 let id_remote = track.source_id.clone();
@@ -1026,13 +1133,29 @@ impl DesktopView {
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
+                    .items_center()
                     .gap(px(4.0))
                     .child(
                         div()
+                            .font_family(typography::FONT_MONO)
+                            .text_size(px(typography::XXS))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if track.muted {
+                                theme.text_dim
+                            } else {
+                                theme.text_primary
+                            })
+                            .child(volume_pct_text),
+                    )
+                    .child(
+                        div()
                             .w_full()
+                            .p(px(2.0))
+                            .rounded(px(radius::LG))
+                            .bg(theme.segmented_track)
                             .flex()
                             .items_center()
-                            .gap(px(3.0))
+                            .gap(px(2.0))
                             .child(
                                 Button::new(
                                     format!("track-route-local-{}", track.source_id),
@@ -1040,12 +1163,21 @@ impl DesktopView {
                                 )
                                 .aria_label("切换输出到本地混音")
                                 .variant(if local_on {
-                                    ButtonVariant::Tinted
+                                    ButtonVariant::Primary
                                 } else {
-                                    ButtonVariant::Secondary
+                                    ButtonVariant::Ghost
                                 })
                                 .size(ButtonSize::Xs)
                                 .full_width(true)
+                                .tooltip(Tooltip::state(
+                                    "本地混音路由",
+                                    if local_on { "已开启" } else { "已关闭" },
+                                    if local_on {
+                                        TooltipTone::Info
+                                    } else {
+                                        TooltipTone::Neutral
+                                    },
+                                ))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(t) = this.ui.track_mut(&id_local) {
                                         t.route.toggle_virtual_mic();
@@ -1061,12 +1193,21 @@ impl DesktopView {
                                 )
                                 .aria_label("切换输出到远端设备")
                                 .variant(if remote_on {
-                                    ButtonVariant::Tinted
+                                    ButtonVariant::Primary
                                 } else {
-                                    ButtonVariant::Secondary
+                                    ButtonVariant::Ghost
                                 })
                                 .size(ButtonSize::Xs)
                                 .full_width(true)
+                                .tooltip(Tooltip::state(
+                                    "远端设备路由",
+                                    if remote_on { "已开启" } else { "已关闭" },
+                                    if remote_on {
+                                        TooltipTone::Info
+                                    } else {
+                                        TooltipTone::Neutral
+                                    },
+                                ))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(t) = this.ui.track_mut(&id_remote) {
                                         t.route.toggle_phone_output();
@@ -1079,9 +1220,11 @@ impl DesktopView {
                     .child(
                         div()
                             .w_full()
+                            .p(px(2.0))
+                            .rounded(px(radius::LG))
+                            .bg(theme.segmented_track)
                             .flex()
                             .items_center()
-                            .justify_between()
                             .gap(px(2.0))
                             .child(
                                 Button::new(format!("track-mute-{}", track.source_id), "M")
@@ -1089,9 +1232,23 @@ impl DesktopView {
                                     .variant(if track.muted {
                                         ButtonVariant::Danger
                                     } else {
-                                        ButtonVariant::Secondary
+                                        ButtonVariant::Ghost
                                     })
                                     .size(ButtonSize::Xs)
+                                    .full_width(true)
+                                    .tooltip(Tooltip::state(
+                                        "音轨静音",
+                                        if track.muted {
+                                            "已静音"
+                                        } else {
+                                            "正常输出"
+                                        },
+                                        if track.muted {
+                                            TooltipTone::Danger
+                                        } else {
+                                            TooltipTone::Success
+                                        },
+                                    ))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(t) = this.ui.track_mut(&id_mute) {
                                             t.muted = !t.muted;
@@ -1106,9 +1263,19 @@ impl DesktopView {
                                     .variant(if track.solo {
                                         ButtonVariant::Primary
                                     } else {
-                                        ButtonVariant::Secondary
+                                        ButtonVariant::Ghost
                                     })
                                     .size(ButtonSize::Xs)
+                                    .full_width(true)
+                                    .tooltip(Tooltip::state(
+                                        "音轨独奏",
+                                        if track.solo { "独奏中" } else { "未启用" },
+                                        if track.solo {
+                                            TooltipTone::Info
+                                        } else {
+                                            TooltipTone::Neutral
+                                        },
+                                    ))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(t) = this.ui.track_mut(&id_solo) {
                                             t.solo = !t.solo;
@@ -1121,11 +1288,25 @@ impl DesktopView {
                                 Button::new(format!("track-mon-{}", track.source_id), "监")
                                     .aria_label("本机监听此音轨")
                                     .variant(if track.monitoring {
-                                        ButtonVariant::Tinted
+                                        ButtonVariant::Primary
                                     } else {
-                                        ButtonVariant::Secondary
+                                        ButtonVariant::Ghost
                                     })
                                     .size(ButtonSize::Xs)
+                                    .full_width(true)
+                                    .tooltip(Tooltip::state(
+                                        "本机监听",
+                                        if track.monitoring {
+                                            "监听中"
+                                        } else {
+                                            "已关闭"
+                                        },
+                                        if track.monitoring {
+                                            TooltipTone::Info
+                                        } else {
+                                            TooltipTone::Neutral
+                                        },
+                                    ))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(t) = this.ui.track_mut(&id_mon) {
                                             t.monitoring = !t.monitoring;
@@ -1185,7 +1366,7 @@ impl DesktopView {
         let fader_track_h = (self.mixer_height.size_dp - 118.0).max(76.0);
 
         let card_bg = if track.muted {
-            theme.chrome
+            theme.surface_muted
         } else if selected {
             theme.surface_selected
         } else {
@@ -1210,20 +1391,27 @@ impl DesktopView {
         div()
             .id(format!("app-music-track-{}", track.source_id))
             .relative()
-            .w(px(108.0))
+            .w(px(134.0))
             .flex_shrink_0()
             .h_full()
-            .p_2()
-            .rounded(px(radius::LG))
+            .p(px(10.0))
+            .rounded(px(radius::XL))
             .bg(card_bg)
+            .when(!track.muted, |card| {
+                card.shadow(if selected {
+                    theme.shadow_card_selected()
+                } else {
+                    theme.shadow_card()
+                })
+            })
             .when(!selected && !track.muted, |card| {
-                card.hover(move |style| style.bg(theme.surface_hover))
+                card.hover(move |style| style.bg(theme.surface_card_hover))
             })
             .flex()
             .flex_col()
             .items_center()
             .justify_between()
-            .gap(px(6.0))
+            .gap(px(8.0))
             .cursor_pointer()
             .on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
                 if *is_hovered {
@@ -1237,6 +1425,20 @@ impl DesktopView {
                 this.ui.inspector_target = InspectorTarget::Track(id_select.clone());
                 cx.notify();
             }))
+            .on_scroll({
+                let id_scroll = track.source_id.clone();
+                cx.listener(move |this, event: &ScrollEvent, _, cx| {
+                    if !event.modifiers.control {
+                        return;
+                    }
+                    let delta = scroll_delta_gain(event);
+                    if delta != 0 {
+                        cx.stop_propagation();
+                        this.ui.nudge_track_gain(&id_scroll, delta);
+                        cx.notify();
+                    }
+                })
+            })
             // Top: App icon + name (full width; hover reveals remove button cleanly)
             .child(
                 div()
@@ -1247,20 +1449,20 @@ impl DesktopView {
                     .gap(px(6.0))
                     .child(
                         div()
-                            .size(px(20.0))
+                            .size(px(24.0))
                             .flex_shrink_0()
-                            .rounded(px(4.0))
-                            .bg(theme.surface_base)
+                            .rounded(px(radius::concentric(radius::XL, 8.0)))
+                            .bg(theme.surface_control)
                             .flex()
                             .items_center()
                             .justify_center()
                             .when_some(native_icon.clone(), |tile, icon_img| {
-                                tile.child(img(icon_img).size(px(14.0)).rounded(px(3.0)))
+                                tile.child(img(icon_img).size(px(15.0)).rounded(px(3.0)))
                             })
                             .when(native_icon.is_none(), |tile| {
                                 tile.child(icons::render(
                                     Icon::MusicNotes,
-                                    12.0,
+                                    13.0,
                                     if track.muted {
                                         theme.text_dim
                                     } else {
@@ -1305,11 +1507,28 @@ impl DesktopView {
                             .role(Role::Slider)
                             .aria_label(format!("拖动调节软件音量：{volume_pct_text}"))
                             .h_full()
-                            .w(px(24.0))
+                            .w(px(36.0))
                             .flex_shrink_0()
                             .flex()
                             .justify_center()
                             .cursor_ns_resize()
+                            .tooltip_show_delay(TOOLTIP_SHOW_DELAY)
+                            .tooltip(
+                                Tooltip::state(
+                                    track.device_name.clone(),
+                                    if track.muted {
+                                        "已静音".to_string()
+                                    } else {
+                                        format!("{}%", track.gain)
+                                    },
+                                    if track.muted {
+                                        TooltipTone::Danger
+                                    } else {
+                                        TooltipTone::Info
+                                    },
+                                )
+                                .build(theme),
+                            )
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -1329,17 +1548,6 @@ impl DesktopView {
                                     cx.notify();
                                 }),
                             )
-                            .on_scroll({
-                                let id_scroll = track.source_id.clone();
-                                cx.listener(move |this, event: &ScrollEvent, _, cx| {
-                                    let delta = scroll_delta_gain(event);
-                                    if delta != 0 {
-                                        cx.stop_propagation();
-                                        this.ui.nudge_track_gain(&id_scroll, delta);
-                                        cx.notify();
-                                    }
-                                })
-                            })
                             .on_key_down({
                                 let id_key = track.source_id.clone();
                                 cx.listener(move |this, event: &KeyDownEvent, _, cx| {
@@ -1375,31 +1583,43 @@ impl DesktopView {
                     .child(
                         div()
                             .font_family(typography::FONT_MONO)
-                            .text_size(px(typography::MICRO))
+                            .text_size(px(typography::XXS))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if track.muted {
                                 theme.text_dim
                             } else {
-                                theme.text_secondary
+                                theme.text_primary
                             })
                             .child(volume_pct_text),
                     )
                     .child(
                         div()
                             .w_full()
+                            .p(px(2.0))
+                            .rounded(px(radius::LG))
+                            .bg(theme.segmented_track)
                             .flex()
                             .items_center()
-                            .gap(px(3.0))
+                            .gap(px(2.0))
                             .child(
                                 Button::new(format!("app-route-local-{}", track.source_id), "本地")
                                     .aria_label("切换输出到本地混音")
                                     .variant(if local_on {
-                                        ButtonVariant::Tinted
+                                        ButtonVariant::Primary
                                     } else {
-                                        ButtonVariant::Secondary
+                                        ButtonVariant::Ghost
                                     })
                                     .size(ButtonSize::Xs)
                                     .full_width(true)
+                                    .tooltip(Tooltip::state(
+                                        "本地混音路由",
+                                        if local_on { "已开启" } else { "已关闭" },
+                                        if local_on {
+                                            TooltipTone::Info
+                                        } else {
+                                            TooltipTone::Neutral
+                                        },
+                                    ))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(t) = this.ui.track_mut(&id_local) {
                                             t.route.toggle_virtual_mic();
@@ -1415,12 +1635,21 @@ impl DesktopView {
                                 )
                                 .aria_label("切换输出到远端设备")
                                 .variant(if remote_on {
-                                    ButtonVariant::Tinted
+                                    ButtonVariant::Primary
                                 } else {
-                                    ButtonVariant::Secondary
+                                    ButtonVariant::Ghost
                                 })
                                 .size(ButtonSize::Xs)
                                 .full_width(true)
+                                .tooltip(Tooltip::state(
+                                    "远端设备路由",
+                                    if remote_on { "已开启" } else { "已关闭" },
+                                    if remote_on {
+                                        TooltipTone::Info
+                                    } else {
+                                        TooltipTone::Neutral
+                                    },
+                                ))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(t) = this.ui.track_mut(&id_remote) {
                                         t.route.toggle_phone_output();
@@ -1448,6 +1677,19 @@ impl DesktopView {
                             })
                             .size(ButtonSize::Xs)
                             .full_width(true)
+                            .tooltip(Tooltip::state(
+                                format!("{} 静音控制", track.device_name),
+                                if track.muted {
+                                    "已静音"
+                                } else {
+                                    "正常输出"
+                                },
+                                if track.muted {
+                                    TooltipTone::Danger
+                                } else {
+                                    TooltipTone::Success
+                                },
+                            ))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(t) = this.ui.track_mut(&id_mute) {
                                     t.muted = !t.muted;
@@ -1504,11 +1746,11 @@ impl DesktopView {
 
         div()
             .id("master-bus-panel")
-            .w(px(144.0))
+            .w(px(156.0))
             .flex_shrink_0()
             .h_full()
             .px_3()
-            .py_2()
+            .py_3()
             .bg(if selected {
                 theme.surface_selected
             } else {
@@ -1518,12 +1760,23 @@ impl DesktopView {
             .flex_col()
             .items_center()
             .justify_between()
-            .gap(px(6.0))
+            .gap(px(8.0))
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.ui.inspector_target = InspectorTarget::MasterBus;
                 this.ui.inspector_panel_tab = InspectorPanelTab::Output;
                 cx.notify();
+            }))
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                if !event.modifiers.control {
+                    return;
+                }
+                let delta = scroll_delta_gain(event);
+                if delta != 0 {
+                    cx.stop_propagation();
+                    this.ui.nudge_master_gain(delta);
+                    cx.notify();
+                }
             }))
             .child(
                 div()
@@ -1566,6 +1819,7 @@ impl DesktopView {
             )
             .child(
                 div()
+                    .font_family(typography::FONT_MONO)
                     .text_size(px(typography::MICRO))
                     .text_color(theme.text_muted)
                     .child(format!(
@@ -1598,11 +1852,28 @@ impl DesktopView {
                             .role(Role::Slider)
                             .aria_label(format!("拖动调节总输出音量：{master_pct}"))
                             .h_full()
-                            .w(px(24.0))
+                            .w(px(36.0))
                             .flex_shrink_0()
                             .flex()
                             .justify_center()
                             .cursor_ns_resize()
+                            .tooltip_show_delay(TOOLTIP_SHOW_DELAY)
+                            .tooltip(
+                                Tooltip::state(
+                                    "主总线增益",
+                                    if self.ui.master_bus.muted {
+                                        "总静音".to_string()
+                                    } else {
+                                        format!("{}%", self.ui.master_bus.gain)
+                                    },
+                                    if self.ui.master_bus.muted {
+                                        TooltipTone::Danger
+                                    } else {
+                                        TooltipTone::Success
+                                    },
+                                )
+                                .build(theme),
+                            )
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -1622,14 +1893,6 @@ impl DesktopView {
                                     cx.notify();
                                 }),
                             )
-                            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
-                                let delta = scroll_delta_gain(event);
-                                if delta != 0 {
-                                    cx.stop_propagation();
-                                    this.ui.nudge_master_gain(delta);
-                                    cx.notify();
-                                }
-                            }))
                             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                                 if let Some(delta) = key_delta_gain(event) {
                                     cx.stop_propagation();
@@ -1658,7 +1921,7 @@ impl DesktopView {
                     .child(
                         div()
                             .font_family(typography::FONT_MONO)
-                            .text_size(px(typography::MICRO))
+                            .text_size(px(typography::XXS))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if self.ui.master_bus.muted {
                                 theme.text_dim
@@ -1684,6 +1947,23 @@ impl DesktopView {
                             })
                             .size(ButtonSize::Xs)
                             .full_width(true)
+                            .tooltip(Tooltip::state(
+                                "主总线输出",
+                                if self.ui.master_bus.muted {
+                                    "总静音"
+                                } else if self.ui.vmic_enabled {
+                                    "推流中"
+                                } else {
+                                    "已关闭"
+                                },
+                                if self.ui.master_bus.muted {
+                                    TooltipTone::Danger
+                                } else if self.ui.vmic_enabled {
+                                    TooltipTone::Success
+                                } else {
+                                    TooltipTone::Neutral
+                                },
+                            ))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.ui.master_bus.muted = !this.ui.master_bus.muted;
                                 cx.notify();
@@ -1780,29 +2060,47 @@ fn slider_track(ratio: f32, theme: Theme) -> gpui::Div {
 
 /// Shared vertical inset (in logical px) at the top and bottom of both the scale ticks
 /// and the fader travel track so `150`, `100`, `50`, and `0` align with the exact thumb center
-/// without clipping the 8 px thumb pill at the endpoints.
-const FADER_TRAVEL_INSET_PX: f32 = 6.0;
+/// without clipping the 12 px console fader cap at the endpoints.
+const FADER_TRAVEL_INSET_PX: f32 = 8.0;
 
-/// Renders console-style vertical scale tick labels (`150`, `100`, `50`, `0`) aligned to the
-/// exact proportional travel range of [`vertical_fader_with_spectrum`].
+/// Renders console-style vertical scale tick labels (`150`, `100`, `50`, `0`) with subtle
+/// intermediate calibration marks aligned to the exact proportional travel range of
+/// [`vertical_fader_with_spectrum`].
 fn vertical_scale_ticks(theme: Theme) -> gpui::Div {
-    const TICKS: [(&str, f32, bool); 4] = [
-        ("150", 1.0, false),
-        ("100", 100.0 / 150.0, true),
-        ("50", 50.0 / 150.0, false),
-        ("0", 0.0, false),
+    const TICKS: [(Option<&str>, f32, bool); 7] = [
+        (Some("150"), 1.0, false),
+        (None, 125.0 / 150.0, false),
+        (Some("100"), 100.0 / 150.0, true),
+        (None, 75.0 / 150.0, false),
+        (Some("50"), 50.0 / 150.0, false),
+        (None, 25.0 / 150.0, false),
+        (Some("0"), 0.0, false),
     ];
     div()
         .h_full()
-        .w(px(28.0))
+        .w(px(30.0))
         .py(px(FADER_TRAVEL_INSET_PX))
         .child(
             div()
                 .relative()
                 .size_full()
                 .font_family(typography::FONT_MONO)
-                .text_size(px(9.0))
+                .text_size(px(9.5))
                 .children(TICKS.into_iter().map(|(label, ratio, is_unity)| {
+                    let tick_w = if is_unity {
+                        7.0
+                    } else if label.is_some() {
+                        4.5
+                    } else {
+                        3.0
+                    };
+                    let tick_color = if is_unity {
+                        theme.text_secondary
+                    } else if label.is_some() {
+                        theme.text_dim
+                    } else {
+                        theme.surface_hover
+                    };
                     div()
                         .absolute()
                         .right_0()
@@ -1812,30 +2110,27 @@ fn vertical_scale_ticks(theme: Theme) -> gpui::Div {
                         .flex()
                         .items_center()
                         .justify_end()
-                        .gap(px(3.0))
+                        .gap(px(4.0))
                         .text_color(if is_unity {
-                            theme.text_secondary
+                            theme.text_primary
                         } else {
                             theme.text_dim
                         })
-                        .child(label)
+                        .when_some(label, |row, text| row.child(text))
                         .child(
                             div()
-                                .w(px(if is_unity { 6.0 } else { 4.0 }))
-                                .h(px(1.5))
+                                .w(px(tick_w))
+                                .h(px(if is_unity { 1.5 } else { 1.0 }))
                                 .rounded(px(1.0))
-                                .bg(if is_unity {
-                                    theme.text_muted
-                                } else {
-                                    theme.surface_muted
-                                }),
+                                .bg(tick_color),
                         )
                 })),
         )
 }
 
-/// Renders a draggable vertical volume track with the live perceptual dBFS audio level spectrum
-/// embedded directly inside the track channel plus a solid pill fader thumb.
+/// Renders a precision console fader paired with a dedicated parallel live dBFS VU meter:
+/// - Left: slim 6 px recessed fader groove with volume fill and sculpted two-tone fader cap
+/// - Right: slim 5 px live audio level meter (`emerald` → `amber` → `rose`)
 fn vertical_fader_with_spectrum(
     volume_ratio: f32,
     live_level: f32,
@@ -1862,24 +2157,29 @@ fn vertical_fader_with_spectrum(
     };
 
     div()
-        .w(px(22.0))
+        .w(px(34.0))
         .h_full()
         .py(px(FADER_TRAVEL_INSET_PX))
+        .flex()
+        .items_stretch()
+        .justify_center()
+        .gap(px(6.0))
+        // Primary volume fader groove + hardware-style sculpted cap
         .child(
             div()
                 .relative()
-                .size_full()
+                .w(px(22.0))
+                .h_full()
                 .flex()
                 .justify_center()
                 .child(
                     div()
                         .relative()
-                        .w(px(12.0))
+                        .w(px(6.0))
                         .h_full()
                         .rounded(px(radius::FULL))
                         .bg(theme.fader_track)
                         .overflow_hidden()
-                        // Volume ceiling tint
                         .child(
                             div()
                                 .absolute()
@@ -1889,36 +2189,56 @@ fn vertical_fader_with_spectrum(
                                 .h(relative(vol))
                                 .rounded(px(radius::FULL))
                                 .bg(if muted {
-                                    theme.surface_muted
+                                    theme.surface_hover
                                 } else {
-                                    theme.blue_tint_bg
+                                    theme.blue_500
                                 }),
-                        )
-                        // Live audio spectrum rising inside the volume track
-                        .when(lvl > 0.005, |track| {
-                            track.child(
-                                div()
-                                    .absolute()
-                                    .left(px(2.0))
-                                    .right(px(2.0))
-                                    .bottom_0()
-                                    .h(relative(lvl))
-                                    .rounded(px(radius::FULL))
-                                    .bg(spectrum_color),
-                            )
-                        }),
+                        ),
                 )
-                // Fader thumb cap centered on `vol` within the exact same travel box as the ticks
+                // Sculpted console fader cap with recessed center index line (strictly borderless)
                 .child(
                     div()
                         .absolute()
                         .bottom(relative(vol))
-                        .mb(px(-4.0))
-                        .w(px(20.0))
-                        .h(px(8.0))
-                        .rounded(px(radius::FULL))
-                        .bg(thumb_color),
+                        .mb(px(-6.0))
+                        .w(px(22.0))
+                        .h(px(12.0))
+                        .rounded(px(4.0))
+                        .bg(thumb_color)
+                        .shadow(theme.shadow_fader_cap(!muted))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .w(px(10.0))
+                                .h(px(2.0))
+                                .rounded(px(1.0))
+                                .bg(theme.fader_track),
+                        ),
                 ),
+        )
+        // Dedicated parallel live dBFS meter trough with subtle ambient LED glow
+        .child(
+            div()
+                .relative()
+                .w(px(5.0))
+                .h_full()
+                .rounded(px(radius::FULL))
+                .bg(theme.fader_track)
+                .when(lvl > 0.005, |meter| {
+                    meter.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(relative(lvl))
+                            .rounded(px(radius::FULL))
+                            .bg(spectrum_color)
+                            .shadow(theme.glow(spectrum_color, 8.0, 0.42)),
+                    )
+                }),
         )
 }
 

@@ -6,7 +6,10 @@ use relay_protocol::media::AudioCodec;
 
 use crate::{
     DesktopView,
-    components::button::{Button, ButtonSize, ButtonVariant},
+    components::{
+        button::{Button, ButtonSize, ButtonVariant},
+        tooltip::{Tooltip, TooltipTone},
+    },
     icons::{self, Icon},
     settings,
     theme::{Theme, layout, radius, sp as px, typography},
@@ -147,9 +150,22 @@ impl DesktopView {
                             .variant(if self.ui.show_diagnostics_popover {
                                 ButtonVariant::Selected
                             } else {
-                                ButtonVariant::Secondary
+                                ButtonVariant::Ghost
                             })
                             .size(ButtonSize::Xs)
+                            .tooltip(Tooltip::state(
+                                "实时诊断",
+                                if self.ui.show_diagnostics_popover {
+                                    "已展开"
+                                } else {
+                                    "已收起"
+                                },
+                                if self.ui.show_diagnostics_popover {
+                                    TooltipTone::Info
+                                } else {
+                                    TooltipTone::Neutral
+                                },
+                            ))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.ui.show_diagnostics_popover =
                                     !this.ui.show_diagnostics_popover;
@@ -221,6 +237,7 @@ impl DesktopView {
             .p_4()
             .rounded(px(radius::XL))
             .bg(theme.popover_bg)
+            .shadow(theme.shadow_floating())
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -523,7 +540,7 @@ fn diag_section(title: &'static str, theme: Theme) -> gpui::Div {
         .w_full()
         .px_3()
         .py_2p5()
-        .rounded(px(radius::LG))
+        .rounded(px(radius::concentric(radius::XL, 6.0)))
         .bg(theme.surface_base)
         .flex()
         .flex_col()

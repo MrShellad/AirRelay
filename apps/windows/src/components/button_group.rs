@@ -115,18 +115,21 @@ impl ButtonGroup {
         let active_bg = if self.use_primary_active {
             theme.blue_600
         } else {
-            theme.surface_selected
+            theme.segmented_active()
         };
+        let outer_radius = 10.0;
+        let track_inset = 3.0;
+        let inner_radius = radius::concentric(outer_radius, track_inset);
 
         let mut container = div()
             .id(self.id)
             .role(Role::Group)
             .aria_label(self.aria_label)
-            .p_1()
-            .rounded(px(radius::LG))
+            .p(px(track_inset))
+            .rounded(px(outer_radius))
             .bg(theme.segmented_track)
             .flex()
-            .gap_1();
+            .gap(px(2.0));
 
         if self.orientation == ButtonGroupOrientation::Vertical {
             container = container.flex_col();
@@ -138,9 +141,9 @@ impl ButtonGroup {
                 .role(Role::Button)
                 .aria_label(item.label.clone())
                 .flex_1()
-                .px_2()
+                .px_2p5()
                 .py(px(py))
-                .rounded(px(radius::MD))
+                .rounded(px(inner_radius))
                 .text_size(px(text_size))
                 .whitespace_nowrap()
                 .font_weight(if item.active {
@@ -154,7 +157,7 @@ impl ButtonGroup {
 
             if item.disabled {
                 btn = btn
-                    .bg(theme.segmented_track)
+                    .bg(gpui::rgba(0x00000000))
                     .text_color(theme.text_dim)
                     .cursor_default();
             } else {
@@ -170,13 +173,14 @@ impl ButtonGroup {
                     .bg(if item.active {
                         active_bg
                     } else {
-                        theme.segmented_track
+                        gpui::rgba(0x00000000)
                     })
                     .text_color(if item.active {
                         active_fg
                     } else {
-                        theme.text_secondary
+                        theme.text_muted
                     })
+                    .when(item.active, |el| el.shadow(theme.shadow_control()))
                     .when(!item.active, |el| {
                         el.hover(move |s| s.bg(theme.surface_hover).text_color(theme.text_white))
                     })

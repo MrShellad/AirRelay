@@ -11,16 +11,13 @@ use crate::{
     DesktopView,
     components::{
         button::{Button, ButtonSize, ButtonVariant},
-        input::{Input, apply_key_to_text},
-        input_group::InputGroup,
         popover::{Popover, PopoverPlacement},
+        tooltip::{Tooltip, TooltipTone},
     },
     icons::{self, Icon},
     theme::{Theme, layout, radius, sp as px, typography},
     view_model::LayoutBreakpoint,
 };
-
-const TITLEBAR_CENTER_BRAND_MIN_WIDTH: f32 = 1040.0;
 
 pub(crate) fn app_logo_png_bytes() -> &'static [u8] {
     include_bytes!(concat!(env!("OUT_DIR"), "/logo.png"))
@@ -40,114 +37,30 @@ impl DesktopView {
     pub(crate) fn render_titlebar(
         &self,
         theme: Theme,
-        viewport_width: f32,
+        _viewport_width: f32,
         breakpoint: LayoutBreakpoint,
         sidebar_visible: bool,
         inspector_visible: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let center_brand = viewport_width >= TITLEBAR_CENTER_BRAND_MIN_WIDTH;
-        let manual_input_focused =
-            self.ui.focused_input_id.as_deref() == Some("manual-address-input");
-
-        let manual_connect_popover = Popover::new("manual-connect-popover")
-            .title("手动地址连接")
-            .placement(PopoverPlacement::BottomEnd)
-            .width(320.0)
-            .on_close(cx.listener(|this, _, _, cx| {
-                this.ui.show_manual_connect_popover = false;
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_size(px(typography::XXS))
-                            .text_color(theme.text_muted)
-                            .child("当局域网组播受限时，可直接输入设备 IP 与端口建立本地连接。"),
-                    )
-                    .child(
-                        InputGroup::new(
-                            Input::new("manual-address-input", self.ui.manual_address.clone())
-                                .placeholder("192.168.1.105:8899")
-                                .monospace(true)
-                                .focused(manual_input_focused)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.ui.focused_input_id = Some("manual-address-input".into());
-                                    cx.notify();
-                                }))
-                                .on_key_down(cx.listener(|this, event, _, cx| {
-                                    if apply_key_to_text(&mut this.ui.manual_address, event) {
-                                        this.ui.manual_address_error = None;
-                                        cx.notify();
-                                    }
-                                }))
-                                .on_clear(cx.listener(|this, _, _, cx| {
-                                    this.ui.manual_address.clear();
-                                    this.ui.manual_address_error = None;
-                                    cx.notify();
-                                })),
-                        )
-                        .label("目标设备地址")
-                        .prefix("ws://")
-                        .error(self.ui.manual_address_error.clone())
-                        .trailing(
-                            Button::new("manual-connect-submit", "配对连接")
-                                .variant(ButtonVariant::Primary)
-                                .size(ButtonSize::Sm)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.ui.validate_manual_address() {
-                                        let addr = this.ui.manual_address.trim().to_string();
-                                        this.begin_manual_address_pairing(addr, cx);
-                                    } else {
-                                        cx.notify();
-                                    }
-                                }))
-                                .render(theme),
-                        )
-                        .render(theme),
-                    ),
-            );
-
         let is_maximized = self.window_maximized;
         let hovered_ctrl = self.hovered_window_control;
 
-        let brand_cluster = |show_version: bool| {
-            div()
-                .flex()
-                .items_center()
-                .gap_2p5()
-                .child(img(app_logo_image()).size(px(24.0)))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_size(px(typography::BASE))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(theme.text_white)
-                                .child("AirRelay"),
-                        )
-                        .when(show_version, |row| {
-                            row.child(
-                                div()
-                                    .px_2()
-                                    .py(px(2.0))
-                                    .rounded(px(radius::FULL))
-                                    .bg(theme.surface_control)
-                                    .text_size(px(typography::XXS))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text_secondary)
-                                    .child("Pro v0.1.0"),
-                            )
-                        }),
-                )
-        };
+        let brand_cluster = div()
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .window_control_area(WindowControlArea::Drag)
+            .child(img(app_logo_image()).size(px(22.0)))
+            .child(
+                div()
+                    .text_size(px(typography::SM))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text_white)
+                    .child("AirRelay"),
+            );
 
         div()
             .id("top-toolbar")
@@ -158,66 +71,55 @@ impl DesktopView {
             .bg(theme.chrome)
             .flex()
             .items_center()
-            .gap_2()
-            // Centered brand layer (pure visual layer beneath interactive slots; drag region stays on the flex spacer so buttons remain clickable)
-            .when(center_brand, |bar| {
-                bar.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(brand_cluster(true)),
-                )
-            })
-            // Left: Compact-mode sidebar toggle (+ left-aligned brand fallback on narrow windows)
-            .when(breakpoint == LayoutBreakpoint::Compact, |view| {
-                view.child(
-                    div().flex_shrink_0().child(
-                        Button::new(
-                            "toggle-sidebar",
-                            if sidebar_visible {
-                                "收起设备"
-                            } else {
-                                "设备"
-                            },
-                        )
-                        .variant(if sidebar_visible {
-                            ButtonVariant::Selected
+            .gap_2p5()
+            // Left: Brand signature + always-available sidebar collapse/expand toggle
+            .child(brand_cluster)
+            .child(
+                div().flex_shrink_0().child(
+                    Button::new(
+                        "toggle-sidebar",
+                        if sidebar_visible {
+                            "收起侧栏"
                         } else {
-                            ButtonVariant::Secondary
-                        })
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let next = !this.effective_sidebar_visible();
-                            this.sidebar_override = Some(next);
-                            if next {
-                                this.inspector_override = Some(false);
-                            }
-                            cx.notify();
-                        }))
-                        .render(theme),
-                    ),
-                )
-            })
-            .when(!center_brand, |view| {
-                view.child(
-                    div()
-                        .h_full()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .window_control_area(WindowControlArea::Drag)
-                        .child(brand_cluster(false)),
-                )
-            })
-            // Flexible drag spacer between left controls and right toolbar actions
+                            "展开侧栏"
+                        },
+                    )
+                    .variant(if sidebar_visible {
+                        ButtonVariant::Ghost
+                    } else {
+                        ButtonVariant::Tinted
+                    })
+                    .size(ButtonSize::Sm)
+                    .tooltip(Tooltip::state(
+                        "左侧设备栏",
+                        if sidebar_visible {
+                            "已展开"
+                        } else {
+                            "已收起"
+                        },
+                        if sidebar_visible {
+                            TooltipTone::Info
+                        } else {
+                            TooltipTone::Neutral
+                        },
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let next = !this.effective_sidebar_visible();
+                        this.sidebar_override = Some(next);
+                        if next && breakpoint == LayoutBreakpoint::Compact {
+                            this.inspector_override = Some(false);
+                        }
+                        cx.notify();
+                    }))
+                    .render(theme),
+                ),
+            )
+            // Flexible drag spacer between left brand and right toolbar actions
             .child(
                 div()
                     .h_full()
                     .flex_1()
-                    .min_w(px(12.0))
+                    .min_w(px(16.0))
                     .window_control_area(WindowControlArea::Drag),
             )
             // Right: Interactive toolbar actions + always-visible native Windows control areas
@@ -231,54 +133,43 @@ impl DesktopView {
                         div()
                             .relative()
                             .child(
-                                Button::new("manual-connect-btn", "手动连接")
-                                    .variant(if self.ui.show_manual_connect_popover {
-                                        ButtonVariant::Selected
+                                Button::icon_only(
+                                    "add-device-button",
+                                    Icon::PlugsConnected,
+                                    "添加与连接设备",
+                                )
+                                .variant(if self.ui.show_add_device_popover {
+                                    ButtonVariant::Selected
+                                } else {
+                                    ButtonVariant::Tinted
+                                })
+                                .tooltip(Tooltip::state(
+                                    "添加与连接设备",
+                                    if self.ui.is_scanning {
+                                        "扫描中"
                                     } else {
-                                        ButtonVariant::Secondary
-                                    })
-                                    .size(ButtonSize::Sm)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.ui.show_manual_connect_popover =
-                                            !this.ui.show_manual_connect_popover;
-                                        if this.ui.show_manual_connect_popover {
-                                            this.ui.show_add_device_popover = false;
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .render(theme),
-                            )
-                            .when(self.ui.show_manual_connect_popover, |anchor| {
-                                anchor.child(manual_connect_popover.render(theme))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .child(
-                                Button::new("add-device-button", "添加设备")
-                                    .icon(Icon::DeviceMobile)
-                                    .variant(if self.ui.show_add_device_popover {
-                                        ButtonVariant::Selected
+                                        "发现 / 扫码 / 手动"
+                                    },
+                                    if self.ui.is_scanning {
+                                        TooltipTone::Info
                                     } else {
-                                        ButtonVariant::Tinted
-                                    })
-                                    .size(ButtonSize::Sm)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.ui.show_add_device_popover =
-                                            !this.ui.show_add_device_popover;
-                                        if this.ui.show_add_device_popover {
-                                            this.ui.show_manual_connect_popover = false;
-                                            this.trigger_lan_scan(cx);
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .render(theme),
+                                        TooltipTone::Neutral
+                                    },
+                                ))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.ui.show_add_device_popover =
+                                        !this.ui.show_add_device_popover;
+                                    if this.ui.show_add_device_popover {
+                                        this.trigger_lan_scan(cx);
+                                    }
+                                    cx.notify();
+                                }))
+                                .render(theme),
                             )
                             .when(self.ui.show_add_device_popover, |anchor| {
                                 anchor.child(
                                     Popover::new("add-device-popover")
-                                        .title("添加设备")
+                                        .title("添加与连接设备")
                                         .placement(PopoverPlacement::BottomEnd)
                                         .width(560.0)
                                         .on_close(cx.listener(|this, _, _, cx| {
@@ -309,6 +200,19 @@ impl DesktopView {
                         } else {
                             ButtonVariant::Ghost
                         })
+                        .tooltip(Tooltip::state(
+                            "窗口置顶",
+                            if self.ui.is_pinned {
+                                "已置顶"
+                            } else {
+                                "未置顶"
+                            },
+                            if self.ui.is_pinned {
+                                TooltipTone::Info
+                            } else {
+                                TooltipTone::Neutral
+                            },
+                        ))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.ui.is_pinned = !this.ui.is_pinned;
                             cx.notify();
@@ -331,6 +235,19 @@ impl DesktopView {
                                 ButtonVariant::Secondary
                             })
                             .size(ButtonSize::Sm)
+                            .tooltip(Tooltip::state(
+                                "参数检查器",
+                                if inspector_visible {
+                                    "已展开"
+                                } else {
+                                    "已收起"
+                                },
+                                if inspector_visible {
+                                    TooltipTone::Info
+                                } else {
+                                    TooltipTone::Neutral
+                                },
+                            ))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let next = !this.effective_inspector_visible();
                                 this.inspector_override = Some(next);
@@ -349,6 +266,19 @@ impl DesktopView {
                             } else {
                                 ButtonVariant::Ghost
                             })
+                            .tooltip(Tooltip::state(
+                                "本机设置",
+                                if self.ui.show_settings_modal {
+                                    "已打开"
+                                } else {
+                                    "外观与音频"
+                                },
+                                if self.ui.show_settings_modal {
+                                    TooltipTone::Info
+                                } else {
+                                    TooltipTone::Neutral
+                                },
+                            ))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let next = !this.ui.show_settings_modal;
                                 this.dismiss_overlays();
@@ -446,10 +376,24 @@ fn window_control_button(
 ) -> gpui::Stateful<gpui::Div> {
     let icon = if hovered { hover_icon } else { idle_icon };
     let size = if hovered { hover_size } else { idle_size };
-    let color = if hovered {
-        hover_color
+    let is_close = control_area == WindowControlArea::Close;
+    let bg = if hovered {
+        if is_close {
+            theme.rose_500
+        } else {
+            theme.surface_hover
+        }
     } else {
-        theme.text_secondary
+        gpui::rgba(0x00000000)
+    };
+    let color = if hovered {
+        if is_close {
+            theme.text_on_accent
+        } else {
+            hover_color
+        }
+    } else {
+        theme.text_muted
     };
 
     div()
@@ -460,6 +404,7 @@ fn window_control_button(
         .tab_stop(true)
         .size(px(layout::ICON_BUTTON_SIZE))
         .rounded(px(radius::LG))
+        .bg(bg)
         .focus_visible(move |style| style.bg(theme.focus_surface))
         .window_control_area(control_area)
         .flex()

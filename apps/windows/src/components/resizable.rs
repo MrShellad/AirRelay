@@ -84,7 +84,7 @@ impl ResizableHandle {
         let pill_color = if self.active {
             theme.blue_500
         } else {
-            theme.surface_muted
+            gpui::rgba(0x00000000)
         };
 
         let mut handle = div()
@@ -94,7 +94,7 @@ impl ResizableHandle {
             .bg(if self.active {
                 theme.surface_hover
             } else {
-                theme.canvas
+                theme.surface_base
             })
             .flex()
             .items_center()

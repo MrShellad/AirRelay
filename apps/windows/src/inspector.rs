@@ -729,98 +729,190 @@ impl DesktopView {
                     .p_3()
                     .rounded(px(radius::XL))
                     .bg(theme.surface_selected)
+                    .shadow(theme.shadow_card_selected())
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
+                    .flex_col()
+                    .gap_2p5()
                     .child(
                         div()
-                            .min_w_0()
-                            .flex_1()
+                            .w_full()
                             .flex()
                             .items_center()
-                            .gap_2p5()
-                            .child(
-                                div()
-                                    .size(px(40.0))
-                                    .flex_shrink_0()
-                                    .rounded(px(radius::LG))
-                                    .bg(theme.cyan_tint_bg)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(icons::render(
-                                        icons::for_device_kind(dev_kind),
-                                        20.0,
-                                        theme.cyan_400,
-                                    )),
-                            )
+                            .justify_between()
+                            .gap_2()
                             .child(
                                 div()
                                     .min_w_0()
                                     .flex_1()
                                     .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
+                                    .items_center()
+                                    .gap_2p5()
                                     .child(
                                         div()
+                                            .size(px(40.0))
+                                            .flex_shrink_0()
+                                            .rounded(px(radius::LG))
+                                            .bg(theme.cyan_tint_bg)
                                             .flex()
                                             .items_center()
-                                            .gap_1p5()
+                                            .justify_center()
+                                            .child(icons::render(
+                                                icons::for_device_kind(dev_kind),
+                                                20.0,
+                                                theme.cyan_400,
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(typography::MICRO))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(theme.cyan_400)
-                                                    .child("远端设备"),
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(typography::MICRO))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(theme.cyan_400)
+                                                            .child("远端设备"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .px(px(6.0))
+                                                            .py(px(1.0))
+                                                            .rounded(px(radius::MD))
+                                                            .bg(role_badge_bg)
+                                                            .text_size(px(typography::MICRO))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(role_badge_fg)
+                                                            .child(active_role.label()),
+                                                    ),
                                             )
                                             .child(
                                                 div()
-                                                    .px(px(6.0))
-                                                    .py(px(1.0))
-                                                    .rounded(px(radius::MD))
-                                                    .bg(role_badge_bg)
-                                                    .text_size(px(typography::MICRO))
+                                                    .text_size(px(typography::SM))
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(role_badge_fg)
-                                                    .child(active_role.label()),
+                                                    .text_color(theme.text_white)
+                                                    .truncate()
+                                                    .child(dev_name),
+                                            )
+                                            .child(
+                                                div()
+                                                    .font_family(typography::FONT_MONO)
+                                                    .text_size(px(typography::MICRO))
+                                                    .text_color(theme.text_muted)
+                                                    .truncate()
+                                                    .child(if dev_online {
+                                                        dev_addr_str.clone()
+                                                    } else {
+                                                        format!("{dev_addr_str} · 离线")
+                                                    }),
                                             ),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(typography::SM))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.text_white)
-                                            .truncate()
-                                            .child(dev_name),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_family(typography::FONT_MONO)
-                                            .text_size(px(typography::MICRO))
-                                            .text_color(theme.text_muted)
-                                            .truncate()
-                                            .child(if dev_online {
-                                                dev_addr_str.clone()
-                                            } else {
-                                                format!("{dev_addr_str} · 离线")
-                                            }),
                                     ),
+                            )
+                            .child(
+                                Button::new("btn-refresh-remote-state", "同步")
+                                    .icon(Icon::Refresh)
+                                    .variant(ButtonVariant::Secondary)
+                                    .size(ButtonSize::Xs)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Ok(addr) = refresh_addr.parse() {
+                                            this.audio.query_remote_peer_state(addr);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .render(theme),
                             ),
                     )
-                    .child(
-                        Button::new("btn-refresh-remote-state", "同步")
-                            .icon(Icon::Refresh)
-                            .variant(ButtonVariant::Secondary)
-                            .size(ButtonSize::Xs)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Ok(addr) = refresh_addr.parse() {
-                                    this.audio.query_remote_peer_state(addr);
-                                }
-                                cx.notify();
-                            }))
-                            .render(theme),
-                    ),
+                    .when(self.devices.len() > 1, |card| {
+                        card.child(
+                            div()
+                                .w_full()
+                                .p(px(3.0))
+                                .rounded(px(radius::LG))
+                                .bg(theme.segmented_track)
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(4.0))
+                                .children(self.devices.iter().map(|peer| {
+                                    let is_current = peer.id == dev_id;
+                                    let switch_id = peer.id.clone();
+                                    let switch_addr = peer.address.clone();
+                                    let dot_color = if peer.is_online {
+                                        theme.emerald_400
+                                    } else {
+                                        theme.rose_400
+                                    };
+                                    div()
+                                        .id(format!("remote-switch-{}", peer.id))
+                                        .role(Role::Button)
+                                        .aria_label(format!("切换到远端设备 {}", peer.name))
+                                        .focusable()
+                                        .tab_stop(true)
+                                        .px(px(8.0))
+                                        .py(px(4.0))
+                                        .rounded(px(radius::MD))
+                                        .bg(if is_current {
+                                            theme.blue_600
+                                        } else {
+                                            gpui::rgba(0x00000000)
+                                        })
+                                        .when(is_current, |chip| {
+                                            chip.shadow(theme.shadow_control())
+                                        })
+                                        .when(!is_current, |chip| {
+                                            chip.hover(move |s| {
+                                                s.bg(theme.surface_hover)
+                                                    .text_color(theme.text_white)
+                                            })
+                                        })
+                                        .focus_visible(move |s| {
+                                            s.bg(theme.focus_surface)
+                                                .text_color(theme.text_on_accent)
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.selected_device_id = Some(switch_id.clone());
+                                            if let Ok(addr) = switch_addr.parse() {
+                                                this.audio.query_remote_peer_state(addr);
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(div().size(px(5.0)).rounded(px(radius::FULL)).bg(
+                                            if is_current {
+                                                theme.text_on_accent
+                                            } else {
+                                                dot_color
+                                            },
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_size(px(typography::MICRO))
+                                                .font_weight(if is_current {
+                                                    FontWeight::SEMIBOLD
+                                                } else {
+                                                    FontWeight::MEDIUM
+                                                })
+                                                .text_color(if is_current {
+                                                    theme.text_on_accent
+                                                } else if peer.is_online {
+                                                    theme.text_primary
+                                                } else {
+                                                    theme.text_muted
+                                                })
+                                                .child(peer.name.clone()),
+                                        )
+                                })),
+                        )
+                    }),
             );
 
         if !remote_allowed {

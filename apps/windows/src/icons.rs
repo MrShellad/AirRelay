@@ -15,6 +15,7 @@ pub enum Icon {
     PlugsConnected,
     Usb,
     Refresh,
+    #[allow(dead_code, reason = "reserved Phosphor icon asset")]
     Search,
     WifiHigh,
     QrCode,

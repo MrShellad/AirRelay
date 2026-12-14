@@ -4,8 +4,8 @@
 //! positioning with optional title header and close button.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Deferred, FontWeight, IntoElement, Role, SharedString, Window,
-    deferred, div, prelude::*,
+    AnyElement, App, ClickEvent, Deferred, FontWeight, IntoElement, MouseButton, Role,
+    SharedString, Window, deferred, div, prelude::*,
 };
 
 use crate::{
@@ -78,14 +78,27 @@ impl Popover {
         let mut panel = div()
             .id(self.id)
             .role(Role::Dialog)
+            .occlude()
             .absolute()
             .p_3()
             .rounded(px(radius::XL))
             .bg(theme.popover_bg)
+            .shadow(theme.shadow_floating())
             .flex()
             .flex_col()
             .gap_2()
-            .on_click(|_, _, _| {});
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_scroll(|_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(|_, _, cx| {
+                cx.stop_propagation();
+            });
 
         panel = match self.placement {
             PopoverPlacement::BottomStart => panel.top_full().left_0().mt_1(),
@@ -118,7 +131,7 @@ impl Popover {
                         .aria_label("关闭弹层")
                         .size(px(24.0))
                         .rounded(px(radius::MD))
-                        .bg(theme.chrome)
+                        .bg(gpui::rgba(0x00000000))
                         .hover(move |s| s.bg(theme.surface_hover))
                         .focus_visible(move |s| s.bg(theme.focus_surface))
                         .flex()

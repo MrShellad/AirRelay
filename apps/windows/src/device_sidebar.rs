@@ -15,14 +15,16 @@ use crate::{
     DesktopView,
     components::{
         button::{Button, ButtonSize, ButtonVariant},
+        button_group::{ButtonGroup, ButtonGroupItem},
         input::{Input, apply_key_to_text},
-        popover::{Popover, PopoverPlacement},
+        input_group::InputGroup,
+        tooltip::{Tooltip, TooltipTone},
     },
     icons::{self, Icon},
     theme::{Theme, layout, radius, sp as px, typography},
     view_model::{
         AudioSourceEntry, AudioSourceKind, DeviceContextMenuState, DiscoveredDevice,
-        InspectorPanelTab, InspectorTarget, PendingRemoveDevice, PendingRenameDevice,
+        InspectorPanelTab, InspectorTarget, PendingRemoveDevice, PendingRenameDevice, SidebarTab,
     },
 };
 
@@ -285,412 +287,37 @@ impl DesktopView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let filter_lower = self.ui.device_filter.trim().to_lowercase();
-        let filtered_devices: Vec<&DeviceCardView> = self
-            .devices
-            .iter()
-            .filter(|d| {
-                filter_lower.is_empty()
-                    || d.name.to_lowercase().contains(&filter_lower)
-                    || d.transport_badge.to_lowercase().contains(&filter_lower)
-                    || d.connection_label.to_lowercase().contains(&filter_lower)
-            })
-            .collect();
-        let count = filtered_devices.len();
-        let filter_focused = self.ui.focused_input_id.as_deref() == Some("device-filter-input");
-        let has_active_filter = !self.ui.device_filter.trim().is_empty();
-
-        let search_popover = Popover::new("device-search-popover")
-            .title("搜索设备或来源")
-            .placement(PopoverPlacement::BottomStart)
-            .on_close(cx.listener(|this, _, _, cx| {
-                this.ui.show_device_search_popover = false;
-                cx.notify();
-            }))
-            .child(
-                Input::new("device-filter-input", self.ui.device_filter.clone())
-                    .placeholder("输入设备名或连接方式...")
-                    .leading_icon(Icon::Search)
-                    .focused(filter_focused)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.ui.focused_input_id = Some("device-filter-input".into());
-                        cx.notify();
-                    }))
-                    .on_key_down(cx.listener(|this, event, _, cx| {
-                        if apply_key_to_text(&mut this.ui.device_filter, event) {
-                            cx.notify();
-                        }
-                    }))
-                    .on_clear(cx.listener(|this, _, _, cx| {
-                        this.ui.device_filter.clear();
-                        cx.notify();
-                    }))
-                    .render(theme),
-            );
-
-        let header = div()
-            .relative()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(icons::render(Icon::DeviceMobile, 14.0, theme.cyan_400))
-                    .child(
-                        div()
-                            .text_size(px(typography::XS))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text_muted)
-                            .child(format!("设备与来源池 ({count})")),
-                    ),
-            )
-            .child(
-                Button::icon_only("device-search-toggle", Icon::Search, "搜索设备或音频源")
-                    .variant(if self.ui.show_device_search_popover || has_active_filter {
-                        ButtonVariant::Selected
-                    } else {
-                        ButtonVariant::Secondary
-                    })
-                    .size(ButtonSize::Sm)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.ui.show_device_search_popover = !this.ui.show_device_search_popover;
-                        if this.ui.show_device_search_popover {
-                            this.ui.focused_input_id = Some("device-filter-input".into());
-                        }
-                        cx.notify();
-                    }))
-                    .render(theme),
-            )
-            .when(self.ui.show_device_search_popover, |row| {
-                row.child(search_popover.render(theme))
-            });
-
+        let device_count = self.devices.len();
         let selected_count = self.ui.selected_capture_apps.len();
-        let drawer_progress = self.ui.capture_drawer_progress;
-        let drawer_visible = drawer_progress > 0.01;
-        let capture_header_title = if selected_count > 0 {
-            format!("采集应用音源 ({selected_count})")
-        } else {
-            "采集应用音源".into()
-        };
+        let active_tab = self.ui.active_sidebar_tab;
 
-        let capture_drawer = div()
-            .id("capture-source-drawer")
-            .w_full()
-            .max_h(px(268.0 * drawer_progress))
-            .overflow_hidden()
-            .child(
-                div()
-                    .w_full()
-                    .mt_1()
-                    .p_2()
-                    .rounded(px(radius::LG))
-                    .bg(theme.chrome)
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .w_full()
-                            .px(px(2.0))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_size(px(typography::MICRO))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text_muted)
-                                    .child("点击添加，再点取消采集"),
-                            )
-                            .child(
-                                Button::icon_only(
-                                    "refresh-capturable-apps",
-                                    Icon::Refresh,
-                                    "刷新运行中的白名单软件",
-                                )
-                                .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Xs)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.refresh_capturable_apps_async(cx);
-                                }))
-                                .render(theme),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("capturable-apps-list")
-                            .w_full()
-                            .max_h(px(210.0))
-                            .overflow_y_scroll()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .when(self.ui.capturable_apps.is_empty(), |list| {
-                                list.child(
-                                    div()
-                                        .w_full()
-                                        .p_3()
-                                        .rounded(px(radius::LG))
-                                        .bg(theme.surface_base)
-                                        .text_size(px(typography::XXS))
-                                        .text_color(theme.text_muted)
-                                        .text_center()
-                                        .child("未检测到已打开的音乐或媒体软件"),
-                                )
-                            })
-                            .children(self.ui.capturable_apps.iter().map(|app| {
-                                let selected = self.ui.is_app_capture_selected(app.pid);
-                                let pid = app.pid;
-                                let app_name = app.app_name.clone();
-                                let icon = icons::for_audio_app_category(app.category);
-                                let (icon_fg, icon_bg) = category_colors(app.category, theme);
-                                let native_icon = self.audio.native_icon_for_pid(pid);
-
-                                div()
-                                    .id(format!("capture-app-{pid}"))
-                                    .role(Role::Button)
-                                    .aria_label(if selected {
-                                        format!("取消采集 {}", app.app_name)
-                                    } else {
-                                        format!("添加采集 {}", app.app_name)
-                                    })
-                                    .focusable()
-                                    .tab_stop(true)
-                                    .w_full()
-                                    .px(px(8.0))
-                                    .py(px(6.0))
-                                    .rounded(px(radius::LG))
-                                    .bg(if selected {
-                                        theme.surface_selected
-                                    } else {
-                                        theme.surface_base
-                                    })
-                                    .hover(move |style| style.bg(theme.surface_hover))
-                                    .focus_visible(move |style| style.bg(theme.focus_surface))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.audio.toggle_capture_app(
-                                            pid,
-                                            app_name.clone(),
-                                            &mut this.ui,
-                                        );
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .flex_1()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .size(px(24.0))
-                                                    .flex_shrink_0()
-                                                    .rounded(px(radius::MD))
-                                                    .bg(if native_icon.is_some() {
-                                                        theme.surface_raised
-                                                    } else {
-                                                        icon_bg
-                                                    })
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .when_some(
-                                                        native_icon.clone(),
-                                                        |tile, icon_img| {
-                                                            tile.child(
-                                                                img(icon_img)
-                                                                    .size(px(16.0))
-                                                                    .rounded(px(3.0)),
-                                                            )
-                                                        },
-                                                    )
-                                                    .when(native_icon.is_none(), |tile| {
-                                                        tile.child(icons::render(
-                                                            icon, 13.0, icon_fg,
-                                                        ))
-                                                    }),
-                                            )
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .flex_1()
-                                                    .text_size(px(typography::XS))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(theme.text_white)
-                                                    .truncate()
-                                                    .child(app.app_name.clone()),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .px(px(6.0))
-                                            .py(px(2.0))
-                                            .rounded(px(radius::MD))
-                                            .bg(if selected {
-                                                theme.emerald_tint_bg
-                                            } else {
-                                                theme.chrome
-                                            })
-                                            .text_size(px(typography::MICRO))
-                                            .font_weight(if selected {
-                                                FontWeight::SEMIBOLD
-                                            } else {
-                                                FontWeight::NORMAL
-                                            })
-                                            .text_color(if selected {
-                                                theme.emerald_400
-                                            } else {
-                                                icon_fg
-                                            })
-                                            .child(if selected {
-                                                "已采集"
-                                            } else {
-                                                app.category.label()
-                                            }),
-                                    )
-                            })),
-                    ),
-            );
-
-        let capture_source_bar = div()
-            .id("capture-source-card")
-            .w_full()
-            .p(px(10.0))
-            .rounded(px(radius::XL))
-            .bg(theme.surface_raised)
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_size(px(typography::MICRO))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text_muted)
-                            .child(capture_header_title),
-                    )
-                    .child(
-                        Button::new(
-                            "open-capture-source-picker",
-                            if self.ui.show_capture_source_popover {
-                                "收起"
-                            } else {
-                                "添加音源"
-                            },
-                        )
-                        .variant(if self.ui.show_capture_source_popover {
-                            ButtonVariant::Selected
-                        } else {
-                            ButtonVariant::Tinted
-                        })
-                        .size(ButtonSize::Xs)
+        let tab_switcher = div().w_full().px_4().child(
+            ButtonGroup::new("sidebar-tab-group", "左侧设备与音源切换")
+                .surface_active_style()
+                .item(
+                    ButtonGroupItem::new("sidebar-tab-devices", format!("设备 ({device_count})"))
+                        .active(active_tab == SidebarTab::Devices)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            let next = !this.ui.show_capture_source_popover;
-                            this.set_capture_drawer_open(next, cx);
-                        }))
-                        .render(theme),
-                    ),
-            )
-            .when(self.ui.selected_capture_apps.is_empty(), |card| {
-                card.child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(icons::render(Icon::MusicNotes, 14.0, theme.text_dim))
-                        .child(
-                            div()
-                                .text_size(px(typography::XS))
-                                .text_color(theme.text_muted)
-                                .child("未选择应用音源"),
-                        ),
+                            this.ui.active_sidebar_tab = SidebarTab::Devices;
+                            cx.notify();
+                        })),
                 )
-            })
-            .when(!self.ui.selected_capture_apps.is_empty(), |card| {
-                card.child(div().w_full().flex().flex_wrap().gap(px(6.0)).children(
-                    self.ui.selected_capture_apps.iter().filter_map(|target| {
-                        let AudioCaptureTarget::Application { pid, app_name } = target else {
-                            return None;
-                        };
-                        let pid_val = *pid;
-                        let name_for_click = app_name.clone();
-                        let native_icon = self.audio.native_icon_for_pid(pid_val);
-                        Some(
-                            div()
-                                .id(format!("selected-app-chip-{pid_val}"))
-                                .role(Role::Button)
-                                .aria_label(format!("点击取消采集 {app_name}"))
-                                .px(px(8.0))
-                                .py(px(4.0))
-                                .rounded(px(radius::MD))
-                                .bg(theme.surface_base)
-                                .hover(move |style| style.bg(theme.surface_hover))
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.audio.toggle_capture_app(
-                                        pid_val,
-                                        name_for_click.clone(),
-                                        &mut this.ui,
-                                    );
-                                    cx.notify();
-                                }))
-                                .when_some(native_icon.clone(), |chip, icon_img| {
-                                    chip.child(img(icon_img).size(px(14.0)).rounded(px(3.0)))
-                                })
-                                .when(native_icon.is_none(), |chip| {
-                                    chip.child(icons::render(
-                                        Icon::MusicNotes,
-                                        13.0,
-                                        theme.emerald_400,
-                                    ))
-                                })
-                                .child(
-                                    div()
-                                        .text_size(px(typography::XXS))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.text_white)
-                                        .child(app_name.clone()),
-                                ),
-                        )
-                    }),
-                ))
-            })
-            .when_some(self.ui.audio_error.clone(), |col, err| {
-                col.child(
-                    div()
-                        .text_size(px(typography::MICRO))
-                        .text_color(theme.rose_400)
-                        .child(err),
+                .item(
+                    ButtonGroupItem::new(
+                        "sidebar-tab-apps",
+                        format!("应用音源 ({selected_count})"),
+                    )
+                    .active(active_tab == SidebarTab::AppSources)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.ui.active_sidebar_tab = SidebarTab::AppSources;
+                        if this.ui.capturable_apps.is_empty() {
+                            this.refresh_capturable_apps_async(cx);
+                        }
+                        cx.notify();
+                    })),
                 )
-            })
-            .when(drawer_visible, |card| card.child(capture_drawer));
+                .render(theme),
+        );
 
         let device_list = div()
             .id("device-list")
@@ -701,6 +328,9 @@ impl DesktopView {
             .child(
                 div()
                     .w_full()
+                    .px_4()
+                    .pt(px(2.0))
+                    .pb_4()
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
@@ -710,6 +340,7 @@ impl DesktopView {
                                 .p_4()
                                 .rounded(px(radius::XL))
                                 .bg(theme.surface_raised)
+                                .shadow(theme.shadow_card())
                                 .flex()
                                 .flex_col()
                                 .items_center()
@@ -756,34 +387,20 @@ impl DesktopView {
                                         .full_width(true)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.ui.show_add_device_popover = true;
-                                            this.ui.show_manual_connect_popover = false;
                                             this.trigger_lan_scan(cx);
                                         }))
                                         .render(theme),
                                 ),
                         )
                     })
-                    .when(
-                        !self.devices.is_empty() && filtered_devices.is_empty(),
-                        |list| {
-                            list.child(
-                                div()
-                                    .p_4()
-                                    .rounded(px(radius::XL))
-                                    .bg(theme.surface_raised)
-                                    .text_size(px(typography::XS))
-                                    .text_color(theme.text_muted)
-                                    .text_center()
-                                    .child("没有匹配的设备或音频源"),
-                            )
-                        },
-                    )
                     .children(
-                        filtered_devices
-                            .into_iter()
+                        self.devices
+                            .iter()
                             .map(|device| self.render_device_card(device, theme, cx)),
                     ),
             );
+
+        let app_sources_panel = self.render_app_sources_tab(theme, cx);
 
         div()
             .id("device-sidebar")
@@ -791,14 +408,321 @@ impl DesktopView {
             .h_full()
             .min_h_0()
             .overflow_hidden()
-            .p_4()
+            .pt_4()
+            .pb_0()
+            .px_0()
             .bg(theme.surface_base)
             .flex()
             .flex_col()
             .gap_3()
-            .child(header)
-            .child(capture_source_bar)
-            .child(device_list)
+            .child(tab_switcher)
+            .when(active_tab == SidebarTab::Devices, |col| {
+                col.child(device_list)
+            })
+            .when(active_tab == SidebarTab::AppSources, |col| {
+                col.child(app_sources_panel)
+            })
+    }
+
+    /// Flat second-tab list for managing per-application audio capture sources:
+    /// selected apps are highlighted and sorted to the top; apps currently producing audio
+    /// display a subtle fixed-cycle background waveform micro-animation.
+    fn render_app_sources_tab(
+        &self,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        struct FlatAppRow {
+            pid: u32,
+            app_name: String,
+            category: AudioAppCategory,
+            selected: bool,
+        }
+
+        let mut rows: Vec<FlatAppRow> = self
+            .ui
+            .capturable_apps
+            .iter()
+            .map(|app| FlatAppRow {
+                pid: app.pid,
+                app_name: app.app_name.clone(),
+                category: app.category,
+                selected: self.ui.is_app_capture_selected(app.pid),
+            })
+            .collect();
+
+        for target in &self.ui.selected_capture_apps {
+            let AudioCaptureTarget::Application { pid, app_name } = target else {
+                continue;
+            };
+            if !rows.iter().any(|r| r.pid == *pid) {
+                rows.push(FlatAppRow {
+                    pid: *pid,
+                    app_name: app_name.clone(),
+                    category: AudioAppCategory::Music,
+                    selected: true,
+                });
+            }
+        }
+
+        // Stable sort: selected apps float to the top while preserving original order.
+        rows.sort_by_key(|r| !r.selected);
+
+        let total_count = rows.len();
+        let selected_count = self.ui.selected_capture_apps.len();
+        let wave_phase = self.ui.wave_phase;
+
+        div()
+            .id("app-sources-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .w_full()
+                    .px_4()
+                    .pt(px(2.0))
+                    .pb_4()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .px(px(2.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(typography::MICRO))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text_muted)
+                                    .child(if selected_count > 0 {
+                                        format!("已选 {selected_count} / {total_count} 款应用")
+                                    } else {
+                                        format!("检测到 {total_count} 款可采集应用")
+                                    }),
+                            )
+                            .child(
+                                Button::icon_only(
+                                    "refresh-capturable-apps",
+                                    Icon::Refresh,
+                                    "刷新运行中的媒体软件",
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Xs)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.refresh_capturable_apps_async(cx);
+                                }))
+                                .render(theme),
+                            ),
+                    )
+                    .when_some(self.ui.audio_error.clone(), |col, err| {
+                        col.child(
+                            div()
+                                .w_full()
+                                .px_3()
+                                .py_2()
+                                .rounded(px(radius::LG))
+                                .bg(theme.rose_tint_bg)
+                                .text_size(px(typography::MICRO))
+                                .text_color(theme.rose_400)
+                                .child(err),
+                        )
+                    })
+                    .when(rows.is_empty(), |list| {
+                        list.child(
+                            div()
+                                .w_full()
+                                .p_4()
+                                .rounded(px(radius::XL))
+                                .bg(theme.surface_raised)
+                                .shadow(theme.shadow_card())
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap_2()
+                                .child(icons::render(Icon::MusicNotes, 18.0, theme.text_dim))
+                                .child(
+                                    div()
+                                        .text_size(px(typography::XXS))
+                                        .text_color(theme.text_muted)
+                                        .text_center()
+                                        .child("未检测到已打开的音乐或媒体软件"),
+                                ),
+                        )
+                    })
+                    .children(rows.into_iter().map(|app| {
+                        let pid = app.pid;
+                        let selected = app.selected;
+                        let app_name = app.app_name;
+                        let click_app_name = app_name.clone();
+                        let has_audio = selected && self.ui.is_app_pid_playing(pid);
+                        let icon = icons::for_audio_app_category(app.category);
+                        let (icon_fg, icon_bg) = category_colors(app.category, theme);
+                        let native_icon = self.audio.native_icon_for_pid(pid);
+                        let row_hover_bg = if selected {
+                            theme.surface_selected
+                        } else {
+                            theme.surface_card_hover
+                        };
+
+                        div()
+                            .id(format!("capture-app-{pid}"))
+                            .relative()
+                            .role(Role::Button)
+                            .aria_label(if selected {
+                                format!("取消采集 {app_name}")
+                            } else {
+                                format!("添加采集 {app_name}")
+                            })
+                            .focusable()
+                            .tab_stop(true)
+                            .w_full()
+                            .px(px(10.0))
+                            .py(px(9.0))
+                            .rounded(px(radius::XL))
+                            .bg(if selected {
+                                theme.surface_selected
+                            } else {
+                                theme.surface_raised
+                            })
+                            .shadow(if selected {
+                                theme.shadow_card_selected()
+                            } else {
+                                theme.shadow_card()
+                            })
+                            .hover(move |style| style.bg(row_hover_bg))
+                            .focus_visible(move |style| style.bg(theme.focus_surface))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.audio.toggle_capture_app(
+                                    pid,
+                                    click_app_name.clone(),
+                                    &mut this.ui,
+                                );
+                                cx.notify();
+                            }))
+                            .when(has_audio, |row| {
+                                row.child(render_app_waveform_backdrop(wave_phase, pid, theme))
+                            })
+                            .child(
+                                div()
+                                    .relative()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2p5()
+                                            .child(
+                                                div()
+                                                    .size(px(28.0))
+                                                    .flex_shrink_0()
+                                                    .rounded(px(radius::concentric(
+                                                        radius::XL,
+                                                        6.0,
+                                                    )))
+                                                    .bg(if native_icon.is_some() {
+                                                        theme.surface_control
+                                                    } else {
+                                                        icon_bg
+                                                    })
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .when_some(
+                                                        native_icon.clone(),
+                                                        |tile, icon_img| {
+                                                            tile.child(
+                                                                img(icon_img)
+                                                                    .size(px(17.0))
+                                                                    .rounded(px(3.0)),
+                                                            )
+                                                        },
+                                                    )
+                                                    .when(native_icon.is_none(), |tile| {
+                                                        tile.child(icons::render(
+                                                            icon, 14.0, icon_fg,
+                                                        ))
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .flex_1()
+                                                    .text_size(px(typography::XS))
+                                                    .font_weight(if selected {
+                                                        FontWeight::SEMIBOLD
+                                                    } else {
+                                                        FontWeight::MEDIUM
+                                                    })
+                                                    .text_color(theme.text_white)
+                                                    .truncate()
+                                                    .child(app_name.clone()),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px(px(7.0))
+                                            .py(px(2.0))
+                                            .rounded(px(radius::MD))
+                                            .bg(if selected {
+                                                theme.emerald_tint_bg
+                                            } else {
+                                                theme.segmented_track
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .when(has_audio, |badge| {
+                                                badge.child(
+                                                    div()
+                                                        .size(px(5.0))
+                                                        .rounded(px(radius::FULL))
+                                                        .bg(theme.emerald_400)
+                                                        .shadow(theme.glow(
+                                                            theme.emerald_400,
+                                                            6.0,
+                                                            0.55,
+                                                        )),
+                                                )
+                                            })
+                                            .child(
+                                                div()
+                                                    .text_size(px(typography::MICRO))
+                                                    .font_weight(if selected {
+                                                        FontWeight::SEMIBOLD
+                                                    } else {
+                                                        FontWeight::NORMAL
+                                                    })
+                                                    .text_color(if selected {
+                                                        theme.emerald_400
+                                                    } else {
+                                                        theme.text_muted
+                                                    })
+                                                    .child(if has_audio {
+                                                        "播放中"
+                                                    } else if selected {
+                                                        "已采集"
+                                                    } else {
+                                                        app.category.label()
+                                                    }),
+                                            ),
+                                    ),
+                            )
+                    })),
+            )
     }
 
     fn render_device_card(
@@ -844,12 +768,16 @@ impl DesktopView {
             theme.cyan_400
         };
 
-        let icon_bg = if active_streams > 0 {
+        let icon_bg = if !device.is_online {
+            theme.segmented_track
+        } else if active_streams > 0 {
             theme.blue_tint_bg
         } else {
             theme.surface_control
         };
-        let icon_color = if active_streams > 0 {
+        let icon_color = if !device.is_online {
+            theme.text_dim
+        } else if active_streams > 0 {
             theme.blue_300
         } else {
             theme.text_primary
@@ -872,8 +800,20 @@ impl DesktopView {
 
         let card_bg = if is_selected_remote || active_streams > 0 {
             theme.surface_selected
+        } else if !device.is_online {
+            theme.surface_muted
         } else {
             theme.surface_raised
+        };
+        let card_inner_radius = radius::concentric(radius::XL, 6.0);
+        let show_action_row = device.is_online || is_pushing_audio;
+
+        let card_hover_bg = if is_selected_remote || active_streams > 0 {
+            theme.surface_selected
+        } else if !device.is_online {
+            theme.surface_control
+        } else {
+            theme.surface_card_hover
         };
 
         div()
@@ -881,7 +821,14 @@ impl DesktopView {
             .p_3()
             .rounded(px(radius::XL))
             .bg(card_bg)
-            .hover(move |style| style.bg(theme.surface_hover))
+            .when(device.is_online, |card| {
+                card.shadow(if is_selected_remote || active_streams > 0 {
+                    theme.shadow_card_selected()
+                } else {
+                    theme.shadow_card()
+                })
+            })
+            .hover(move |style| style.bg(card_hover_bg))
             .cursor_pointer()
             .flex()
             .flex_col()
@@ -900,8 +847,6 @@ impl DesktopView {
                     let pos_x = f32::from(event.position.x).max(8.0);
                     let pos_y = (f32::from(event.position.y) - layout::TOOLBAR_HEIGHT).max(8.0);
                     this.ui.show_add_device_popover = false;
-                    this.ui.show_manual_connect_popover = false;
-                    this.ui.show_device_search_popover = false;
                     this.ui.device_context_menu = Some(DeviceContextMenuState {
                         device_id: ctx_device_id.clone(),
                         device_name: ctx_device_name.clone(),
@@ -953,7 +898,11 @@ impl DesktopView {
                                                 .min_w_0()
                                                 .text_size(px(typography::SM))
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(theme.text_white)
+                                                .text_color(if device.is_online {
+                                                    theme.text_white
+                                                } else {
+                                                    theme.text_secondary
+                                                })
                                                 .truncate()
                                                 .child(device.name.clone()),
                                         )
@@ -997,102 +946,149 @@ impl DesktopView {
                                             div()
                                                 .size(px(6.0))
                                                 .rounded(px(radius::FULL))
-                                                .bg(dot_color),
+                                                .bg(dot_color)
+                                                .when(device.is_online, |dot| {
+                                                    dot.shadow(theme.glow(dot_color, 7.0, 0.55))
+                                                }),
                                         )
                                         .child(status_summary),
                                 ),
                         ),
                 ),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Button::new(format!("pool-audio-{}", device.id), audio_btn_label)
-                            .variant(if in_mixer {
-                                ButtonVariant::SuccessTinted
-                            } else {
-                                ButtonVariant::Secondary
-                            })
-                            .size(ButtonSize::Sm)
-                            .full_width(true)
-                            .disabled(!device.is_online)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.ui.add_audio_source_by_id(&source_id_for_mix);
-                                cx.notify();
-                            }))
-                            .render(theme),
-                    )
-                    .child(
-                        Button::new(
-                            format!("pool-push-audio-{}", device.id),
-                            if is_pushing_audio {
-                                "停止推流"
-                            } else {
-                                "推送声音"
-                            },
-                        )
-                        .variant(if is_pushing_audio {
-                            ButtonVariant::Danger
-                        } else {
-                            ButtonVariant::Tinted
-                        })
-                        .size(ButtonSize::Sm)
-                        .full_width(true)
-                        .disabled(!device.is_online && !is_pushing_audio)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.audio.is_sending_to(&push_device_id) {
-                                this.audio.stop_sending_to(&push_device_id, &mut this.ui);
-                            } else if let Ok(addr) = push_device_addr.parse() {
-                                this.audio
-                                    .start_sending_to(&push_device_id, addr, &mut this.ui);
-                                if this.ui.show_capture_source_popover
-                                    && this.ui.capture_drawer_progress < 0.99
-                                {
-                                    this.ui.show_capture_source_popover = false;
-                                    this.set_capture_drawer_open(true, cx);
-                                }
-                            }
-                            cx.notify();
-                        }))
-                        .render(theme),
-                    )
-                    .when(device.has_camera, |row| {
-                        let cam_dev_id = id.clone();
-                        row.child(
-                            Button::new(
-                                format!("pool-cam-{}", device.id),
-                                if is_video_active {
-                                    "画面 · 预览中"
+            .when(show_action_row, |card| {
+                card.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Button::new(format!("pool-audio-{}", device.id), audio_btn_label)
+                                .variant(if in_mixer {
+                                    ButtonVariant::SuccessTinted
                                 } else {
-                                    "设为画面"
+                                    ButtonVariant::Secondary
+                                })
+                                .size(ButtonSize::Sm)
+                                .full_width(true)
+                                .disabled(!device.is_online)
+                                .tooltip(Tooltip::state(
+                                    if device.has_camera {
+                                        "设备麦克风混音"
+                                    } else {
+                                        "设备系统混音"
+                                    },
+                                    if !device.is_online {
+                                        "设备离线"
+                                    } else if in_mixer {
+                                        "已加入"
+                                    } else {
+                                        "未加入"
+                                    },
+                                    if !device.is_online {
+                                        TooltipTone::Danger
+                                    } else if in_mixer {
+                                        TooltipTone::Success
+                                    } else {
+                                        TooltipTone::Neutral
+                                    },
+                                ))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.ui.add_audio_source_by_id(&source_id_for_mix);
+                                    cx.notify();
+                                }))
+                                .render(theme),
+                        )
+                        .child(
+                            Button::new(
+                                format!("pool-push-audio-{}", device.id),
+                                if is_pushing_audio {
+                                    "停止推流"
+                                } else {
+                                    "推送声音"
                                 },
                             )
-                            .variant(if is_video_active {
-                                ButtonVariant::Tinted
+                            .variant(if is_pushing_audio {
+                                ButtonVariant::Danger
                             } else {
-                                ButtonVariant::Secondary
+                                ButtonVariant::Tinted
                             })
                             .size(ButtonSize::Sm)
                             .full_width(true)
-                            .disabled(!device.is_online)
+                            .disabled(!device.is_online && !is_pushing_audio)
+                            .tooltip(Tooltip::state(
+                                "推送声音",
+                                if is_pushing_audio {
+                                    "推流中"
+                                } else if !device.is_online {
+                                    "设备离线"
+                                } else {
+                                    "待机"
+                                },
+                                if is_pushing_audio {
+                                    TooltipTone::Success
+                                } else if !device.is_online {
+                                    TooltipTone::Danger
+                                } else {
+                                    TooltipTone::Neutral
+                                },
+                            ))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.selected_device_id = Some(cam_dev_id.clone());
-                                this.ui.inspector_target = InspectorTarget::VideoStage;
+                                if this.audio.is_sending_to(&push_device_id) {
+                                    this.audio.stop_sending_to(&push_device_id, &mut this.ui);
+                                } else if let Ok(addr) = push_device_addr.parse() {
+                                    this.audio.start_sending_to(
+                                        &push_device_id,
+                                        addr,
+                                        &mut this.ui,
+                                    );
+                                    if this.ui.show_capture_source_popover {
+                                        this.ui.show_capture_source_popover = false;
+                                        this.ui.active_sidebar_tab = SidebarTab::AppSources;
+                                        if this.ui.capturable_apps.is_empty() {
+                                            this.refresh_capturable_apps_async(cx);
+                                        }
+                                    }
+                                }
                                 cx.notify();
                             }))
                             .render(theme),
                         )
-                    }),
-            )
+                        .when(device.has_camera, |row| {
+                            let cam_dev_id = id.clone();
+                            row.child(
+                                Button::new(
+                                    format!("pool-cam-{}", device.id),
+                                    if is_video_active {
+                                        "画面 · 预览中"
+                                    } else {
+                                        "设为画面"
+                                    },
+                                )
+                                .variant(if is_video_active {
+                                    ButtonVariant::Tinted
+                                } else {
+                                    ButtonVariant::Secondary
+                                })
+                                .size(ButtonSize::Sm)
+                                .full_width(true)
+                                .disabled(!device.is_online)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.selected_device_id = Some(cam_dev_id.clone());
+                                    this.ui.inspector_target = InspectorTarget::VideoStage;
+                                    cx.notify();
+                                }))
+                                .render(theme),
+                            )
+                        }),
+                )
+            })
             .child(
                 div()
                     .px(px(10.0))
                     .py(px(6.0))
-                    .rounded(px(radius::LG))
-                    .bg(theme.chrome)
+                    .rounded(px(card_inner_radius))
+                    .bg(theme.segmented_track)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1105,12 +1101,20 @@ impl DesktopView {
                             .flex_1()
                             .flex()
                             .items_center()
-                            .gap_1()
-                            .text_color(theme.text_primary)
+                            .gap_1p5()
+                            .text_color(if device.is_online {
+                                theme.text_secondary
+                            } else {
+                                theme.text_muted
+                            })
                             .child(icons::render(
                                 icons::for_transport_badge(&device.transport_badge),
                                 11.0,
-                                theme.cyan_400,
+                                if device.is_online {
+                                    theme.cyan_400
+                                } else {
+                                    theme.text_dim
+                                },
                             ))
                             .child(div().truncate().child(device.connection_label.clone())),
                     )
@@ -1124,13 +1128,66 @@ impl DesktopView {
             )
     }
 
-    /// Side-by-side content for the "添加设备" Popover:
-    /// Left = auto-discovered LAN device list, Right = QR code pairing block.
+    /// Side-by-side content for the "添加与连接设备" Popover:
+    /// Left = auto-discovered LAN device list + inline manual IP connection,
+    /// Right = QR code pairing block.
     pub(crate) fn render_add_device_popover_body(
         &self,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let manual_input_focused =
+            self.ui.focused_input_id.as_deref() == Some("manual-address-input");
+        let manual_connect_card = div()
+            .w_full()
+            .p(px(10.0))
+            .rounded(px(radius::XL))
+            .bg(theme.surface_base)
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                InputGroup::new(
+                    Input::new("manual-address-input", self.ui.manual_address.clone())
+                        .placeholder("192.168.1.105:8899")
+                        .monospace(true)
+                        .focused(manual_input_focused)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.ui.focused_input_id = Some("manual-address-input".into());
+                            cx.notify();
+                        }))
+                        .on_key_down(cx.listener(|this, event, _, cx| {
+                            if apply_key_to_text(&mut this.ui.manual_address, event) {
+                                this.ui.manual_address_error = None;
+                                cx.notify();
+                            }
+                        }))
+                        .on_clear(cx.listener(|this, _, _, cx| {
+                            this.ui.manual_address.clear();
+                            this.ui.manual_address_error = None;
+                            cx.notify();
+                        })),
+                )
+                .label("手动地址直连")
+                .prefix("ws://")
+                .error(self.ui.manual_address_error.clone())
+                .trailing(
+                    Button::new("manual-connect-submit", "连接")
+                        .variant(ButtonVariant::Primary)
+                        .size(ButtonSize::Sm)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.ui.validate_manual_address() {
+                                let addr = this.ui.manual_address.trim().to_string();
+                                this.begin_manual_address_pairing(addr, cx);
+                            } else {
+                                cx.notify();
+                            }
+                        }))
+                        .render(theme),
+                )
+                .render(theme),
+            );
+
         let lan_column =
             div()
                 .flex_1()
@@ -1189,19 +1246,6 @@ impl DesktopView {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.rose_400)
                                     .child(err_text),
-                            )
-                            .child(
-                                Button::new("discovery-error-manual-fallback", "改用手动地址连接")
-                                    .variant(ButtonVariant::Secondary)
-                                    .size(ButtonSize::Xs)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.ui.show_add_device_popover = false;
-                                        this.ui.show_manual_connect_popover = true;
-                                        this.ui.focused_input_id =
-                                            Some("manual-address-input".into());
-                                        cx.notify();
-                                    }))
-                                    .render(theme),
                             ),
                     )
                 })
@@ -1239,23 +1283,7 @@ impl DesktopView {
                                             div()
                                                 .text_size(px(typography::MICRO))
                                                 .text_color(theme.text_dim)
-                                                .child("请确认手机与电脑处于同一 Wi-Fi 或已开启 USB 网络共享，组播受限时可改用手动地址连接。"),
-                                        )
-                                        .child(
-                                            Button::new(
-                                                "discovery-empty-manual-fallback",
-                                                "手动输入地址连接",
-                                            )
-                                            .variant(ButtonVariant::Secondary)
-                                            .size(ButtonSize::Xs)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.ui.show_add_device_popover = false;
-                                                this.ui.show_manual_connect_popover = true;
-                                                this.ui.focused_input_id =
-                                                    Some("manual-address-input".into());
-                                                cx.notify();
-                                            }))
-                                            .render(theme),
+                                                .child("请确认设备处于同一局域网，组播受限时可直接在下方输入 IP 连接。"),
                                         ),
                                 )
                             },
@@ -1401,13 +1429,7 @@ impl DesktopView {
                             .child(notice),
                     )
                 })
-                .child(
-                    div()
-                        .mt_auto()
-                        .text_size(px(typography::MICRO))
-                        .text_color(theme.text_dim)
-                        .child("加入后设备将出现在左侧来源池，不会自动串音。"),
-                );
+                .child(div().mt_auto().child(manual_connect_card));
 
         let qr_column = div()
             .w(px(196.0))
@@ -1936,6 +1958,41 @@ const fn compute_device_online(
         || receiving_video
         || has_remote_snapshot
         || is_manual
+}
+
+/// Renders a subtle fixed-cycle background waveform micro-animation behind an app row
+/// when that application is actively producing audio.
+fn render_app_waveform_backdrop(wave_phase: f32, pid: u32, theme: Theme) -> gpui::Div {
+    const BAR_COUNT: usize = 20;
+    let seed = (pid % 17) as f32 * 0.41;
+    let mut bar_color = theme.emerald_400;
+    bar_color.a = if theme.is_light { 0.13 } else { 0.15 };
+
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(px(radius::XL))
+        .overflow_hidden()
+        .px_3()
+        .py(px(6.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .children((0..BAR_COUNT).map(|i| {
+            let t = i as f32 / (BAR_COUNT - 1) as f32;
+            // Smooth bell-curve envelope tapering near left/right card edges
+            let envelope = (t * std::f32::consts::PI).sin().powf(0.85);
+            let h1 = (wave_phase + i as f32 * 0.58 + seed).sin() * 0.5 + 0.5;
+            let h2 = (wave_phase * 1.65 - i as f32 * 0.37 + seed * 1.3).cos() * 0.5 + 0.5;
+            let amp = (0.18 + 0.82 * (h1 * 0.62 + h2 * 0.38)) * envelope;
+            let bar_height_px = (5.0 + amp * 22.0).clamp(4.0, 27.0);
+
+            div()
+                .w(px(3.0))
+                .h(px(bar_height_px))
+                .rounded(px(radius::FULL))
+                .bg(bar_color)
+        }))
 }
 
 #[cfg(test)]

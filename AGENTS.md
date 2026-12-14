@@ -17,6 +17,6 @@
 
 ## UI 视觉硬约束
 
-桌面 UI 不使用描边、边框、分割线、侧边色条或投影；用完整背景色块划分层级与优先级，包括键盘焦点。修改 UI 时对照 `docs/ui-ux.md` 和 `docs/design-tokens.md`。
+桌面 UI 不使用描边、边框、分割线或侧边色条；以完整背景色块、同心圆角与克制的 Token 化光影（浮层/卡片柔和投影、推子帽与分段滑块微投影、状态灯/活跃电平/主操作极轻外发光）划分层级与优先级，包括键盘焦点。修改 UI 时对照 `docs/ui-ux.md` 和 `docs/design-tokens.md`。
 
 功能图标统一使用 Phosphor Icons 官方资源，默认 `fill` 风格；按 `docs/design-tokens.md` 通过 UI 层集中管理，禁止混用其他图标库或 Emoji。

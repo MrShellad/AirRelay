@@ -109,6 +109,7 @@ impl DesktopView {
                     .max_h_full()
                     .rounded(px(radius::XL))
                     .bg(theme.popover_bg)
+                    .shadow(theme.shadow_floating())
                     .flex()
                     .flex_row()
                     .overflow_hidden()

@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use crate::{
+    components::tooltip::{TOOLTIP_SHOW_DELAY, Tooltip},
     icons::{self, Icon},
     theme::{Theme, radius, sp as px, typography},
 };
@@ -45,6 +46,7 @@ pub struct Button {
     disabled: bool,
     loading: bool,
     full_width: bool,
+    tooltip: Option<Tooltip>,
     on_click: Option<ClickHandler>,
     on_key_activate: Option<KeyActivateHandler>,
 }
@@ -64,6 +66,7 @@ impl Button {
             disabled: false,
             loading: false,
             full_width: false,
+            tooltip: None,
             on_click: None,
             on_key_activate: None,
         }
@@ -85,6 +88,7 @@ impl Button {
             disabled: false,
             loading: false,
             full_width: false,
+            tooltip: None,
             on_click: None,
             on_key_activate: None,
         }
@@ -130,6 +134,11 @@ impl Button {
         self
     }
 
+    pub fn tooltip(mut self, tooltip: Tooltip) -> Self {
+        self.tooltip = Some(tooltip);
+        self
+    }
+
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -148,10 +157,10 @@ impl Button {
         let (bg, fg, hover_bg, hover_fg) = resolve_colors(self.variant, interactive, theme);
 
         let (height, px_pad, text_size, icon_size, corner_radius) = match self.size {
-            ButtonSize::Xs => (22.0, 6.0, typography::MICRO, 11.0, 4.0),
-            ButtonSize::Sm => (28.0, 10.0, typography::XXS, 13.0, radius::MD),
+            ButtonSize::Xs => (24.0, 8.0, typography::MICRO, 11.0, radius::MD),
+            ButtonSize::Sm => (28.0, 10.0, typography::XXS, 13.0, radius::LG),
             ButtonSize::Md => (34.0, 12.0, typography::XS, 14.0, radius::LG),
-            ButtonSize::Icon => (32.0, 0.0, typography::XS, 14.0, radius::LG),
+            ButtonSize::Icon => (32.0, 0.0, typography::XS, 15.0, radius::LG),
         };
 
         let display_icon = if self.loading {
@@ -187,6 +196,15 @@ impl Button {
         }
 
         if interactive {
+            match self.variant {
+                ButtonVariant::Primary => {
+                    el = el.shadow(theme.shadow_accent_button(theme.blue_600));
+                }
+                ButtonVariant::Danger => {
+                    el = el.shadow(theme.shadow_accent_button(theme.rose_500));
+                }
+                _ => {}
+            }
             el = el
                 .focusable()
                 .tab_stop(true)
@@ -223,6 +241,12 @@ impl Button {
             el = el.child(label);
         }
 
+        if let Some(tip) = self.tooltip {
+            el = el
+                .tooltip_show_delay(TOOLTIP_SHOW_DELAY)
+                .tooltip(tip.build(theme));
+        }
+
         el
     }
 }
@@ -233,7 +257,12 @@ fn resolve_colors(
     theme: Theme,
 ) -> (Rgba, Rgba, Rgba, Rgba) {
     if !interactive {
-        return (theme.chrome, theme.text_dim, theme.chrome, theme.text_dim);
+        return (
+            theme.surface_disabled,
+            theme.text_dim,
+            theme.surface_disabled,
+            theme.text_dim,
+        );
     }
     match variant {
         ButtonVariant::Primary => (
@@ -261,7 +290,7 @@ fn resolve_colors(
             theme.text_on_accent,
         ),
         ButtonVariant::Ghost => (
-            theme.chrome,
+            gpui::rgba(0x00000000),
             theme.text_muted,
             theme.surface_hover,
             theme.text_white,

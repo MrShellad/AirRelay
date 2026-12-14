@@ -52,6 +52,7 @@ impl DesktopView {
                     .p_5()
                     .rounded(px(radius::XL))
                     .bg(theme.popover_bg)
+                    .shadow(theme.shadow_floating())
                     .flex()
                     .flex_col()
                     .items_center()

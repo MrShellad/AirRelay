@@ -102,6 +102,7 @@ pub(crate) struct DesktopView {
     pub(crate) sidebar_size: ResizableState,
     pub(crate) inspector_size: ResizableState,
     pub(crate) mixer_height: ResizableState,
+    pub(crate) mixer_scroll_handle: gpui::ScrollHandle,
     pub(crate) active_resize: Option<ActiveResize>,
     pub(crate) active_fader_drag: Option<ActiveFaderDrag>,
     capture_drawer_anim_gen: u64,
@@ -249,13 +250,20 @@ impl DesktopView {
                         };
                     fast_video_tick = view.ui.video_telemetry.active && view.ui.vcam_enabled;
                     view.maybe_schedule_settings_save(cx);
+                    let wave_animating = view.ui.active_sidebar_tab
+                        == view_model::SidebarTab::AppSources
+                        && view.ui.any_app_source_playing();
+                    if wave_animating {
+                        view.ui.wave_phase = (view.ui.wave_phase + 0.32) % TAU;
+                    }
                     if view.ui.is_scanning {
                         view.ui.scan_angle_rad = (view.ui.scan_angle_rad + 0.35) % TAU;
                         cx.notify();
                     } else if view.ui.scan_angle_rad != 0.0 {
                         view.ui.scan_angle_rad = 0.0;
                         cx.notify();
-                    } else if discovery_changed
+                    } else if wave_animating
+                        || discovery_changed
                         || poll.changed
                         || audio_changed
                         || video_changed
@@ -312,6 +320,7 @@ impl DesktopView {
             sidebar_size,
             inspector_size,
             mixer_height,
+            mixer_scroll_handle: gpui::ScrollHandle::new(),
             active_resize: None,
             active_fader_drag: None,
             capture_drawer_anim_gen: 0,
@@ -687,8 +696,6 @@ impl DesktopView {
         self.ui.pending_remove_device = None;
         self.ui.pending_rename_device = None;
         self.ui.show_add_device_popover = false;
-        self.ui.show_manual_connect_popover = false;
-        self.ui.show_device_search_popover = false;
         self.ui.show_capture_source_popover = false;
         self.ui.capture_drawer_progress = 0.0;
         self.ui.show_add_track_popover = false;
@@ -707,7 +714,6 @@ impl DesktopView {
 
     pub(crate) fn begin_device_pairing(&mut self, target: PairingTarget, cx: &mut Context<Self>) {
         self.ui.show_add_device_popover = false;
-        self.ui.show_manual_connect_popover = false;
         self.pairing.begin_pairing(target, &mut self.ui);
         cx.notify();
     }
@@ -725,7 +731,7 @@ impl DesktopView {
             .find(|rec| rec.device_id.as_str() == device_id_str)
             .cloned()
         {
-            self.ui.show_manual_connect_popover = false;
+            self.ui.show_add_device_popover = false;
             self.add_paired_device(&existing);
             cx.notify();
             return;

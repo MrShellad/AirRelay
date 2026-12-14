@@ -4,7 +4,7 @@
 //! Hierarchy is expressed strictly via stepped solid background colors:
 //! `canvas` → `chrome` → `surface_base` → `surface_raised` → `surface_hover` / `surface_selected` / `focus_surface`.
 
-use gpui::{Rems, Rgba, rems, rgb, rgba};
+use gpui::{BoxShadow, Hsla, Rems, Rgba, hsla, point, px as gpui_px, rems, rgb, rgba};
 
 /// Converts a 100%-baseline logical pixel size into `Rems` so it scales uniformly
 /// whenever `window.set_rem_size(gpui::px(16.0 * ui_scale))` changes.
@@ -15,6 +15,8 @@ pub fn sp(base_px: f32) -> Rems {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
+    /// Whether this theme preset is light-mode (scales shadow and ambient glow intensity).
+    pub is_light: bool,
     /// Deepest background for the central workspace and recessed tracks.
     pub canvas: Rgba,
     /// Top toolbar and bottom telemetry bar surface.
@@ -23,12 +25,16 @@ pub struct Theme {
     pub surface_base: Rgba,
     /// Cards, control strips, select fields, and elevated containers.
     pub surface_raised: Rgba,
+    /// Subtle hover tint for elevated cards so nested controls remain clearly separated.
+    pub surface_card_hover: Rgba,
     /// Interactive buttons and controls placed on top of `surface_raised` cards.
     pub surface_control: Rgba,
     /// Hover surface for interactive controls.
     pub surface_hover: Rgba,
-    /// Muted track / inactive switch surface.
+    /// Muted track / offline card / inactive switch surface.
     pub surface_muted: Rgba,
+    /// Faint non-interactive surface for disabled buttons on cards.
+    pub surface_disabled: Rgba,
     /// Recessed track surface for Segmented Controls (`ButtonGroup`) with clear contrast on cards.
     pub segmented_track: Rgba,
     /// Recessed field surface for `Input` boxes placed inside foreground cards.
@@ -196,88 +202,99 @@ impl Theme {
         }
     }
 
-    /// Stepped translucent obsidian palette (Apple-style: elevated foreground brighter than background).
+    /// Stepped neutral obsidian palette inspired by Apple HIG dark materials:
+    /// low-saturation charcoal surfaces for calm hierarchy, reserving saturated hues
+    /// strictly for primary actions and live status semantics.
     pub fn lanlink_dark() -> Self {
         Self {
-            canvas: rgba(0x080a0fa8),
-            chrome: rgba(0x090d14eb),
-            surface_base: rgba(0x121824cc),
-            surface_raised: rgba(0x202b3fe8),
-            surface_control: rgba(0x2c3b55eb),
-            surface_hover: rgba(0x384b6cf2),
-            surface_muted: rgba(0x2c3952e0),
-            segmented_track: rgba(0x0e1420e6),
-            input_bg: rgba(0x111827eb),
-            fader_track: rgba(0x090d16eb),
-            surface_selected: rgba(0x1b3b64eb),
-            popover_bg: rgb(0x161e2e),
-            focus_surface: rgb(0x3b82f6),
-            preview_bg: rgba(0x0e1626d9),
-            preview_silhouette: rgba(0x1e293bcc),
-            text_white: rgb(0xffffff),
+            is_light: false,
+            canvas: rgba(0x0b0c10eb),
+            chrome: rgba(0x101217f5),
+            surface_base: rgba(0x15181ff2),
+            surface_raised: rgba(0x1e222bf5),
+            surface_card_hover: rgba(0x232833f7),
+            surface_control: rgba(0x2a303df5),
+            surface_hover: rgba(0x363d4ef8),
+            surface_muted: rgba(0x232731eb),
+            surface_disabled: rgba(0x191c24eb),
+            segmented_track: rgba(0x11131af0),
+            input_bg: rgba(0x11131af2),
+            fader_track: rgba(0x0d0f14f5),
+            surface_selected: rgba(0x243044f7),
+            popover_bg: rgb(0x1a1e26),
+            focus_surface: rgb(0x2f7cf6),
+            preview_bg: rgba(0x0d0f14eb),
+            preview_silhouette: rgba(0x1c2029d9),
+            text_white: rgb(0xf8fafc),
             text_on_accent: rgb(0xffffff),
-            text_primary: rgb(0xe2e8f0),
-            text_secondary: rgb(0xcbd5e1),
-            text_muted: rgb(0x94a3b8),
-            text_dim: rgb(0x64748b),
+            text_primary: rgb(0xe5e9f0),
+            text_secondary: rgb(0xb4bcc9),
+            text_muted: rgb(0x8891a0),
+            text_dim: rgb(0x5c6473),
             blue_600: rgb(0x2563eb),
             blue_500: rgb(0x3b82f6),
             blue_400: rgb(0x60a5fa),
             blue_300: rgb(0x93c5fd),
             cyan_600: rgb(0x0891b2),
-            cyan_400: rgb(0x22d3ee),
-            cyan_300: rgb(0x67e8f9),
+            cyan_400: rgb(0x38bdf8),
+            cyan_300: rgb(0x7dd3fc),
             emerald_600: rgb(0x059669),
             emerald_500: rgb(0x10b981),
             emerald_400: rgb(0x34d399),
             amber_400: rgb(0xfbbf24),
             rose_500: rgb(0xf43f5e),
             rose_400: rgb(0xfb7185),
-            blue_tint_bg: rgba(0x2563eb30),
-            cyan_tint_bg: rgba(0x06b6d428),
+            blue_tint_bg: rgba(0x3b82f62b),
+            cyan_tint_bg: rgba(0x38bdf824),
             emerald_tint_bg: rgba(0x10b98126),
-            rose_tint_bg: rgba(0xf43f5e2c),
-            overlay_bg: rgba(0x080a0fcc),
-            modal_backdrop: rgba(0x000000bf),
+            rose_tint_bg: rgba(0xf43f5e29),
+            overlay_bg: rgba(0x101217e0),
+            modal_backdrop: rgba(0x000000c2),
             grid_line: rgba(0xffffff1a),
         }
     }
 
-    /// Deep midnight navy palette with strictly brighter elevated foreground cards.
+    /// Refined midnight slate palette: subtle cool navy undertone with clean luminance steps.
     pub fn midnight_slate() -> Self {
         Self {
-            canvas: rgba(0x060b16b8),
-            chrome: rgba(0x070e1ceb),
-            surface_base: rgba(0x0f1b30d9),
-            surface_raised: rgba(0x1b2e4feb),
-            surface_control: rgba(0x263f6aef),
-            surface_hover: rgba(0x325185f5),
-            surface_muted: rgba(0x1f3352e6),
-            segmented_track: rgba(0x0a1324eb),
-            input_bg: rgba(0x0d182beb),
-            fader_track: rgba(0x060c1aeb),
-            surface_selected: rgba(0x1d4ed852),
-            popover_bg: rgb(0x122038),
+            canvas: rgba(0x090e18eb),
+            chrome: rgba(0x0d1422f5),
+            surface_base: rgba(0x121b2cf2),
+            surface_raised: rgba(0x1a263cf5),
+            surface_card_hover: rgba(0x1f2d47f7),
+            surface_control: rgba(0x263754f5),
+            surface_hover: rgba(0x314569f8),
+            surface_muted: rgba(0x1d293feb),
+            surface_disabled: rgba(0x151f33eb),
+            segmented_track: rgba(0x0c1320f0),
+            input_bg: rgba(0x0e1625f2),
+            fader_track: rgba(0x090f1af5),
+            surface_selected: rgba(0x1f365cf7),
+            popover_bg: rgb(0x152034),
             ..Self::lanlink_dark()
         }
     }
 
     /// Apple HIG-inspired light palette: soft cool-gray background layers with pure-white
-    /// elevated foreground cards (`surface_raised` strictly brighter than `surface_base`/`popover_bg`).
+    /// elevated foreground cards (`surface_raised` strictly brighter than `surface_base`/`popover_bg`)
+    /// and cleanly separated hover/disabled states so nested controls never blend into cards.
     pub fn studio_light() -> Self {
         Self {
+            is_light: true,
             canvas: rgba(0xdce3edf2),
             chrome: rgba(0xf8fafdff),
             surface_base: rgba(0xedf1f7fa),
             surface_raised: rgba(0xffffffff),
-            surface_control: rgba(0xe8eef6ff),
-            surface_hover: rgba(0xdbe4f0ff),
-            surface_muted: rgba(0xcbd5e1ff),
-            segmented_track: rgba(0xe2e8f2ff),
+            surface_card_hover: rgba(0xf6f9fdff),
+            surface_control: rgba(0xe5ecf6ff),
+            surface_hover: rgba(0xd0dcebff),
+            surface_muted: rgba(0xe1e7f0ff),
+            surface_disabled: rgba(0xf1f4f9ff),
+            segmented_track: rgba(0xd6dfecff),
             input_bg: rgba(0xf2f5faff),
             fader_track: rgba(0xc2cde0ff),
-            surface_selected: rgba(0xdbeafeff),
-            popover_bg: rgb(0xf0f3f9),
+            surface_selected: rgba(0xe4effeff),
+            popover_bg: rgb(0xf4f7fc),
             focus_surface: rgb(0x2563eb),
             preview_bg: rgba(0xd8e0edf5),
             preview_silhouette: rgba(0xc2cde0f0),
@@ -286,7 +303,7 @@ impl Theme {
             text_primary: rgb(0x1e293b),
             text_secondary: rgb(0x334155),
             text_muted: rgb(0x526075),
-            text_dim: rgb(0x7c8aa0),
+            text_dim: rgb(0x8a97ab),
             blue_600: rgb(0x2563eb),
             blue_500: rgb(0x1d4ed8),
             blue_400: rgb(0x1d4ed8),
@@ -309,6 +326,134 @@ impl Theme {
             grid_line: rgba(0x0f172a18),
         }
     }
+
+    /// Active thumb surface for segmented `ButtonGroup` controls:
+    /// pure white elevated pill in light mode, raised control slab in dark mode.
+    pub fn segmented_active(&self) -> Rgba {
+        if self.is_light {
+            self.surface_raised
+        } else {
+            self.surface_control
+        }
+    }
+
+    /// Soft two-layer elevation shadow for floating surfaces (Popovers, Modals, Menus).
+    pub fn shadow_floating(&self) -> Vec<BoxShadow> {
+        let (key_alpha, ambient_alpha, tint) = if self.is_light {
+            (0.14, 0.06, (0.61, 0.45, 0.11))
+        } else {
+            (0.46, 0.24, (0.0, 0.0, 0.0))
+        };
+        vec![
+            BoxShadow {
+                color: hsla(tint.0, tint.1, tint.2, key_alpha),
+                offset: point(gpui_px(0.0), gpui_px(14.0)),
+                blur_radius: gpui_px(32.0),
+                spread_radius: gpui_px(0.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: hsla(tint.0, tint.1, tint.2, ambient_alpha),
+                offset: point(gpui_px(0.0), gpui_px(3.0)),
+                blur_radius: gpui_px(10.0),
+                spread_radius: gpui_px(0.0),
+                inset: false,
+            },
+        ]
+    }
+
+    /// Subtle grounding shadow for elevated borderless cards (device cards, mixer strips).
+    pub fn shadow_card(&self) -> Vec<BoxShadow> {
+        let (alpha, blur, y) = if self.is_light {
+            (0.07, 10.0, 3.0)
+        } else {
+            (0.24, 14.0, 4.0)
+        };
+        vec![BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, alpha),
+            offset: point(gpui_px(0.0), gpui_px(y)),
+            blur_radius: gpui_px(blur),
+            spread_radius: gpui_px(0.0),
+            inset: false,
+        }]
+    }
+
+    /// Elevated card shadow paired with an ultra-subtle blue ambient halo for selected cards/tracks.
+    pub fn shadow_card_selected(&self) -> Vec<BoxShadow> {
+        let mut shadows = self.shadow_card();
+        let glow_alpha = if self.is_light { 0.14 } else { 0.20 };
+        let mut halo: Hsla = self.blue_500.into();
+        halo.a = glow_alpha;
+        shadows.push(BoxShadow {
+            color: halo,
+            offset: point(gpui_px(0.0), gpui_px(0.0)),
+            blur_radius: gpui_px(14.0),
+            spread_radius: gpui_px(0.0),
+            inset: false,
+        });
+        shadows
+    }
+
+    /// Crisp tactile lift shadow for active segmented thumbs and small physical controls.
+    pub fn shadow_control(&self) -> Vec<BoxShadow> {
+        let alpha = if self.is_light { 0.14 } else { 0.42 };
+        vec![BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, alpha),
+            offset: point(gpui_px(0.0), gpui_px(2.0)),
+            blur_radius: gpui_px(6.0),
+            spread_radius: gpui_px(0.0),
+            inset: false,
+        }]
+    }
+
+    /// Sculpted console fader cap shadow with optional subtle ambient glow when unmuted.
+    pub fn shadow_fader_cap(&self, active: bool) -> Vec<BoxShadow> {
+        let mut shadows = self.shadow_control();
+        if active {
+            let mut halo: Hsla = self.blue_400.into();
+            halo.a = if self.is_light { 0.14 } else { 0.24 };
+            shadows.push(BoxShadow {
+                color: halo,
+                offset: point(gpui_px(0.0), gpui_px(0.0)),
+                blur_radius: gpui_px(8.0),
+                spread_radius: gpui_px(0.0),
+                inset: false,
+            });
+        }
+        shadows
+    }
+
+    /// Restrained semantic outer glow for live status LEDs and active VU meter bars.
+    pub fn glow(&self, color: Rgba, blur_px: f32, dark_alpha: f32) -> Vec<BoxShadow> {
+        let mut halo: Hsla = color.into();
+        halo.a = if self.is_light {
+            dark_alpha * 0.45
+        } else {
+            dark_alpha
+        };
+        vec![BoxShadow {
+            color: halo,
+            offset: point(gpui_px(0.0), gpui_px(0.0)),
+            blur_radius: gpui_px(blur_px),
+            spread_radius: gpui_px(0.0),
+            inset: false,
+        }]
+    }
+
+    /// Subtle elevation + ambient accent glow for primary / danger action buttons.
+    pub fn shadow_accent_button(&self, color: Rgba) -> Vec<BoxShadow> {
+        let mut shadows = self.shadow_control();
+        let mut halo: Hsla = color.into();
+        halo.a = if self.is_light { 0.16 } else { 0.26 };
+        shadows.push(BoxShadow {
+            color: halo,
+            offset: point(gpui_px(0.0), gpui_px(0.0)),
+            blur_radius: gpui_px(10.0),
+            spread_radius: gpui_px(0.0),
+            inset: false,
+        });
+        shadows
+    }
 }
 
 pub mod typography {
@@ -323,7 +468,7 @@ pub mod typography {
 }
 
 pub mod layout {
-    pub const TOOLBAR_HEIGHT: f32 = 44.0;
+    pub const TOOLBAR_HEIGHT: f32 = 48.0;
     pub const STATUS_HEIGHT: f32 = 34.0;
     pub const SIDEBAR_MIN_WIDTH: f32 = 296.0;
     pub const SIDEBAR_WIDTH: f32 = 312.0;
@@ -343,9 +488,18 @@ pub mod layout {
 
 #[allow(dead_code, reason = "complete corner radius token scale")]
 pub mod radius {
+    pub const SM: f32 = 5.0;
     pub const MD: f32 = 6.0;
     pub const LG: f32 = 8.0;
-    pub const XL: f32 = 12.0;
-    pub const XXL: f32 = 16.0;
+    pub const XL: f32 = 14.0;
+    pub const XXL: f32 = 18.0;
     pub const FULL: f32 = 999.0;
+
+    /// Apple HIG concentric corner radius: `inner = max(outer - inset, 4.0)` so nested controls
+    /// and badges share the same visual center of curvature as their parent card.
+    #[inline]
+    pub const fn concentric(outer: f32, inset: f32) -> f32 {
+        let inner = outer - inset;
+        if inner > 4.0 { inner } else { 4.0 }
+    }
 }

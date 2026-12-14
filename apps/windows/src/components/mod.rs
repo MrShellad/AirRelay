@@ -12,3 +12,4 @@ pub mod popover;
 pub mod resizable;
 pub mod select;
 pub mod switch;
+pub mod tooltip;

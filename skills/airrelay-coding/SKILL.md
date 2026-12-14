@@ -9,7 +9,7 @@ Before changing or reviewing code, read [coding-standards.md](../../docs/coding-
 
 **Explicitly remind and check decoupling on every code task:** UI → application orchestration → core → protocol; platform and virtual-device integrations implement core-defined ports. Identify any cross-layer dependency, cycle, blocking media callback, or direct UI-to-platform shortcut before accepting the design.
 
-For UI work, do not add strokes, borders, divider lines, edge strips, or shadows. Use full surface colors for hierarchy, priority, selection, hover, and keyboard focus; preserve readable text and accessible state labels. Follow the UI/UX and token documents for details.
+For UI work, do not add strokes, borders, divider lines, or edge strips. Use full surface colors, concentric corner radii, and restrained token-driven lighting (soft elevation shadows for floating surfaces/cards/fader caps and subtle ambient glow for active meters, status dots, and primary actions) for hierarchy, priority, selection, hover, and keyboard focus; preserve readable text and accessible state labels. Follow the UI/UX and token documents for details.
 
 Use official Phosphor Icons assets for functional UI icons, with `fill` as the default weight. Centralize icon names, sizes, colors, and asset versions in the UI layer; do not mix icon libraries or place icons in core, protocol, or real-time media code.
 

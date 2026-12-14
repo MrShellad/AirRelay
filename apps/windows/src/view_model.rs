@@ -129,6 +129,15 @@ impl ChannelMode {
 }
 
 /// Active tab at the top of the central audio mixer.
+/// Active tab in the left sidebar segmented control.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SidebarTab {
+    #[default]
+    Devices,
+    AppSources,
+}
+
+/// Active tab in the central mixer panel.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum MixerTab {
     #[default]
@@ -463,19 +472,18 @@ pub struct MediaUiState {
     pub video_listen_port: u16,
     pub latency_ping_status: LatencyPingStatus,
     pub test_tone_active: bool,
-    pub show_manual_connect_popover: bool,
-    pub show_device_search_popover: bool,
     pub show_add_track_popover: bool,
     pub is_scanning: bool,
     pub scan_angle_rad: f32,
+    pub wave_phase: f32,
     pub show_camera_drawer: bool,
     pub open_select_id: Option<String>,
-    pub device_filter: String,
     pub manual_address: String,
     pub manual_address_error: Option<String>,
     pub focused_input_id: Option<String>,
     pub audio_sources: Vec<AudioSourceEntry>,
     pub mixer_tracks: Vec<MixerTrack>,
+    pub active_sidebar_tab: SidebarTab,
     pub active_mixer_tab: MixerTab,
     pub hovered_mixer_track_id: Option<String>,
     pub default_preset_gain: u8,
@@ -558,19 +566,18 @@ impl Default for MediaUiState {
             ),
             latency_ping_status: LatencyPingStatus::Idle,
             test_tone_active: false,
-            show_manual_connect_popover: false,
-            show_device_search_popover: false,
             show_add_track_popover: false,
             is_scanning: false,
             scan_angle_rad: 0.0,
+            wave_phase: 0.0,
             show_camera_drawer: false,
             open_select_id: None,
-            device_filter: String::new(),
             manual_address: String::new(),
             manual_address_error: None,
             focused_input_id: None,
             audio_sources: Vec::new(),
             mixer_tracks: Vec::new(),
+            active_sidebar_tab: SidebarTab::Devices,
             active_mixer_tab: MixerTab::Devices,
             hovered_mixer_track_id: None,
             default_preset_gain: DEFAULT_PRESET_VOLUME_GAIN,
@@ -717,6 +724,25 @@ impl MediaUiState {
 
     pub fn any_solo(&self) -> bool {
         self.mixer_tracks.iter().any(|t| t.solo)
+    }
+
+    /// Returns `true` when the captured application track for `pid` currently has audible signal.
+    pub fn is_app_pid_playing(&self, pid: u32) -> bool {
+        let source_id = format!("app-{pid}");
+        self.track(&source_id).is_some_and(|track| {
+            let (l, r) = self.effective_track_levels(track);
+            l.max(r) > 0.008
+        })
+    }
+
+    /// Returns `true` if any captured application audio track currently has audible signal.
+    pub fn any_app_source_playing(&self) -> bool {
+        self.mixer_tracks.iter().any(|track| {
+            track.kind == AudioSourceKind::DesktopLoopback && {
+                let (l, r) = self.effective_track_levels(track);
+                l.max(r) > 0.008
+            }
+        })
     }
 
     pub fn effective_track_levels(&self, track: &MixerTrack) -> (f32, f32) {

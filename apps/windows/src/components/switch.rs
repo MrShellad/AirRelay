@@ -69,16 +69,18 @@ impl Switch {
         let interactive = !self.disabled && !self.loading;
         let on_color = self.active_bg.unwrap_or(theme.emerald_600);
         let track_bg = if !interactive {
-            theme.chrome
+            theme.surface_disabled
         } else if self.checked {
             on_color
         } else {
-            theme.surface_muted
+            theme.segmented_track
         };
-        let knob_bg = if interactive {
+        let knob_bg = if !interactive {
+            theme.text_dim
+        } else if self.checked || theme.is_light {
             theme.text_on_accent
         } else {
-            theme.text_dim
+            theme.text_muted
         };
         let state_text = if self.loading {
             "切换中"
@@ -95,14 +97,23 @@ impl Switch {
             .role(Role::Switch)
             .aria_label(format!("{}：{}", self.aria_label, state_text))
             .w(px(40.0))
-            .h(px(20.0))
+            .h(px(22.0))
             .p(px(3.0))
             .rounded(px(radius::FULL))
             .bg(track_bg)
+            .when(interactive && self.checked, |el| {
+                el.shadow(theme.glow(on_color, 8.0, 0.38))
+            })
             .flex()
             .items_center()
             .when(self.checked, |el| el.justify_end())
-            .child(div().size(px(14.0)).rounded(px(radius::FULL)).bg(knob_bg));
+            .child(
+                div()
+                    .size(px(16.0))
+                    .rounded(px(radius::FULL))
+                    .bg(knob_bg)
+                    .when(interactive, |knob| knob.shadow(theme.shadow_control())),
+            );
 
         if interactive {
             track = track
