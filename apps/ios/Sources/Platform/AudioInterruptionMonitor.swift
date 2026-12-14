@@ -4,7 +4,11 @@ import Foundation
 
 /// Platform-layer observer that detects cellular/VoIP calls (`CallKit.CXCallObserver`),
 /// `AVAudioSession` interruptions (phone, FaceTime, WeChat/QQ voice, Siri, alarms),
-/// secondary audio silence hints, and media-service resets.
+/// and media-service resets.
+///
+/// Note: Intentionally does NOT pause on `silenceSecondaryAudioHintNotification`, because iOS
+/// fires that hint whenever the user opens normal media/game apps in the foreground while
+/// AirRelay runs in the background with `.mixWithOthers`.
 ///
 /// Decoupling rule:
 /// - Lives strictly in `Platform` and owns no streaming state or UI logic.
@@ -13,17 +17,15 @@ import Foundation
 final class AudioInterruptionMonitor: NSObject, CXCallObserverDelegate {
     private let callObserver = CXCallObserver()
     private var interruptionObserver: NSObjectProtocol?
-    private var secondarySilenceObserver: NSObjectProtocol?
     private var mediaResetObserver: NSObjectProtocol?
 
     private var isAudioSessionInterrupted = false
     private var hasActiveCall = false
-    private var isSecondaryAudioSilenced = false
     private var wasYielding = false
     private var isStarted = false
 
     var isYielding: Bool {
-        isAudioSessionInterrupted || hasActiveCall || isSecondaryAudioSilenced
+        isAudioSessionInterrupted || hasActiveCall
     }
 
     var onYieldBegan: ((String) -> Void)?
@@ -53,14 +55,6 @@ final class AudioInterruptionMonitor: NSObject, CXCallObserverDelegate {
             self?.handleAudioInterruption(notification)
         }
 
-        secondarySilenceObserver = center.addObserver(
-            forName: AVAudioSession.silenceSecondaryAudioHintNotification,
-            object: session,
-            queue: .main
-        ) { [weak self] notification in
-            self?.handleSecondaryAudioSilence(notification)
-        }
-
         mediaResetObserver = center.addObserver(
             forName: AVAudioSession.mediaServicesWereResetNotification,
             object: session,
@@ -68,7 +62,6 @@ final class AudioInterruptionMonitor: NSObject, CXCallObserverDelegate {
         ) { [weak self] _ in
             guard let self else { return }
             self.isAudioSessionInterrupted = false
-            self.isSecondaryAudioSilenced = false
             self.wasYielding = self.isYielding
             self.onMediaServicesReset?()
         }
@@ -83,10 +76,6 @@ final class AudioInterruptionMonitor: NSObject, CXCallObserverDelegate {
             center.removeObserver(interruptionObserver)
             self.interruptionObserver = nil
         }
-        if let secondarySilenceObserver {
-            center.removeObserver(secondarySilenceObserver)
-            self.secondarySilenceObserver = nil
-        }
         if let mediaResetObserver {
             center.removeObserver(mediaResetObserver)
             self.mediaResetObserver = nil
@@ -94,7 +83,6 @@ final class AudioInterruptionMonitor: NSObject, CXCallObserverDelegate {
         callObserver.setDelegate(nil, queue: nil)
         isAudioSessionInterrupted = false
         hasActiveCall = false
-        isSecondaryAudioSilenced = false
         wasYielding = false
     }
 
@@ -124,25 +112,6 @@ final class AudioInterruptionMonitor: NSObject, CXCallObserverDelegate {
             isAudioSessionInterrupted = false
             // Refresh CallKit state in case a call ended simultaneously with interruption end.
             hasActiveCall = callObserver.calls.contains(where: { !$0.hasEnded })
-            evaluateYieldTransition(reason: "")
-        @unknown default:
-            break
-        }
-    }
-
-    private func handleSecondaryAudioSilence(_ notification: Notification) {
-        guard let userInfo = notification.userInfo,
-              let rawType = userInfo[AVAudioSessionSilenceSecondaryAudioHintTypeKey] as? UInt,
-              let hint = AVAudioSession.SilenceSecondaryAudioHintType(rawValue: rawType) else {
-            return
-        }
-
-        switch hint {
-        case .begin:
-            isSecondaryAudioSilenced = true
-            evaluateYieldTransition(reason: "其他应用正在独占语音或播报，已自动避让暂停")
-        case .end:
-            isSecondaryAudioSilenced = false
             evaluateYieldTransition(reason: "")
         @unknown default:
             break

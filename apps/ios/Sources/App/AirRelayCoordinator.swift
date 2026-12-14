@@ -290,6 +290,14 @@ final class AirRelayCoordinator: ObservableObject {
         )
     }
 
+    /// True when the CoreAudio output unit should run — either for PC audio playback OR as a
+    /// silent `.playback + .mixWithOthers` background keep-alive while RelayKit broadcast is active
+    /// (prevents iOS from suspending the main app after ~3s in background).
+    private var needsAudioOutputUnitRunning: Bool {
+        guard isSessionActive && !isPausedByInterruption else { return false }
+        return playbackEnabled || (videoEnabled && videoSourceMode.usesReplayKitBroadcast)
+    }
+
     var formattedIdleCountdown: String? {
         guard let sec = idleCountdownSeconds else { return nil }
         let mins = sec / 60
@@ -621,18 +629,18 @@ final class AirRelayCoordinator: ObservableObject {
             }
         }
 
-        // PC audio receiving is strictly gated by the master streaming switch and interruption pause.
-        let wantPlaybackActive = isSessionActive && !isPausedByInterruption && playbackEnabled
+        // PC audio receiving and silent ReplayKit background keep-alive share the output unit.
+        let wantOutputUnit = needsAudioOutputUnitRunning
         if !isPlaybackTransitioning {
             if next.receiving.muted != playbackMuted {
                 playbackMuted = next.receiving.muted
                 UserDefaults.standard.set(next.receiving.muted, forKey: DefaultsKey.playbackMuted)
             }
-            if (!isSessionActive || isPausedByInterruption) && next.receiving.enabled {
+            if (!isSessionActive || isPausedByInterruption || !playbackEnabled) && next.receiving.enabled {
                 bridge.setPlaybackEnabled(false)
             }
-            if wantPlaybackActive != audioPlayback.isRunning {
-                syncPlaybackEngineAsync(wantEnabled: wantPlaybackActive, bridge: bridge)
+            if wantOutputUnit != audioPlayback.isRunning {
+                syncPlaybackEngineAsync(wantEnabled: wantOutputUnit, bridge: bridge)
             }
         }
 
@@ -733,18 +741,21 @@ final class AirRelayCoordinator: ObservableObject {
 
         if playbackEnabled {
             bridge.setPlaybackEnabled(true)
-            syncPlaybackEngineAsync(wantEnabled: true, bridge: bridge)
         } else {
             bridge.setPlaybackEnabled(false)
-            if audioPlayback.isRunning {
-                syncPlaybackEngineAsync(wantEnabled: false, bridge: bridge)
-            }
         }
 
         if videoEnabled {
             startVideoChannel(to: deviceId)
         } else {
             stopVideoChannelOnly()
+        }
+
+        let wantOutputUnit = needsAudioOutputUnitRunning
+        if wantOutputUnit {
+            syncPlaybackEngineAsync(wantEnabled: true, bridge: bridge)
+        } else if audioPlayback.isRunning {
+            syncPlaybackEngineAsync(wantEnabled: false, bridge: bridge)
         }
 
         if micEnabled {
@@ -1177,7 +1188,7 @@ final class AirRelayCoordinator: ObservableObject {
             appendLog("正在开启接收电脑音频播放...")
         } else {
             bridge?.setPlaybackEnabled(false)
-            if let bridge {
+            if let bridge, !needsAudioOutputUnitRunning {
                 syncPlaybackEngineAsync(wantEnabled: false, bridge: bridge)
             }
             appendLog("已关闭接收电脑音频（串流保持开启，随时可重新启用）")
@@ -1411,6 +1422,9 @@ final class AirRelayCoordinator: ObservableObject {
             isVideoStreaming = true
             syncOutboundAudioTransportIfNeeded(targetId: deviceId)
             syncBroadcastAudioForwardingFlag()
+            if let bridge, !audioPlayback.isRunning {
+                syncPlaybackEngineAsync(wantEnabled: true, bridge: bridge)
+            }
             if !isBroadcastReceiving {
                 triggerSystemBroadcastSheet()
             }
@@ -1428,10 +1442,13 @@ final class AirRelayCoordinator: ObservableObject {
             isVideoStreaming = true
             syncOutboundAudioTransportIfNeeded(targetId: deviceId)
             syncBroadcastAudioForwardingFlag()
+            if let bridge, !audioPlayback.isRunning {
+                syncPlaybackEngineAsync(wantEnabled: true, bridge: bridge)
+            }
             if !isBroadcastReceiving {
                 triggerSystemBroadcastSheet()
             }
-            appendLog("已弹出系统录屏权限以仅采集系统声音（已跳过视频编码）")
+            appendLog("已弹出系统录屏权限以仅采集系统声音（已跳过视频编码并启动后台保活）")
         }
     }
 
@@ -1451,6 +1468,9 @@ final class AirRelayCoordinator: ObservableObject {
             cameraCapture.stopPreview()
         }
         syncOutboundAudioTransportIfNeeded(targetId: selectedTargetDevice?.deviceId)
+        if let bridge, !needsAudioOutputUnitRunning && audioPlayback.isRunning {
+            syncPlaybackEngineAsync(wantEnabled: false, bridge: bridge)
+        }
         videoTelemetry = .idle
         isBroadcastReceiving = false
     }
@@ -1581,15 +1601,21 @@ final class AirRelayCoordinator: ObservableObject {
                 self.refreshActiveOutputRoute()
                 if let errorMessage {
                     self.bannerError = errorMessage
-                    self.playbackEnabled = false
-                    UserDefaults.standard.set(false, forKey: DefaultsKey.playbackEnabled)
+                    if self.playbackEnabled {
+                        self.playbackEnabled = false
+                        UserDefaults.standard.set(false, forKey: DefaultsKey.playbackEnabled)
+                    }
                     bridge.setPlaybackEnabled(false)
-                    self.appendLog("启动 PC 音频播放失败：\(errorMessage)", isWarning: true)
+                    self.appendLog("启动音频输出单元失败：\(errorMessage)", isWarning: true)
                 } else if wantEnabled {
                     let modeTag = sessionProfile == .mediaPlayback ? "全功率立体声" : "双向低延迟"
-                    self.appendLog("PC 音频播放已就绪（\(modeTag) · \(self.activeOutputDeviceName)，耗时 \(elapsedMs) ms）")
+                    if self.playbackEnabled {
+                        self.appendLog("PC 音频播放已就绪（\(modeTag) · \(self.activeOutputDeviceName)，耗时 \(elapsedMs) ms）")
+                    } else {
+                        self.appendLog("后台音频保活已启动（\(modeTag) 静音混音，防止切后台挂起）")
+                    }
                 } else {
-                    self.appendLog("PC 音频播放已停止")
+                    self.appendLog("音频输出单元已停止")
                 }
 
                 // Reconcile if user toggled or switched session profile while the previous transition was in flight.
