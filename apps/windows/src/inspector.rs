@@ -892,7 +892,6 @@ impl DesktopView {
             self.ui.is_receiving_audio_from(&dev_id) || self.ui.is_streaming_to(&dev_id);
         panel = panel.child(self.render_remote_telemetry_card(is_this_peer_streaming, theme, cx));
 
-        // 2.8 Remote Mobile Microphone Enable & Input Selection
         let is_mobile_peer = matches!(
             dev_kind,
             relay_protocol::discovery::DeviceKind::AppleIos
@@ -901,123 +900,6 @@ impl DesktopView {
         let remote_input_devices = snapshot
             .map(|s| s.input_devices.clone())
             .unwrap_or_default();
-        if is_mobile_peer || !remote_input_devices.is_empty() {
-            let remote_mic_on = snapshot.map(|s| s.mic_enabled).unwrap_or(false)
-                || self.ui.is_receiving_audio_from(&dev_id);
-            let selected_input_id = snapshot.and_then(|s| s.selected_input_device_id.clone());
-            let input_select_id = "select-remote-input-device";
-            let input_open = self.ui.open_select_id.as_deref() == Some(input_select_id);
-            let input_trigger = selected_input_id
-                .as_deref()
-                .and_then(|id| {
-                    remote_input_devices
-                        .iter()
-                        .find(|d| d.id == id)
-                        .map(|d| d.name.clone())
-                })
-                .unwrap_or_else(|| {
-                    if remote_input_devices.is_empty() {
-                        "默认麦克风（点击右上角「同步」刷新）".into()
-                    } else {
-                        "跟随设备默认麦克风".into()
-                    }
-                });
-
-            let mut input_options: Vec<SelectOption> = Vec::new();
-            let default_input_addr = dev_addr_str.clone();
-            let default_input_dev_id = dev_id.clone();
-            input_options.push(
-                SelectOption::new("remote-in-default", "跟随设备默认麦克风")
-                    .selected(selected_input_id.is_none())
-                    .on_select(cx.listener(move |this, _, _, cx| {
-                        if let Some(snap) =
-                            this.ui.remote_peer_states.get_mut(&default_input_dev_id)
-                        {
-                            snap.selected_input_device_id = None;
-                        }
-                        if let Ok(addr) = default_input_addr.parse() {
-                            this.audio.set_remote_input_device(addr, None);
-                        }
-                        this.ui.open_select_id = None;
-                        cx.notify();
-                    })),
-            );
-            for (idx, mic) in remote_input_devices.iter().enumerate() {
-                let opt_id = mic.id.clone();
-                let opt_addr = dev_addr_str.clone();
-                let opt_dev_id = dev_id.clone();
-                let tag = if mic.is_default { " [默认]" } else { "" };
-                input_options.push(
-                    SelectOption::new(format!("remote-in-{idx}"), format!("{}{tag}", mic.name))
-                        .selected(selected_input_id.as_deref() == Some(mic.id.as_str()))
-                        .on_select(cx.listener(move |this, _, _, cx| {
-                            if let Some(snap) = this.ui.remote_peer_states.get_mut(&opt_dev_id) {
-                                snap.selected_input_device_id = Some(opt_id.clone());
-                            }
-                            if let Ok(addr) = opt_addr.parse() {
-                                this.audio
-                                    .set_remote_input_device(addr, Some(opt_id.clone()));
-                            }
-                            this.ui.open_select_id = None;
-                            cx.notify();
-                        })),
-                );
-            }
-
-            let mic_toggle_id = dev_id.clone();
-            let mic_toggle_addr = dev_addr_str.clone();
-            panel = panel.child(
-                div()
-                    .w_full()
-                    .p_3()
-                    .rounded(px(radius::XL))
-                    .bg(theme.surface_raised)
-                    .flex()
-                    .flex_col()
-                    .gap_2p5()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(section_header(Icon::DeviceMobile, "移动设备麦克风", theme))
-                            .child(
-                                Switch::new(
-                                    "remote-mobile-mic-switch",
-                                    "启用移动设备麦克风",
-                                    remote_mic_on,
-                                )
-                                .disabled(!dev_online || !remote_allowed)
-                                .on_toggle(cx.listener(move |this, _, _, cx| {
-                                    if let Ok(addr) = mic_toggle_addr.parse() {
-                                        this.audio.set_remote_mic_enabled(
-                                            &mic_toggle_id,
-                                            addr,
-                                            !remote_mic_on,
-                                            &mut this.ui,
-                                        );
-                                    }
-                                    cx.notify();
-                                }))
-                                .render(theme),
-                            ),
-                    )
-                    .child(
-                        Select::new(input_select_id, input_trigger)
-                            .label("麦克风输入设备")
-                            .open(input_open)
-                            .on_toggle(cx.listener(move |this, _, _, cx| {
-                                if dev_online && remote_allowed {
-                                    this.ui.toggle_select(input_select_id);
-                                    cx.notify();
-                                }
-                            }))
-                            .options(input_options)
-                            .render(theme),
-                    ),
-            );
-        }
 
         // 3. Output Speaker Controls (only when acting as OutputSpeaker or Duplex)
         if active_role.wants_peer_play() {
@@ -1147,8 +1029,127 @@ impl DesktopView {
             );
         }
 
-        // 4. Remote Input Sources + Remote Streaming Quality (when acting as InputSource or Duplex)
+        // 4. Remote Input Sources + Remote Streaming Quality (only when acting as InputSource or Duplex)
         if active_role.wants_peer_send() {
+            if is_mobile_peer || !remote_input_devices.is_empty() {
+                let remote_mic_on = snapshot.map(|s| s.mic_enabled).unwrap_or(false)
+                    || self.ui.is_receiving_audio_from(&dev_id);
+                let selected_input_id = snapshot.and_then(|s| s.selected_input_device_id.clone());
+                let input_select_id = "select-remote-input-device";
+                let input_open = self.ui.open_select_id.as_deref() == Some(input_select_id);
+                let input_trigger = selected_input_id
+                    .as_deref()
+                    .and_then(|id| {
+                        remote_input_devices
+                            .iter()
+                            .find(|d| d.id == id)
+                            .map(|d| d.name.clone())
+                    })
+                    .unwrap_or_else(|| {
+                        if remote_input_devices.is_empty() {
+                            "默认麦克风（点击右上角「同步」刷新）".into()
+                        } else {
+                            "跟随设备默认麦克风".into()
+                        }
+                    });
+
+                let mut input_options: Vec<SelectOption> = Vec::new();
+                let default_input_addr = dev_addr_str.clone();
+                let default_input_dev_id = dev_id.clone();
+                input_options.push(
+                    SelectOption::new("remote-in-default", "跟随设备默认麦克风")
+                        .selected(selected_input_id.is_none())
+                        .on_select(cx.listener(move |this, _, _, cx| {
+                            if let Some(snap) =
+                                this.ui.remote_peer_states.get_mut(&default_input_dev_id)
+                            {
+                                snap.selected_input_device_id = None;
+                            }
+                            if let Ok(addr) = default_input_addr.parse() {
+                                this.audio.set_remote_input_device(addr, None);
+                            }
+                            this.ui.open_select_id = None;
+                            cx.notify();
+                        })),
+                );
+                for (idx, mic) in remote_input_devices.iter().enumerate() {
+                    let opt_id = mic.id.clone();
+                    let opt_addr = dev_addr_str.clone();
+                    let opt_dev_id = dev_id.clone();
+                    let tag = if mic.is_default { " [默认]" } else { "" };
+                    input_options.push(
+                        SelectOption::new(format!("remote-in-{idx}"), format!("{}{tag}", mic.name))
+                            .selected(selected_input_id.as_deref() == Some(mic.id.as_str()))
+                            .on_select(cx.listener(move |this, _, _, cx| {
+                                if let Some(snap) = this.ui.remote_peer_states.get_mut(&opt_dev_id)
+                                {
+                                    snap.selected_input_device_id = Some(opt_id.clone());
+                                }
+                                if let Ok(addr) = opt_addr.parse() {
+                                    this.audio
+                                        .set_remote_input_device(addr, Some(opt_id.clone()));
+                                }
+                                this.ui.open_select_id = None;
+                                cx.notify();
+                            })),
+                    );
+                }
+
+                let mic_toggle_id = dev_id.clone();
+                let mic_toggle_addr = dev_addr_str.clone();
+                panel = panel.child(
+                    div()
+                        .w_full()
+                        .p_3()
+                        .rounded(px(radius::XL))
+                        .bg(theme.surface_raised)
+                        .flex()
+                        .flex_col()
+                        .gap_2p5()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(section_header(Icon::DeviceMobile, "移动设备麦克风", theme))
+                                .child(
+                                    Switch::new(
+                                        "remote-mobile-mic-switch",
+                                        "启用移动设备麦克风",
+                                        remote_mic_on,
+                                    )
+                                    .disabled(!dev_online || !remote_allowed)
+                                    .on_toggle(cx.listener(move |this, _, _, cx| {
+                                        if let Ok(addr) = mic_toggle_addr.parse() {
+                                            this.audio.set_remote_mic_enabled(
+                                                &mic_toggle_id,
+                                                addr,
+                                                !remote_mic_on,
+                                                &mut this.ui,
+                                            );
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .render(theme),
+                                ),
+                        )
+                        .child(
+                            Select::new(input_select_id, input_trigger)
+                                .label("麦克风输入设备")
+                                .open(input_open)
+                                .on_toggle(cx.listener(move |this, _, _, cx| {
+                                    if dev_online && remote_allowed {
+                                        this.ui.toggle_select(input_select_id);
+                                        cx.notify();
+                                    }
+                                }))
+                                .options(input_options)
+                                .render(theme),
+                        ),
+                );
+            }
+
             let apps = snapshot
                 .map(|s| s.capturable_apps.clone())
                 .unwrap_or_default();
@@ -1163,147 +1164,139 @@ impl DesktopView {
             };
             let hires_addr_s = dev_addr_str.clone();
             let hires_dev_id = dev_id.clone();
-            panel = panel
-                .child(
-                    div()
-                        .w_full()
-                        .p_3()
-                        .rounded(px(radius::XL))
-                        .bg(theme.surface_raised)
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_size(px(typography::XS))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.text_white)
-                                        .child("远端串流码率品质"),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(typography::FONT_MONO)
-                                        .text_size(px(typography::MICRO))
-                                        .text_color(if remote_is_hires {
-                                            theme.amber_400
-                                        } else {
-                                            theme.cyan_400
-                                        })
-                                        .child(remote_quality_label),
-                                ),
-                        )
-                        .child(
-                            ButtonGroup::new("remote-stream-bitrate-group", "遥控远端串流码率")
-                                .items(AUDIO_BITRATE_OPTIONS_KBPS.into_iter().map(
-                                    |(kbps, label, _)| {
-                                        let target_addr_s = dev_addr_str.clone();
-                                        let target_dev_id = dev_id.clone();
-                                        ButtonGroupItem::new(
-                                            format!("remote-bitrate-{kbps}"),
-                                            label,
-                                        )
+            panel = panel.child(
+                div()
+                    .w_full()
+                    .p_3()
+                    .rounded(px(radius::XL))
+                    .bg(theme.surface_raised)
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(typography::XS))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text_white)
+                                    .child("远端串流码率品质"),
+                            )
+                            .child(
+                                div()
+                                    .font_family(typography::FONT_MONO)
+                                    .text_size(px(typography::MICRO))
+                                    .text_color(if remote_is_hires {
+                                        theme.amber_400
+                                    } else {
+                                        theme.cyan_400
+                                    })
+                                    .child(remote_quality_label),
+                            ),
+                    )
+                    .child(
+                        ButtonGroup::new("remote-stream-bitrate-group", "遥控远端串流码率")
+                            .items(AUDIO_BITRATE_OPTIONS_KBPS.into_iter().map(
+                                |(kbps, label, _)| {
+                                    let target_addr_s = dev_addr_str.clone();
+                                    let target_dev_id = dev_id.clone();
+                                    ButtonGroupItem::new(format!("remote-bitrate-{kbps}"), label)
                                         .active(remote_kbps == kbps)
                                         .disabled(!dev_online || !remote_allowed)
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                if let Some(snap) = this
-                                                    .ui
-                                                    .remote_peer_states
-                                                    .get_mut(&target_dev_id)
-                                                {
-                                                    snap.stream_bitrate_kbps = kbps;
-                                                }
-                                                if let Ok(addr) = target_addr_s.parse() {
-                                                    this.audio
-                                                        .set_remote_stream_bitrate(addr, kbps);
-                                                }
-                                                cx.notify();
-                                            }),
-                                        )
-                                    },
-                                ))
-                                .render(theme),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .px(px(8.0))
-                                .py(px(6.0))
-                                .rounded(px(radius::LG))
-                                .bg(if remote_is_hires {
-                                    theme.surface_selected
-                                } else {
-                                    theme.surface_base
-                                })
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .flex_1()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(icons::render(
-                                            Icon::HiResBadge,
-                                            18.0,
-                                            if remote_is_hires {
-                                                theme.amber_400
-                                            } else {
-                                                theme.text_muted
-                                            },
-                                        ))
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .flex_1()
-                                                .text_size(px(typography::MICRO))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(if remote_is_hires {
-                                                    theme.text_white
-                                                } else {
-                                                    theme.text_secondary
-                                                })
-                                                .truncate()
-                                                .child("Hi-Res 24-bit 无损母带 (2.30 Mbps)"),
-                                        ),
-                                )
-                                .child(
-                                    Switch::new(
-                                        "remote-hires-pcm24-switch",
-                                        "切换远端 Hi-Res 24-bit 无损",
-                                        remote_is_hires,
-                                    )
-                                    .active_color(theme.amber_400)
-                                    .disabled(!dev_online || !remote_allowed)
-                                    .on_toggle(cx.listener(move |this, _, _, cx| {
-                                        let next_kbps = if remote_is_hires {
-                                            0
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(snap) =
+                                                this.ui.remote_peer_states.get_mut(&target_dev_id)
+                                            {
+                                                snap.stream_bitrate_kbps = kbps;
+                                            }
+                                            if let Ok(addr) = target_addr_s.parse() {
+                                                this.audio.set_remote_stream_bitrate(addr, kbps);
+                                            }
+                                            cx.notify();
+                                        }))
+                                },
+                            ))
+                            .render(theme),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(px(radius::LG))
+                            .bg(if remote_is_hires {
+                                theme.surface_selected
+                            } else {
+                                theme.surface_base
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(icons::render(
+                                        Icon::HiResBadge,
+                                        18.0,
+                                        if remote_is_hires {
+                                            theme.amber_400
                                         } else {
-                                            relay_protocol::media::HIRES_PCM24_BITRATE_KBPS
-                                        };
-                                        if let Some(snap) =
-                                            this.ui.remote_peer_states.get_mut(&hires_dev_id)
-                                        {
-                                            snap.stream_bitrate_kbps = next_kbps;
-                                        }
-                                        if let Ok(addr) = hires_addr_s.parse() {
-                                            this.audio.set_remote_stream_bitrate(addr, next_kbps);
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .render(theme),
-                                ),
-                        ),
-                )
-                .child(
+                                            theme.text_muted
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .text_size(px(typography::MICRO))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(if remote_is_hires {
+                                                theme.text_white
+                                            } else {
+                                                theme.text_secondary
+                                            })
+                                            .truncate()
+                                            .child("Hi-Res 24-bit 无损母带 (2.30 Mbps)"),
+                                    ),
+                            )
+                            .child(
+                                Switch::new(
+                                    "remote-hires-pcm24-switch",
+                                    "切换远端 Hi-Res 24-bit 无损",
+                                    remote_is_hires,
+                                )
+                                .active_color(theme.amber_400)
+                                .disabled(!dev_online || !remote_allowed)
+                                .on_toggle(cx.listener(move |this, _, _, cx| {
+                                    let next_kbps = if remote_is_hires {
+                                        0
+                                    } else {
+                                        relay_protocol::media::HIRES_PCM24_BITRATE_KBPS
+                                    };
+                                    if let Some(snap) =
+                                        this.ui.remote_peer_states.get_mut(&hires_dev_id)
+                                    {
+                                        snap.stream_bitrate_kbps = next_kbps;
+                                    }
+                                    if let Ok(addr) = hires_addr_s.parse() {
+                                        this.audio.set_remote_stream_bitrate(addr, next_kbps);
+                                    }
+                                    cx.notify();
+                                }))
+                                .render(theme),
+                            ),
+                    ),
+            );
+            if !is_mobile_peer || !apps.is_empty() {
+                panel = panel.child(
                     div()
                         .w_full()
                         .p_3()
@@ -1420,6 +1413,7 @@ impl DesktopView {
                                 .child("声音已汇入本机混音台，请在本机混音台调节音量与静音。"),
                         ),
                 );
+            }
         }
 
         panel

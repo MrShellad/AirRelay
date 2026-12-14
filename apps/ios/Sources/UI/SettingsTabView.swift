@@ -32,15 +32,9 @@ struct SettingsTabView: View {
                         }
                         .frame(width: 32, height: 32)
 
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("运行状态与诊断信息")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.primary)
-                            Text("单程延迟、码率、音频会话、权限自检与 440Hz 调试源")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
+                        Text("运行状态与诊断信息")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
 
                         Spacer()
 
@@ -101,71 +95,53 @@ struct SettingsTabView: View {
 
                     HIGCardDivider().padding(.leading, 16)
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 12) {
-                            HStack(spacing: 6) {
-                                Text("Hi-Res 24-bit 无损母带")
-                                    .font(.subheadline.weight(.medium))
-                                HIGBadgePill(
-                                    text: "2.30 Mbps",
-                                    foreground: .orange,
-                                    background: Color.orange.opacity(0.15)
-                                )
-                            }
-                            Spacer()
-                            Toggle("", isOn: Binding(
-                                get: { coordinator.selectedBitrate.isHiRes24Bit },
-                                set: { coordinator.updateHiRes24BitEnabled($0) }
-                            ))
-                            .labelsHidden()
-                            .tint(.orange)
+                    HStack(spacing: 12) {
+                        HStack(spacing: 6) {
+                            Text("Hi-Res 24-bit 无损母带")
+                                .font(.subheadline.weight(.medium))
+                            HIGBadgePill(
+                                text: "2.30 Mbps",
+                                foreground: .orange,
+                                background: Color.orange.opacity(0.15)
+                            )
                         }
-                        Text("48 kHz / 24-bit 无压缩高码率无损 PCM（2.5 ms MTU 分片，与桌面端母带模式完全互通）。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineSpacing(3)
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { coordinator.selectedBitrate.isHiRes24Bit },
+                            set: { coordinator.updateHiRes24BitEnabled($0) }
+                        ))
+                        .labelsHidden()
+                        .tint(.orange)
                     }
                     .padding(16)
 
                     HIGCardDivider().padding(.leading, 16)
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 12) {
-                            Text("局域网加密传输 (QUIC TLS 1.3)")
-                                .font(.subheadline.weight(.medium))
-                            Spacer()
-                            Toggle("", isOn: Binding(
-                                get: { coordinator.encryptedTransport },
-                                set: { coordinator.updateEncryptedTransport($0) }
-                            ))
-                            .labelsHidden()
-                            .tint(.green)
-                        }
-                        Text("默认关闭以使用免加密低延迟局域网 UDP 秒连；开启后对外串流启用 QUIC TLS 1.3 加密。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineSpacing(3)
+                    HStack(spacing: 12) {
+                        Text("局域网加密传输 (QUIC TLS 1.3)")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { coordinator.encryptedTransport },
+                            set: { coordinator.updateEncryptedTransport($0) }
+                        ))
+                        .labelsHidden()
+                        .tint(.green)
                     }
                     .padding(16)
 
                     HIGCardDivider().padding(.leading, 16)
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 12) {
-                            Text("来电与语音结束后自动恢复")
-                                .font(.subheadline.weight(.medium))
-                            Spacer()
-                            Toggle("", isOn: Binding(
-                                get: { coordinator.autoResumeAfterInterruption },
-                                set: { coordinator.updateAutoResumeAfterInterruption($0) }
-                            ))
-                            .labelsHidden()
-                            .tint(.green)
-                        }
-                        Text("检测到电话、微信语音、FaceTime 或 Siri 时自动暂停采集与播放并让出硬件，结束后自动恢复串流（保留与普通音乐混音）。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineSpacing(3)
+                    HStack(spacing: 12) {
+                        Text("来电与语音结束后自动恢复")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { coordinator.autoResumeAfterInterruption },
+                            set: { coordinator.updateAutoResumeAfterInterruption($0) }
+                        ))
+                        .labelsHidden()
+                        .tint(.green)
                     }
                     .padding(16)
                 }
@@ -198,11 +174,6 @@ struct SettingsTabView: View {
                             }
                         }
                         .pickerStyle(.segmented)
-
-                        Text("关闭单个通道时保持串流待命，方便随时重新启用；若全部通道均无有效传输超过设定时长，将自动停止串流进入省电状态。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineSpacing(3)
                     }
                     .padding(16)
 
@@ -227,11 +198,6 @@ struct SettingsTabView: View {
                             }
                         }
                         .pickerStyle(.segmented)
-
-                        Text("与对端异常断线时按退避策略低负载重连；超过次数仍失败则自动关闭串流进入省电状态，避免后台高负载耗电。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineSpacing(3)
                     }
                     .padding(16)
                 }
