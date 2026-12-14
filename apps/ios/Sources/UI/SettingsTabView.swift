@@ -5,6 +5,8 @@ import SwiftUI
 /// 4. Appearance & Haptics  5. Diagnostics & Telemetry  6. About
 struct SettingsTabView: View {
     @ObservedObject var coordinator: AirRelayCoordinator
+    @State private var showRenameLocalAlert = false
+    @State private var localNameDraft = ""
 
     var body: some View {
         VStack(spacing: 18) {
@@ -14,6 +16,16 @@ struct SettingsTabView: View {
             experienceSection
             diagnosticsSection
             aboutSection
+        }
+        .alert("修改本机名称", isPresented: $showRenameLocalAlert) {
+            TextField("输入本机显示名称", text: $localNameDraft)
+                .autocorrectionDisabled(true)
+            Button("取消", role: .cancel) {}
+            Button("保存") {
+                coordinator.updateLocalDeviceName(localNameDraft)
+            }
+        } message: {
+            Text("该名称将用于局域网设备发现与配对展示，留空则恢复系统默认设备名。")
         }
     }
 
@@ -58,13 +70,14 @@ struct SettingsTabView: View {
                                 if !paired.isEmpty {
                                     Divider()
                                     ForEach(paired) { device in
+                                        let labelName = coordinator.displayName(for: device)
                                         Button {
                                             coordinator.updateAutoStartTargetDevice(device.deviceId)
                                         } label: {
                                             if coordinator.autoStartTargetDeviceId == device.deviceId {
-                                                Label(device.displayName, systemImage: "checkmark")
+                                                Label(labelName, systemImage: "checkmark")
                                             } else {
-                                                Text(device.displayName)
+                                                Text(labelName)
                                             }
                                         }
                                     }
@@ -369,15 +382,56 @@ struct SettingsTabView: View {
 
             HIGCard(padding: 0) {
                 VStack(spacing: 0) {
-                    infoRow(title: "本机名称", value: coordinator.snapshot?.localDeviceName ?? "—")
+                    HStack(spacing: 14) {
+                        Image("AirRelayLogo")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 52, height: 52)
+                            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("AirRelay")
+                                .font(.headline)
+                            Text("v0.1.0 · 局域网低延迟音视频串流")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+                    }
+                    .padding(16)
+
+                    HIGCardDivider().padding(.leading, 16)
+
+                    Button {
+                        localNameDraft = coordinator.localDeviceName
+                        showRenameLocalAlert = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text("本机名称")
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text(coordinator.localDeviceName)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Image(systemName: "pencil")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
                     HIGCardDivider().padding(.leading, 16)
                     infoRow(title: "配对 / QUIC 端口", value: "\(port)")
                     HIGCardDivider().padding(.leading, 16)
                     infoRow(title: "免加密 UDP 端口", value: "\(port + 1000)")
                     HIGCardDivider().padding(.leading, 16)
                     infoRow(title: "视频 H.264 UDP 端口", value: "\(coordinator.activeVideoPort)")
-                    HIGCardDivider().padding(.leading, 16)
-                    infoRow(title: "版本", value: "v0.1.0")
                     HIGCardDivider().padding(.leading, 16)
                     infoRow(title: "传输引擎核心", value: "Rust Quinn + Mousiki Opus")
                 }

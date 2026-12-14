@@ -6,8 +6,13 @@ import SwiftUI
 struct DevicesTabView: View {
     @ObservedObject var coordinator: AirRelayCoordinator
     @State private var showManualForm = false
+    @State private var showQrScanner = false
     @State private var manualHost = ""
     @State private var manualPort = "8899"
+    @State private var openSwipeDeviceId: String?
+    @State private var renamingDevice: IosPairedDevice?
+    @State private var renameDraft = ""
+    @State private var deletingDevice: IosPairedDevice?
 
     var body: some View {
         let paired = coordinator.snapshot?.pairedDevices ?? []
@@ -16,7 +21,59 @@ struct DevicesTabView: View {
         VStack(spacing: 18) {
             pairedServicesSection(paired: paired)
             discoveredListSection(unpaired: unpaired)
-            manualPairingSection
+            pairingToolsSection
+        }
+        .sheet(isPresented: $showQrScanner) {
+            QrCodeScannerSheet(
+                onScanned: { code in
+                    coordinator.beginQrPairing(rawPayload: code)
+                },
+                onOpenSettings: {
+                    coordinator.openSystemSettings()
+                }
+            )
+        }
+        .alert(
+            "修改设备名称",
+            isPresented: Binding(
+                get: { renamingDevice != nil },
+                set: { if !$0 { renamingDevice = nil } }
+            )
+        ) {
+            TextField("输入设备备注名称", text: $renameDraft)
+                .autocorrectionDisabled(true)
+            Button("取消", role: .cancel) {
+                renamingDevice = nil
+            }
+            Button("保存") {
+                if let target = renamingDevice {
+                    coordinator.renameRemoteDevice(deviceId: target.deviceId, newName: renameDraft)
+                }
+                renamingDevice = nil
+            }
+        } message: {
+            Text("留空保存将恢复远端设备原始名称。")
+        }
+        .alert(
+            "确认删除配对？",
+            isPresented: Binding(
+                get: { deletingDevice != nil },
+                set: { if !$0 { deletingDevice = nil } }
+            )
+        ) {
+            Button("取消", role: .cancel) {
+                deletingDevice = nil
+            }
+            Button("删除配对", role: .destructive) {
+                if let target = deletingDevice {
+                    coordinator.revokePairing(deviceId: target.deviceId)
+                }
+                deletingDevice = nil
+            }
+        } message: {
+            if let target = deletingDevice {
+                Text("删除后将断开与「\(coordinator.displayName(for: target))」的配对关系，再次连接需重新验证 6 位配对码。")
+            }
         }
     }
 
@@ -44,84 +101,101 @@ struct DevicesTabView: View {
                         ForEach(Array(paired.enumerated()), id: \.element.id) { index, device in
                             let isEnabled = coordinator.isRemoteServiceEnabled(device.deviceId)
                             let isPrimary = coordinator.selectedTargetDevice?.deviceId == device.deviceId
+                            let displayTitle = coordinator.displayName(for: device)
 
-                            VStack(alignment: .leading, spacing: 12) {
-                                HStack(spacing: 10) {
-                                    DeviceKindIconView(
-                                        kind: device.resolvedDeviceKind,
-                                        boxSize: 34,
-                                        iconSize: 17,
-                                        cornerRadius: 9,
-                                        foreground: isEnabled ? Color.accentColor : Color.secondary,
-                                        background: isEnabled ? Color.accentColor.opacity(0.16) : Color(.tertiarySystemFill)
-                                    )
+                            PairedDeviceSwipeRow(
+                                deviceId: device.deviceId,
+                                openSwipeDeviceId: $openSwipeDeviceId,
+                                onRename: {
+                                    renameDraft = displayTitle
+                                    renamingDevice = device
+                                },
+                                onDelete: {
+                                    deletingDevice = device
+                                }
+                            ) {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    HStack(alignment: .center, spacing: 12) {
+                                        DeviceKindIconView(
+                                            kind: device.resolvedDeviceKind,
+                                            boxSize: 52,
+                                            iconSize: 24,
+                                            cornerRadius: 12,
+                                            foreground: isEnabled ? Color.accentColor : Color.secondary,
+                                            background: isEnabled ? Color.accentColor.opacity(0.16) : Color(.tertiarySystemFill)
+                                        )
 
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        HStack(spacing: 6) {
-                                            Circle()
-                                                .fill(device.online ? Color.green : Color.secondary.opacity(0.45))
-                                                .frame(width: 7, height: 7)
-                                            Text(device.displayName)
-                                                .font(.subheadline.weight(.semibold))
-                                                .foregroundStyle(.primary)
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            HStack(spacing: 6) {
+                                                Circle()
+                                                    .fill(device.online ? Color.green : Color.secondary.opacity(0.45))
+                                                    .frame(width: 7, height: 7)
+                                                Text(displayTitle)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundStyle(.primary)
+                                                    .lineLimit(1)
+                                            }
+
+                                            HStack(spacing: 5) {
+                                                Text(device.resolvedDeviceKind.displayLabel)
+                                                    .font(.caption2.weight(.medium))
+                                                    .foregroundStyle(.secondary)
+                                                if let versionText = device.displayVersionText {
+                                                    Text(versionText)
+                                                        .font(.caption2.monospacedDigit().weight(device.isVersionOutdated ? .semibold : .medium))
+                                                        .foregroundStyle(device.isVersionOutdated ? Color.red : Color.secondary)
+                                                }
+                                            }
+                                            .lineLimit(1)
+
+                                            Text("\(device.address) · \(device.transportBadge)")
+                                                .font(.caption2.monospacedDigit())
+                                                .foregroundStyle(.secondary)
                                                 .lineLimit(1)
                                         }
 
-                                        Text("\(device.resolvedDeviceKind.displayLabel) · \(device.address) · \(device.transportBadge)")
-                                            .font(.caption2.monospacedDigit())
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
+                                        Spacer(minLength: 8)
+
+                                        Toggle("", isOn: Binding(
+                                            get: { isEnabled },
+                                            set: { coordinator.setRemoteServiceEnabled(device.deviceId, enabled: $0) }
+                                        ))
+                                        .labelsHidden()
+                                        .tint(.green)
                                     }
 
-                                    Spacer(minLength: 8)
-
-                                    Toggle("", isOn: Binding(
-                                        get: { isEnabled },
-                                        set: { coordinator.setRemoteServiceEnabled(device.deviceId, enabled: $0) }
-                                    ))
-                                    .labelsHidden()
-                                    .tint(.green)
-                                }
-
-                                HStack(spacing: 8) {
-                                    if isPrimary {
-                                        HIGBadgePill(
-                                            text: "主远端服务",
-                                            foreground: Color.accentColor,
-                                            background: Color.accentColor.opacity(0.15)
-                                        )
-                                    } else if isEnabled {
-                                        Button("设为主服务") {
-                                            coordinator.selectTargetDevice(device.deviceId)
+                                    HStack(spacing: 8) {
+                                        if isPrimary {
+                                            HIGBadgePill(
+                                                text: "主远端服务",
+                                                foreground: Color.accentColor,
+                                                background: Color.accentColor.opacity(0.15)
+                                            )
+                                        } else if isEnabled {
+                                            Button("设为主服务") {
+                                                coordinator.selectTargetDevice(device.deviceId)
+                                            }
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(Color.accentColor)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                        } else {
+                                            HIGBadgePill(
+                                                text: "未启用",
+                                                foreground: .secondary,
+                                                background: Color(.tertiarySystemFill)
+                                            )
                                         }
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(Color.accentColor)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background(Color.accentColor.opacity(0.14), in: Capsule())
-                                    } else {
-                                        HIGBadgePill(
-                                            text: "未启用",
-                                            foreground: .secondary,
-                                            background: Color(.tertiarySystemFill)
-                                        )
-                                    }
 
-                                    Spacer()
-
-                                    Button("取消配对") {
-                                        coordinator.revokePairing(deviceId: device.deviceId)
+                                        Spacer()
                                     }
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.red)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(Color.red.opacity(0.14), in: Capsule())
+                                    .padding(.leading, 64)
                                 }
-                                .padding(.leading, 44)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 14)
+                                .background(Color(.secondarySystemGroupedBackground))
                             }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 14)
 
                             if index < paired.count - 1 {
                                 HIGCardDivider().padding(.leading, 16)
@@ -168,45 +242,57 @@ struct DevicesTabView: View {
                 } else {
                     VStack(spacing: 0) {
                         ForEach(Array(unpaired.enumerated()), id: \.element.id) { index, peer in
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack(spacing: 10) {
-                                    DeviceKindIconView(
-                                        kind: peer.resolvedDeviceKind,
-                                        boxSize: 32,
-                                        iconSize: 16,
-                                        cornerRadius: 9,
-                                        foreground: Color.secondary,
-                                        background: Color(.tertiarySystemFill)
-                                    )
+                            HStack(alignment: .center, spacing: 12) {
+                                DeviceKindIconView(
+                                    kind: peer.resolvedDeviceKind,
+                                    boxSize: 52,
+                                    iconSize: 24,
+                                    cornerRadius: 12,
+                                    foreground: Color.secondary,
+                                    background: Color(.tertiarySystemFill)
+                                )
 
+                                VStack(alignment: .leading, spacing: 4) {
                                     Text(peer.deviceName)
                                         .font(.subheadline.weight(.semibold))
                                         .lineLimit(1)
 
-                                    Spacer()
-
-                                    if peer.compatible {
-                                        Button("配对") {
-                                            coordinator.beginPairing(deviceId: peer.deviceId)
+                                    HStack(spacing: 5) {
+                                        Text(peer.resolvedDeviceKind.displayLabel)
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(.secondary)
+                                        if let versionText = peer.displayVersionText {
+                                            Text(versionText)
+                                                .font(.caption2.monospacedDigit().weight(peer.isVersionOutdated ? .semibold : .medium))
+                                                .foregroundStyle(peer.isVersionOutdated ? Color.red : Color.secondary)
                                         }
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 7)
-                                        .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                    } else {
-                                        HIGBadgePill(
-                                            text: "版本不兼容",
-                                            foreground: .red,
-                                            background: Color.red.opacity(0.15)
-                                        )
                                     }
+                                    .lineLimit(1)
+
+                                    Text("\(peer.address) · \(peer.transportBadge)")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
                                 }
 
-                                Text("\(peer.resolvedDeviceKind.displayLabel) · \(peer.address) · \(peer.transportBadge) · v\(peer.protocolVersion)")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                    .padding(.leading, 42)
+                                Spacer(minLength: 8)
+
+                                if peer.compatible {
+                                    Button("配对") {
+                                        coordinator.beginPairing(deviceId: peer.deviceId)
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                } else {
+                                    HIGBadgePill(
+                                        text: "版本不兼容",
+                                        foreground: .red,
+                                        background: Color.red.opacity(0.15)
+                                    )
+                                }
                             }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 14)
@@ -221,12 +307,43 @@ struct DevicesTabView: View {
         }
     }
 
-    private var manualPairingSection: some View {
+    private var pairingToolsSection: some View {
         VStack(spacing: 8) {
-            HIGSectionHeader("手动配对")
+            HIGSectionHeader("添加与配对")
 
             HIGCard(padding: 0) {
                 VStack(spacing: 0) {
+                    Button {
+                        showQrScanner = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(Color.accentColor.opacity(0.16))
+                                Image(systemName: "qrcode.viewfinder")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                            .frame(width: 32, height: 32)
+
+                            Text("扫码配对")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+
+                            Spacer()
+
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 13)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    HIGCardDivider().padding(.leading, 16)
+
                     Button {
                         withAnimation(.easeInOut(duration: 0.2)) {
                             showManualForm.toggle()
@@ -254,53 +371,205 @@ struct DevicesTabView: View {
                                 .rotationEffect(.degrees(showManualForm ? 180 : 0))
                         }
                         .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
+                        .padding(.vertical, 13)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
 
                     if showManualForm {
-                        HIGCardDivider()
-                        VStack(spacing: 14) {
-                            HStack(spacing: 8) {
-                                TextField("电脑局域网 IP（如 192.168.1.10）", text: $manualHost)
-                                    .keyboardType(.decimalPad)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled(true)
-                                    .font(.footnote.monospacedDigit())
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 11)
-                                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        HIGCardDivider().padding(.leading, 16)
 
-                                TextField("8899", text: $manualPort)
-                                    .keyboardType(.numberPad)
-                                    .font(.footnote.monospacedDigit())
-                                    .frame(width: 76)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 11)
-                                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            }
-
-                            Button {
-                                let host = manualHost.trimmingCharacters(in: .whitespacesAndNewlines)
-                                let port = manualPort.trimmingCharacters(in: .whitespacesAndNewlines)
-                                let targetAddress = host.contains(":") || port.isEmpty ? host : "\(host):\(port)"
-                                coordinator.beginManualPairing(address: targetAddress)
-                            } label: {
-                                Text("发起 6 位验证码配对")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            }
-                            .disabled(manualHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            .opacity(manualHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.45 : 1.0)
+                        LabeledContent("IP 地址") {
+                            TextField("如 192.168.1.10", text: $manualHost)
+                                .keyboardType(.decimalPad)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled(true)
+                                .multilineTextAlignment(.trailing)
+                                .font(.subheadline.monospacedDigit())
                         }
+                        .font(.subheadline)
+                        .frame(minHeight: 44)
+                        .padding(.horizontal, 16)
+
+                        HIGCardDivider().padding(.leading, 16)
+
+                        LabeledContent("端口") {
+                            TextField("8899", text: $manualPort)
+                                .keyboardType(.numberPad)
+                                .multilineTextAlignment(.trailing)
+                                .font(.subheadline.monospacedDigit())
+                        }
+                        .font(.subheadline)
+                        .frame(minHeight: 44)
+                        .padding(.horizontal, 16)
+
+                        HIGCardDivider().padding(.leading, 16)
+
+                        Button {
+                            let host = manualHost.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let port = manualPort.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let targetAddress = host.contains(":") || port.isEmpty ? host : "\(host):\(port)"
+                            coordinator.beginManualPairing(address: targetAddress)
+                        } label: {
+                            Text("发起 6 位验证码配对")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .disabled(manualHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .opacity(manualHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.45 : 1.0)
                         .padding(16)
                     }
                 }
             }
         }
+    }
+}
+
+/// Native-feeling left/right swipe action row for paired remote devices inside a ScrollView:
+/// - Leading swipe (swipe right): Rename device (blue)
+/// - Trailing swipe (swipe left): Rename (blue) + Delete pairing (red, far-right per iOS HIG)
+private struct PairedDeviceSwipeRow<Content: View>: View {
+    let deviceId: String
+    @Binding var openSwipeDeviceId: String?
+    let onRename: () -> Void
+    let onDelete: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    private let actionWidth: CGFloat = 78
+    private var trailingWidth: CGFloat { actionWidth * 2 }
+
+    @State private var offset: CGFloat = 0
+    @State private var dragStartOffset: CGFloat?
+    @State private var isHorizontalDrag = false
+
+    var body: some View {
+        ZStack {
+            // Leading action (swipe right): Rename
+            HStack(spacing: 0) {
+                swipeActionButton(
+                    title: "改名",
+                    systemImage: "pencil",
+                    background: Color.accentColor
+                ) {
+                    close()
+                    onRename()
+                }
+                .frame(width: actionWidth)
+                Spacer(minLength: 0)
+            }
+            .opacity(offset > 2 ? 1 : 0)
+
+            // Trailing actions (swipe left): Rename + Delete (destructive on far right)
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                swipeActionButton(
+                    title: "改名",
+                    systemImage: "pencil",
+                    background: Color.accentColor
+                ) {
+                    close()
+                    onRename()
+                }
+                .frame(width: actionWidth)
+
+                swipeActionButton(
+                    title: "删除",
+                    systemImage: "trash.fill",
+                    background: Color.red
+                ) {
+                    close()
+                    onDelete()
+                }
+                .frame(width: actionWidth)
+            }
+            .opacity(offset < -2 ? 1 : 0)
+
+            content()
+                .offset(x: offset)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if abs(offset) > 1 {
+                        close()
+                    }
+                }
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 16, coordinateSpace: .local)
+                        .onChanged { value in
+                            let dx = value.translation.width
+                            let dy = value.translation.height
+                            if dragStartOffset == nil {
+                                // Only claim the gesture when clearly horizontal so vertical ScrollView stays smooth.
+                                guard abs(dx) > abs(dy) * 1.35 else { return }
+                                dragStartOffset = offset
+                                isHorizontalDrag = true
+                            }
+                            guard isHorizontalDrag, let start = dragStartOffset else { return }
+                            let proposed = start + dx
+                            offset = max(-trailingWidth - 16, min(actionWidth + 16, proposed))
+                        }
+                        .onEnded { value in
+                            defer {
+                                dragStartOffset = nil
+                                isHorizontalDrag = false
+                            }
+                            guard isHorizontalDrag else { return }
+                            let predicted = offset + value.predictedEndTranslation.width * 0.2
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                                if predicted > actionWidth * 0.45 {
+                                    offset = actionWidth
+                                    openSwipeDeviceId = deviceId
+                                } else if predicted < -trailingWidth * 0.35 {
+                                    offset = -trailingWidth
+                                    openSwipeDeviceId = deviceId
+                                } else {
+                                    offset = 0
+                                    if openSwipeDeviceId == deviceId {
+                                        openSwipeDeviceId = nil
+                                    }
+                                }
+                            }
+                        }
+                )
+        }
+        .clipped()
+        .onChange(of: openSwipeDeviceId) { currentOpen in
+            if currentOpen != deviceId && abs(offset) > 0.5 {
+                withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                    offset = 0
+                }
+            }
+        }
+    }
+
+    private func close() {
+        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+            offset = 0
+            if openSwipeDeviceId == deviceId {
+                openSwipeDeviceId = nil
+            }
+        }
+    }
+
+    private func swipeActionButton(
+        title: String,
+        systemImage: String,
+        background: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 16, weight: .semibold))
+                Text(title)
+                    .font(.caption2.weight(.semibold))
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(background)
+        }
+        .buttonStyle(.plain)
     }
 }

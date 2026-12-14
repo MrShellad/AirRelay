@@ -47,6 +47,8 @@ final class AirRelayCoordinator: ObservableObject {
     @Published private(set) var eventLogs: [IosEventLogEntry] = []
 
     @Published var selectedTargetDeviceId: String?
+    @Published var localDeviceName: String = UIDevice.current.name
+    @Published var remoteDeviceAliases: [String: String] = [:]
     @Published var enabledRemoteServiceIds: Set<String> = []
     @Published var sendTargetDeviceIds: Set<String> = []
     @Published var receiveSourceDeviceIds: Set<String> = []
@@ -84,6 +86,8 @@ final class AirRelayCoordinator: ObservableObject {
 
     private enum DefaultsKey {
         static let encryptedTransport = "airrelay.encrypted_transport"
+        static let localDeviceName = "airrelay.local_device_name"
+        static let remoteDeviceAliases = "airrelay.remote_device_aliases"
         static let selectedTarget = "airrelay.selected_target_device_id"
         static let enabledRemoteServices = "airrelay.enabled_remote_service_ids"
         static let sendTargetDevices = "airrelay.send_target_device_ids"
@@ -195,6 +199,15 @@ final class AirRelayCoordinator: ObservableObject {
     private func loadPersistedPreferences() {
         let defaults = UserDefaults.standard
         encryptedTransport = defaults.bool(forKey: DefaultsKey.encryptedTransport)
+        if let savedLocalName = defaults.string(forKey: DefaultsKey.localDeviceName),
+           !savedLocalName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            localDeviceName = savedLocalName
+        } else {
+            localDeviceName = UIDevice.current.name
+        }
+        if let savedAliases = defaults.dictionary(forKey: DefaultsKey.remoteDeviceAliases) as? [String: String] {
+            remoteDeviceAliases = savedAliases
+        }
         selectedTargetDeviceId = defaults.string(forKey: DefaultsKey.selectedTarget)
         if let savedServices = defaults.stringArray(forKey: DefaultsKey.enabledRemoteServices) {
             enabledRemoteServiceIds = Set(savedServices)
@@ -517,7 +530,7 @@ final class AirRelayCoordinator: ObservableObject {
     private func startEngine() {
         let storagePath = Self.pairedDevicesStoragePath()
         let config = IosCoreConfigPayload(
-            deviceName: UIDevice.current.name,
+            deviceName: localDeviceName,
             storagePath: storagePath,
             preferredPort: 8899,
             transportHint: "wifi",
@@ -651,10 +664,62 @@ final class AirRelayCoordinator: ObservableObject {
         }
         bonjour.start(
             serviceType: initial.bonjourServiceType,
-            serviceName: initial.localDeviceName,
+            serviceName: localDeviceName,
             port: initial.servicePort,
-            txtRecords: initial.bonjourTxtRecords
+            txtRecords: mergedBonjourTxtRecords(from: initial.bonjourTxtRecords)
         )
+    }
+
+    private func mergedBonjourTxtRecords(from base: [String: String]) -> [String: String] {
+        var records = base
+        records["name"] = localDeviceName
+        records["av"] = AppVersionHelper.currentAppVersion
+        return records
+    }
+
+    func displayName(for device: IosPairedDevice) -> String {
+        if let alias = remoteDeviceAliases[device.deviceId]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !alias.isEmpty {
+            return alias
+        }
+        return device.displayName
+    }
+
+    func updateLocalDeviceName(_ rawName: String) {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved = trimmed.isEmpty ? UIDevice.current.name : trimmed
+        guard resolved != localDeviceName else { return }
+
+        triggerHaptic(.light)
+        localDeviceName = resolved
+        if trimmed.isEmpty {
+            UserDefaults.standard.removeObject(forKey: DefaultsKey.localDeviceName)
+        } else {
+            UserDefaults.standard.set(resolved, forKey: DefaultsKey.localDeviceName)
+        }
+
+        if let current = snapshot {
+            bonjour.start(
+                serviceType: current.bonjourServiceType,
+                serviceName: resolved,
+                port: current.servicePort,
+                txtRecords: mergedBonjourTxtRecords(from: current.bonjourTxtRecords)
+            )
+        }
+        appendLog("本机名称已修改为：\(resolved)")
+    }
+
+    func renameRemoteDevice(deviceId: String, newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        triggerHaptic(.light)
+        if trimmed.isEmpty {
+            remoteDeviceAliases.removeValue(forKey: deviceId)
+            appendLog("已恢复远端设备默认名称")
+        } else {
+            remoteDeviceAliases[deviceId] = trimmed
+            appendLog("远端设备已重命名为：\(trimmed)")
+        }
+        UserDefaults.standard.set(remoteDeviceAliases, forKey: DefaultsKey.remoteDeviceAliases)
     }
 
     func handleScenePhaseChanged(_ phase: ScenePhase) {
@@ -861,6 +926,12 @@ final class AirRelayCoordinator: ObservableObject {
         if let pinnedAutoId = autoStartTargetDeviceId, !pairedIds.contains(pinnedAutoId) {
             autoStartTargetDeviceId = nil
             UserDefaults.standard.removeObject(forKey: DefaultsKey.autoStartTargetDeviceId)
+        }
+
+        let prunedAliases = remoteDeviceAliases.filter { pairedIds.contains($0.key) }
+        if prunedAliases != remoteDeviceAliases {
+            remoteDeviceAliases = prunedAliases
+            UserDefaults.standard.set(prunedAliases, forKey: DefaultsKey.remoteDeviceAliases)
         }
 
         let nextEnabled = nextSend.union(nextReceive)
@@ -1083,7 +1154,7 @@ final class AirRelayCoordinator: ObservableObject {
     var autoStartTargetDisplayName: String {
         if let pinnedId = autoStartTargetDeviceId,
            let matched = snapshot?.pairedDevices.first(where: { $0.deviceId == pinnedId }) {
-            return matched.displayName
+            return displayName(for: matched)
         }
         return "上次使用的设备"
     }
@@ -1328,6 +1399,74 @@ final class AirRelayCoordinator: ObservableObject {
             bannerError = snapshot?.lastError ?? error.localizedDescription
             appendLog("发起配对失败：\(bannerError ?? "")", isWarning: true)
         }
+    }
+
+    func beginQrPairing(rawPayload: String) {
+        triggerHaptic(.medium)
+        guard let address = Self.parsePairingAddress(fromQrPayload: rawPayload) else {
+            bannerError = "无法识别该二维码中的 AirRelay 设备地址"
+            appendLog("扫码配对失败：无法解析二维码内容", isWarning: true)
+            return
+        }
+        appendLog("已通过二维码识别设备地址：\(address)")
+        beginManualPairing(address: address)
+    }
+
+    private static func parsePairingAddress(fromQrPayload raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // 1. JSON payload: {"address":"192.168.1.10:8899"} or {"host"/"ip":"192.168.1.10","port":8899}
+        if trimmed.hasPrefix("{"), let data = trimmed.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let addr = obj["address"] as? String, !addr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return normalizeHostPort(addr)
+            }
+            let host = (obj["host"] as? String) ?? (obj["ip"] as? String)
+            if let host, !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let portInt = (obj["port"] as? Int) ?? Int((obj["port"] as? String) ?? "") ?? 8899
+                return "\(host.trimmingCharacters(in: .whitespacesAndNewlines)):\(portInt)"
+            }
+        }
+
+        // 2. URI payload: airrelay://pair?host=192.168.1.10&port=8899 or airrelay://192.168.1.10:8899
+        if let components = URLComponents(string: trimmed),
+           let scheme = components.scheme?.lowercased(),
+           scheme == "airrelay" || scheme == "http" || scheme == "https" {
+            let queryItems = components.queryItems ?? []
+            if let addr = queryItems.first(where: { $0.name == "address" || $0.name == "addr" })?.value,
+               !addr.isEmpty {
+                return normalizeHostPort(addr)
+            }
+            if let host = queryItems.first(where: { $0.name == "host" || $0.name == "ip" })?.value,
+               !host.isEmpty {
+                let port = queryItems.first(where: { $0.name == "port" })?.value ?? "8899"
+                return "\(host):\(port)"
+            }
+            if let host = components.host, !host.isEmpty, host.lowercased() != "pair" {
+                let port = components.port ?? 8899
+                return "\(host):\(port)"
+            }
+        }
+
+        // 3. Direct host:port or plain IPv4
+        return normalizeHostPort(trimmed)
+    }
+
+    private static func normalizeHostPort(_ raw: String) -> String? {
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, !cleaned.contains(" ") else { return nil }
+        if cleaned.contains(":") {
+            let parts = cleaned.split(separator: ":", maxSplits: 1).map(String.init)
+            guard parts.count == 2, !parts[0].isEmpty, UInt16(parts[1]) != nil else { return nil }
+            return "\(parts[0]):\(parts[1])"
+        }
+        // Validate basic IPv4 / hostname characters
+        let validSet = CharacterSet(charactersIn: "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-")
+        guard cleaned.unicodeScalars.allSatisfy({ validSet.contains($0) }), cleaned.contains(".") else {
+            return nil
+        }
+        return "\(cleaned):8899"
     }
 
     func beginManualPairing(address: String) {

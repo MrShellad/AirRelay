@@ -64,6 +64,70 @@ enum PeerDeviceKind: String, Equatable {
     }
 }
 
+enum AppVersionHelper {
+    static let currentAppVersion: String = {
+        let bundleVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+        let trimmed = bundleVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? "0.1.0" : trimmed
+    }()
+
+    static let currentProtocolVersion: String = "1.0"
+
+    static func normalizedVersionText(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return trimmed.hasPrefix("v") || trimmed.hasPrefix("V") ? "v\(trimmed.dropFirst())" : "v\(trimmed)"
+    }
+
+    static func displayVersion(appVersion: String?, protocolVersion: String?) -> String? {
+        if let app = normalizedVersionText(appVersion) {
+            return app
+        }
+        if let proto = normalizedVersionText(protocolVersion) {
+            return proto
+        }
+        return nil
+    }
+
+    static func isVersionLower(_ remote: String, than local: String) -> Bool {
+        let lhs = parseComponents(remote)
+        let rhs = parseComponents(local)
+        guard !lhs.isEmpty, !rhs.isEmpty else { return false }
+        let count = max(lhs.count, rhs.count)
+        for index in 0..<count {
+            let l = index < lhs.count ? lhs[index] : 0
+            let r = index < rhs.count ? rhs[index] : 0
+            if l != r {
+                return l < r
+            }
+        }
+        return false
+    }
+
+    static func isOutdated(appVersion: String?, protocolVersion: String?, compatible: Bool) -> Bool {
+        if !compatible {
+            return true
+        }
+        if let app = appVersion?.trimmingCharacters(in: .whitespacesAndNewlines), !app.isEmpty {
+            return isVersionLower(app, than: currentAppVersion)
+        }
+        if let proto = protocolVersion?.trimmingCharacters(in: .whitespacesAndNewlines), !proto.isEmpty {
+            return isVersionLower(proto, than: currentProtocolVersion)
+        }
+        return false
+    }
+
+    private static func parseComponents(_ raw: String) -> [Int] {
+        let cleaned = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+            .split(separator: "-").first
+            .map(String.init) ?? ""
+        return cleaned.split(separator: ".").compactMap { Int($0) }
+    }
+}
+
 struct IosDiscoveredPeer: Decodable, Identifiable, Equatable {
     let deviceId: String
     let deviceName: String
@@ -71,12 +135,23 @@ struct IosDiscoveredPeer: Decodable, Identifiable, Equatable {
     let address: String
     let transportBadge: String
     let protocolVersion: String
+    let appVersion: String?
     let compatible: Bool
     let isPaired: Bool
     let canReceiveAudio: Bool
 
     var id: String { deviceId }
     var resolvedDeviceKind: PeerDeviceKind { PeerDeviceKind(rawWireValue: deviceKind) }
+    var displayVersionText: String? {
+        AppVersionHelper.displayVersion(appVersion: appVersion, protocolVersion: protocolVersion)
+    }
+    var isVersionOutdated: Bool {
+        AppVersionHelper.isOutdated(
+            appVersion: appVersion,
+            protocolVersion: protocolVersion,
+            compatible: compatible
+        )
+    }
 
     enum CodingKeys: String, CodingKey {
         case deviceId = "device_id"
@@ -85,6 +160,7 @@ struct IosDiscoveredPeer: Decodable, Identifiable, Equatable {
         case address
         case transportBadge = "transport_badge"
         case protocolVersion = "protocol_version"
+        case appVersion = "app_version"
         case compatible
         case isPaired = "is_paired"
         case canReceiveAudio = "can_receive_audio"
@@ -97,11 +173,24 @@ struct IosPairedDevice: Decodable, Identifiable, Equatable {
     let deviceKind: String
     let address: String
     let transportBadge: String
+    let protocolVersion: String?
+    let appVersion: String?
+    let compatible: Bool
     let online: Bool
     let isStreamingTarget: Bool
 
     var id: String { deviceId }
     var resolvedDeviceKind: PeerDeviceKind { PeerDeviceKind(rawWireValue: deviceKind) }
+    var displayVersionText: String? {
+        AppVersionHelper.displayVersion(appVersion: appVersion, protocolVersion: protocolVersion)
+    }
+    var isVersionOutdated: Bool {
+        AppVersionHelper.isOutdated(
+            appVersion: appVersion,
+            protocolVersion: protocolVersion,
+            compatible: compatible
+        )
+    }
 
     enum CodingKeys: String, CodingKey {
         case deviceId = "device_id"
@@ -109,6 +198,9 @@ struct IosPairedDevice: Decodable, Identifiable, Equatable {
         case deviceKind = "device_kind"
         case address
         case transportBadge = "transport_badge"
+        case protocolVersion = "protocol_version"
+        case appVersion = "app_version"
+        case compatible
         case online
         case isStreamingTarget = "is_streaming_target"
     }

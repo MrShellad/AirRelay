@@ -417,6 +417,7 @@ pub struct IosDiscoveredPeerView {
     pub address: String,
     pub transport_badge: String,
     pub protocol_version: String,
+    pub app_version: Option<String>,
     pub compatible: bool,
     pub is_paired: bool,
     pub can_receive_audio: bool,
@@ -430,6 +431,9 @@ pub struct IosPairedDeviceView {
     pub device_kind: String,
     pub address: String,
     pub transport_badge: String,
+    pub protocol_version: Option<String>,
+    pub app_version: Option<String>,
+    pub compatible: bool,
     pub online: bool,
     pub is_streaming_target: bool,
 }
@@ -527,6 +531,7 @@ struct DiscoveredPeerRecord {
     address: SocketAddr,
     transport_hint: TransportHint,
     protocol_version: ProtocolVersion,
+    app_version: Option<String>,
     compatible: bool,
     capabilities: PeerCapabilities,
 }
@@ -754,6 +759,11 @@ impl IosAudioEngine {
             self.persist_paired_devices();
         }
 
+        let app_version = txt_records
+            .get("av")
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+
         self.discovered.insert(
             announcement.device_id.as_str().to_string(),
             DiscoveredPeerRecord {
@@ -763,6 +773,7 @@ impl IosAudioEngine {
                 address,
                 transport_hint: announcement.transport_hint,
                 protocol_version: announcement.protocol_version,
+                app_version,
                 compatible,
                 capabilities: announcement.capabilities,
             },
@@ -1371,6 +1382,7 @@ impl IosAudioEngine {
                     "{}.{}",
                     peer.protocol_version.major, peer.protocol_version.minor
                 ),
+                app_version: peer.app_version.clone(),
                 compatible: peer.compatible,
                 is_paired: self.pairing_state.is_paired(&peer.device_id),
                 can_receive_audio: peer.capabilities.contains(PeerCapabilities::AUDIO_RECV),
@@ -1434,6 +1446,11 @@ impl IosAudioEngine {
                     transport_badge: online_peer
                         .map(|p| p.transport_hint.badge_label().to_string())
                         .unwrap_or_else(|| rec.transport_badge.clone()),
+                    protocol_version: online_peer.map(|p| {
+                        format!("{}.{}", p.protocol_version.major, p.protocol_version.minor)
+                    }),
+                    app_version: online_peer.and_then(|p| p.app_version.clone()),
+                    compatible: online_peer.map(|p| p.compatible).unwrap_or(true),
                     online,
                     is_streaming_target,
                 }

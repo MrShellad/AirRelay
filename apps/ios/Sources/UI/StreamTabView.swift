@@ -152,14 +152,15 @@ struct StreamTabView: View {
                     }
 
                     if let target = coordinator.selectedTargetDevice, hasAnyRoute {
+                        let targetName = coordinator.displayName(for: target)
                         HStack(spacing: 8) {
                             Circle()
                                 .fill(target.online ? Color.green : Color.secondary.opacity(0.5))
                                 .frame(width: 7, height: 7)
                             Text(
                                 coordinator.enabledRemoteServices.count > 1
-                                    ? "\(target.displayName) 等 \(coordinator.enabledRemoteServices.count) 台"
-                                    : "\(target.displayName) · \(target.address)"
+                                    ? "\(targetName) 等 \(coordinator.enabledRemoteServices.count) 台"
+                                    : "\(targetName) · \(target.address)"
                             )
                             .font(.subheadline.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.primary)

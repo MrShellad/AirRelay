@@ -77,28 +77,40 @@ struct RemoteRoutingSheetView: View {
                     let isReceive = coordinator.isReceiveSourceEnabled(device.deviceId)
 
                     VStack(alignment: .leading, spacing: 12) {
-                        HStack(spacing: 10) {
+                        HStack(alignment: .center, spacing: 12) {
                             DeviceKindIconView(
                                 kind: device.resolvedDeviceKind,
-                                boxSize: 34,
-                                iconSize: 17,
-                                cornerRadius: 9,
+                                boxSize: 52,
+                                iconSize: 24,
+                                cornerRadius: 12,
                                 foreground: (isSend || isReceive) ? Color.accentColor : Color.secondary,
                                 background: (isSend || isReceive) ? Color.accentColor.opacity(0.16) : Color(.tertiarySystemFill)
                             )
 
-                            VStack(alignment: .leading, spacing: 3) {
+                            VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 6) {
                                     Circle()
                                         .fill(device.online ? Color.green : Color.secondary.opacity(0.45))
                                         .frame(width: 7, height: 7)
-                                    Text(device.displayName)
+                                    Text(coordinator.displayName(for: device))
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
                                 }
 
-                                Text("\(device.resolvedDeviceKind.displayLabel) · \(device.address)")
+                                HStack(spacing: 5) {
+                                    Text(device.resolvedDeviceKind.displayLabel)
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                    if let versionText = device.displayVersionText {
+                                        Text(versionText)
+                                            .font(.caption2.monospacedDigit().weight(device.isVersionOutdated ? .semibold : .medium))
+                                            .foregroundStyle(device.isVersionOutdated ? Color.red : Color.secondary)
+                                    }
+                                }
+                                .lineLimit(1)
+
+                                Text("\(device.address) · \(device.transportBadge)")
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
@@ -126,7 +138,7 @@ struct RemoteRoutingSheetView: View {
                                 coordinator.setReceiveSourceEnabled(device.deviceId, enabled: !isReceive)
                             }
                         }
-                        .padding(.leading, 44)
+                        .padding(.leading, 64)
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)
