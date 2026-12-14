@@ -878,11 +878,16 @@ impl DesktopView {
                 } else {
                     dev.transport_badge
                 };
+                let resolved_icon = icons::for_device_icon(self.ui.resolved_device_icon(
+                    &dev_id,
+                    dev.device_kind,
+                    &dev.name,
+                ));
                 items.push(output_route_item_card(
                     format!("stage-route-peer-{idx}"),
                     dev.name,
                     sublabel,
-                    icons::for_device_kind(dev.device_kind),
+                    resolved_icon,
                     active,
                     offline,
                     theme.blue_400,
@@ -1811,7 +1816,9 @@ impl DesktopView {
             .devices
             .iter()
             .find(|d| d.audio_source_id == track.source_id)
-            .map(|d| icons::for_device_kind(d.device_kind))
+            .map(|d| {
+                icons::for_device_icon(self.ui.resolved_device_icon(&d.id, d.device_kind, &d.name))
+            })
             .unwrap_or(Icon::DeviceMobile);
 
         div()

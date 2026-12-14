@@ -236,6 +236,9 @@ impl DesktopView {
         let Some(pending) = self.ui.pending_rename_device.take() else {
             return;
         };
+        self.ui
+            .device_icon_overrides
+            .insert(pending.device_id.clone(), pending.icon_kind);
         if let Some(display_name) =
             self.pairing
                 .rename_device(&pending.device_id, &pending.draft_name, &mut self.ui)
@@ -411,7 +414,7 @@ impl DesktopView {
             .min_h_0()
             .overflow_hidden()
             .pt_4()
-            .pb_0()
+            .pb_2()
             .px_0()
             .bg(theme.surface_base)
             .flex()
@@ -424,6 +427,176 @@ impl DesktopView {
             .when(active_tab == SidebarTab::AppSources, |col| {
                 col.child(app_sources_panel)
             })
+            .child(
+                div().px_3().pt_1().flex_shrink_0().child(
+                    Button::new("collapse-sidebar-btn", "收起侧栏")
+                        .icon(Icon::PlayFill)
+                        .icon_rotation(std::f32::consts::PI)
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .full_width(true)
+                        .tooltip(Tooltip::text("折叠为窄版设备图标栏"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.sidebar_override = Some(false);
+                            cx.notify();
+                        }))
+                        .render(theme),
+                ),
+            )
+    }
+
+    /// Compact narrow icon rail shown when the left device sidebar is collapsed.
+    /// Displays only device OS icons (green = added to mixer, neutral = online, gray = offline);
+    /// clicking an online device adds it to the mixer, and the bottom button expands the full sidebar.
+    pub(crate) fn render_collapsed_device_rail(
+        &self,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id("collapsed-device-rail")
+            .w(px(56.0))
+            .flex_shrink_0()
+            .h_full()
+            .min_h_0()
+            .pt_2()
+            .pb_2()
+            .bg(theme.surface_base)
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .child(
+                div()
+                    .id("collapsed-device-rail-list")
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .py_2()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2p5()
+                    .children(self.devices.iter().map(|device| {
+                        let source_id = device.audio_source_id.clone();
+                        let in_mixer = self.ui.track(&source_id).is_some();
+                        let is_online = device.is_online;
+                        let icon = icons::for_device_icon(self.ui.resolved_device_icon(
+                            &device.id,
+                            device.device_kind,
+                            &device.name,
+                        ));
+                        let dev_id = device.id.clone();
+                        let source_id_click = source_id.clone();
+
+                        let (bg, fg, status_text, tone) = if !is_online {
+                            (
+                                theme.surface_muted,
+                                theme.text_dim,
+                                "离线",
+                                TooltipTone::Neutral,
+                            )
+                        } else if in_mixer {
+                            (
+                                theme.emerald_tint_bg,
+                                theme.emerald_500,
+                                "已加入混音",
+                                TooltipTone::Success,
+                            )
+                        } else {
+                            (
+                                theme.surface_raised,
+                                theme.text_primary,
+                                "在线 · 点击加入混音台",
+                                TooltipTone::Info,
+                            )
+                        };
+
+                        div()
+                            .id(format!("rail-dev-{}", device.id))
+                            .role(Role::Button)
+                            .aria_label(format!("{}（{}）", device.name, status_text))
+                            .size(px(38.0))
+                            .flex_shrink_0()
+                            .rounded(px(radius::LG))
+                            .bg(bg)
+                            .when(is_online && !in_mixer, |el| el.shadow(theme.shadow_card()))
+                            .when(is_online && in_mixer, |el| {
+                                el.shadow(theme.glow(theme.emerald_500, 6.0, 0.24))
+                            })
+                            .when(is_online, |el| {
+                                el.cursor_pointer()
+                                    .hover(move |s| {
+                                        s.bg(if in_mixer {
+                                            theme.emerald_tint_bg
+                                        } else {
+                                            theme.surface_hover
+                                        })
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.selected_device_id = Some(dev_id.clone());
+                                        this.ui.active_mixer_tab =
+                                            crate::view_model::MixerTab::Devices;
+                                        if this.ui.track(&source_id_click).is_some() {
+                                            this.ui.inspector_target =
+                                                crate::view_model::InspectorTarget::Track(
+                                                    source_id_click.clone(),
+                                                );
+                                        } else {
+                                            this.ui.add_audio_source_by_id(&source_id_click);
+                                        }
+                                        cx.notify();
+                                    }))
+                            })
+                            .when(!is_online, |el| el.cursor_default())
+                            .tooltip(
+                                Tooltip::state(device.name.clone(), status_text, tone).build(theme),
+                            )
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icons::render(icon, 18.0, fg))
+                    })),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .pt_1()
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("expand-sidebar-rail-btn")
+                            .role(Role::Button)
+                            .aria_label("展开左侧设备栏")
+                            .focusable()
+                            .tab_stop(true)
+                            .w(px(36.0))
+                            .h(px(28.0))
+                            .rounded(px(radius::LG))
+                            .bg(theme.surface_control)
+                            .hover(move |s| s.bg(theme.surface_hover))
+                            .focus_visible(move |s| s.bg(theme.focus_surface))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .tooltip(Tooltip::text("展开左侧设备栏").build(theme))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sidebar_override = Some(true);
+                                if this.last_breakpoint
+                                    == crate::view_model::LayoutBreakpoint::Compact
+                                {
+                                    this.inspector_override = Some(false);
+                                }
+                                cx.notify();
+                            }))
+                            .child(icons::render(Icon::PlayFill, 12.0, theme.text_primary)),
+                    ),
+            )
     }
 
     /// Flat second-tab list for managing per-application audio capture sources:
@@ -902,7 +1075,11 @@ impl DesktopView {
                                 .items_center()
                                 .justify_center()
                                 .child(icons::render(
-                                    icons::for_device_kind(device.device_kind),
+                                    icons::for_device_icon(self.ui.resolved_device_icon(
+                                        &device.id,
+                                        device.device_kind,
+                                        &device.name,
+                                    )),
                                     19.0,
                                     icon_color,
                                 )),
@@ -1372,7 +1549,12 @@ impl DesktopView {
                                                 .items_center()
                                                 .justify_center()
                                                 .child(icons::render(
-                                                    icons::for_device_kind(candidate.device_kind),
+                                                    icons::for_device_icon(
+                                                        crate::view_model::DeviceIconKind::infer(
+                                                            candidate.device_kind,
+                                                            &candidate.name,
+                                                        ),
+                                                    ),
                                                     17.0,
                                                     if incompatible {
                                                         theme.amber_400
@@ -1654,10 +1836,22 @@ impl DesktopView {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.ui.device_context_menu = None;
                                 this.ui.focused_input_id = Some("rename-device-input".into());
+                                let dev_kind = this
+                                    .devices
+                                    .iter()
+                                    .find(|d| d.id == rename_device_id)
+                                    .map(|d| d.device_kind)
+                                    .unwrap_or(relay_protocol::discovery::DeviceKind::Unknown);
+                                let icon_kind = this.ui.resolved_device_icon(
+                                    &rename_device_id,
+                                    dev_kind,
+                                    &rename_device_name,
+                                );
                                 this.ui.pending_rename_device = Some(PendingRenameDevice {
                                     device_id: rename_device_id.clone(),
                                     original_name: rename_device_name.clone(),
                                     draft_name: rename_device_name.clone(),
+                                    icon_kind,
                                 });
                                 cx.notify();
                             }))
@@ -1900,6 +2094,82 @@ impl DesktopView {
                                 }))
                                 .render(theme),
                         ),
+                    )
+                    // Device icon type selector (PC / Mac / 手机 / Pad)
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .text_size(px(typography::MICRO))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text_muted)
+                                    .child("设备图标"),
+                            )
+                            .child(
+                                div().w_full().grid().grid_cols(4).gap_1p5().children(
+                                    crate::view_model::DeviceIconKind::ALL.into_iter().map(
+                                        |kind| {
+                                            let selected = pending.icon_kind == kind;
+                                            div()
+                                                .id(format!("rename-device-icon-{}", kind.as_str()))
+                                                .role(Role::Button)
+                                                .aria_label(kind.label())
+                                                .py_2()
+                                                .rounded(px(radius::LG))
+                                                .bg(if selected {
+                                                    theme.blue_600
+                                                } else {
+                                                    theme.surface_control
+                                                })
+                                                .when(!selected, |el| {
+                                                    el.hover(move |s| s.bg(theme.surface_hover))
+                                                })
+                                                .cursor_pointer()
+                                                .flex()
+                                                .flex_col()
+                                                .items_center()
+                                                .justify_center()
+                                                .gap_1()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(rename) =
+                                                        this.ui.pending_rename_device.as_mut()
+                                                    {
+                                                        rename.icon_kind = kind;
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                .child(icons::render(
+                                                    icons::for_device_icon(kind),
+                                                    18.0,
+                                                    if selected {
+                                                        theme.text_on_accent
+                                                    } else {
+                                                        theme.text_primary
+                                                    },
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(typography::MICRO))
+                                                        .font_weight(if selected {
+                                                            FontWeight::SEMIBOLD
+                                                        } else {
+                                                            FontWeight::MEDIUM
+                                                        })
+                                                        .text_color(if selected {
+                                                            theme.text_on_accent
+                                                        } else {
+                                                            theme.text_secondary
+                                                        })
+                                                        .child(kind.label()),
+                                                )
+                                        },
+                                    ),
+                                ),
+                            ),
                     )
                     .child(
                         div()

@@ -10,14 +10,6 @@ struct ContentView: View {
 
     var body: some View {
         rootTabView
-            .overlay(alignment: .top) {
-                if let tally = coordinator.snapshot?.inboundTally, tally.isActive {
-                    tallyBanner(tally)
-                        .padding(.top, 6)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
-            }
-            .animation(.easeInOut(duration: 0.2), value: coordinator.snapshot?.inboundTally)
             .background(
                 SystemBroadcastTriggerHost(controller: coordinator.broadcastTriggerController)
                     .frame(width: 1, height: 1)
@@ -154,11 +146,16 @@ struct ContentView: View {
         NavigationStack {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 14) {
+                    if let tally = coordinator.snapshot?.inboundTally, tally.isActive {
+                        tallyBanner(tally)
+                            .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                    }
                     if let bannerError = coordinator.bannerError {
                         errorBanner(message: bannerError)
                     }
                     content()
                 }
+                .animation(.easeInOut(duration: 0.2), value: coordinator.snapshot?.inboundTally)
                 .frame(maxWidth: maxContentWidth)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, horizontalSizeClass == .regular ? 24 : 16)
@@ -315,21 +312,24 @@ struct ContentView: View {
     private func tallyBanner(_ tally: IosTallyState) -> some View {
         let isProgram = tally.onProgram
         let accent: Color = isProgram ? .red : .green
-        let label = isProgram ? "ON AIR · 正在被远端混音" : "PREVIEW · 正在被远端预览"
+        let badge = isProgram ? "ON AIR" : "PREVIEW"
+        let detail = isProgram ? "正在被远端混音或播出" : "正在被远端监听预览"
 
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             Circle()
                 .fill(accent)
-                .frame(width: 7, height: 7)
-                .shadow(color: accent.opacity(0.65), radius: 4)
-            Text(label)
-                .font(.caption2.weight(.semibold))
+                .frame(width: 8, height: 8)
+                .shadow(color: accent.opacity(0.6), radius: 4)
+            Text(badge)
+                .font(.caption2.weight(.bold).monospaced())
+                .foregroundStyle(accent)
+            Text(detail)
+                .font(.caption.weight(.medium))
                 .foregroundStyle(.primary)
+            Spacer(minLength: 0)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(.ultraThinMaterial, in: Capsule())
-        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
-        .allowsHitTesting(false)
+        .padding(.vertical, 9)
+        .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }

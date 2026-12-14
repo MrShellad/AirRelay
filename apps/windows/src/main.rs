@@ -212,6 +212,15 @@ impl DesktopView {
             allow_remote_control: initial_settings.general.allow_remote_control,
             encrypted_transport: initial_settings.general.encrypted_transport,
             force_controller_denoise: initial_settings.general.force_controller_denoise,
+            device_icon_overrides: initial_settings
+                .general
+                .device_icon_overrides
+                .iter()
+                .filter_map(|(id, raw)| {
+                    crate::view_model::DeviceIconKind::from_str_opt(raw)
+                        .map(|kind| (id.clone(), kind))
+                })
+                .collect(),
             theme_preset: AppThemePreset::from_str_lossy(&initial_settings.general.theme),
             font_family: initial_settings.general.font_family.clone(),
             ui_scale_pct: initial_settings.general.ui_scale_pct,
@@ -596,6 +605,12 @@ impl DesktopView {
                 close_to_tray: self.ui.close_to_tray,
                 encrypted_transport: self.ui.encrypted_transport,
                 force_controller_denoise: self.ui.force_controller_denoise,
+                device_icon_overrides: self
+                    .ui
+                    .device_icon_overrides
+                    .iter()
+                    .map(|(id, kind)| (id.clone(), kind.as_str().to_string()))
+                    .collect(),
             },
             window: WindowLayoutSettings {
                 x: self.window_x,
@@ -750,12 +765,12 @@ impl DesktopView {
     }
 
     /// Computes and pushes NDI-inspired `TallyState` (`on_program` / `on_preview`) to each
-    /// online paired peer whenever its state changes.
+    /// online paired peer strictly based on actual inbound media activity and active routing.
     pub(crate) fn sync_peer_tally_states(&mut self) {
         let any_solo = self.ui.any_solo();
-        let video_live = self.ui.vcam_enabled && self.ui.video_telemetry.active;
+        let video_live = self.ui.video_telemetry.active;
         let video_peer_id = self.ui.video_telemetry.peer_device_id.as_deref();
-        let selected_dev = self.selected_device_id.as_deref();
+        let has_remote_targets = !self.ui.audio_streaming_target_ids.is_empty();
 
         let mut updates: Vec<(String, std::net::SocketAddr, TallyState)> = Vec::new();
         for dev in &self.devices {
@@ -763,27 +778,24 @@ impl DesktopView {
                 self.last_sent_tally.remove(&dev.id);
                 continue;
             }
+            let receiving_audio = self.ui.is_receiving_audio_from(&dev.id);
             let track = self.ui.track(&dev.audio_source_id);
-            let track_on_air = track.is_some_and(|t| {
-                !t.muted
-                    && (!any_solo || t.solo)
-                    && (t.route.virtual_mic || t.route.phone_output)
-                    && !self.ui.master_bus.muted
+            let track_routed_to_output = track.is_some_and(|t| {
+                let local_out = t.route.virtual_mic && !self.ui.master_bus.muted;
+                let remote_out = t.route.phone_output && has_remote_targets;
+                !t.muted && (!any_solo || t.solo) && (local_out || remote_out)
             });
-            let video_on_air = video_live && video_peer_id == Some(dev.id.as_str());
-            let audio_pushing = self.ui.is_streaming_to(&dev.id);
+            let track_monitoring = track.is_some_and(|t| !t.muted && t.monitoring);
+            let receiving_video = video_live && video_peer_id == Some(dev.id.as_str());
 
-            let on_program = track_on_air || video_on_air || audio_pushing;
-            let on_preview = !on_program
-                && (track.is_some_and(|t| t.monitoring)
-                    || (self.ui.show_video_stage
-                        && dev.has_camera
-                        && selected_dev == Some(dev.id.as_str())));
-
-            let desired = TallyState {
-                on_program,
-                on_preview,
-            };
+            let desired = compute_peer_tally(
+                receiving_audio,
+                track_routed_to_output,
+                track_monitoring,
+                receiving_video,
+                self.ui.show_video_stage,
+                self.ui.vcam_enabled,
+            );
             if self.last_sent_tally.get(&dev.id).copied() != Some(desired)
                 && let Ok(addr) = dev.address.parse()
             {
@@ -1089,14 +1101,7 @@ impl Render for DesktopView {
             } else {
                 self.ui.font_family.clone()
             })
-            .child(self.render_titlebar(
-                theme,
-                viewport_width,
-                breakpoint,
-                sidebar_visible,
-                inspector_visible,
-                cx,
-            ))
+            .child(self.render_titlebar(theme, viewport_width, breakpoint, inspector_visible, cx))
             .child(
                 div()
                     .relative()
@@ -1128,6 +1133,9 @@ impl Render for DesktopView {
                             ))
                             .render(theme),
                         )
+                    })
+                    .when(!sidebar_docked, |view| {
+                        view.child(self.render_collapsed_device_rail(theme, cx))
                     })
                     .child(self.render_workspace(theme, cx))
                     .when(inspector_docked, |view| {
@@ -1432,4 +1440,75 @@ fn main() {
 
             cx.activate(true);
         });
+}
+
+/// Computes NDI-style tally feedback for a paired source peer strictly from actual inbound
+/// media activity and active mixer/stage routing (pushing PC audio *to* a speaker peer or
+/// merely having an idle/unfed track in the mixer never triggers ON AIR).
+fn compute_peer_tally(
+    receiving_audio_from_peer: bool,
+    track_routed_to_output: bool,
+    track_monitoring: bool,
+    receiving_video_from_peer: bool,
+    video_stage_visible: bool,
+    vcam_enabled: bool,
+) -> TallyState {
+    let audio_on_program = receiving_audio_from_peer && track_routed_to_output;
+    let video_on_program = receiving_video_from_peer && video_stage_visible && vcam_enabled;
+    let on_program = audio_on_program || video_on_program;
+
+    let audio_on_preview = !on_program && receiving_audio_from_peer && track_monitoring;
+    let video_on_preview =
+        !on_program && receiving_video_from_peer && video_stage_visible && !vcam_enabled;
+    let on_preview = audio_on_preview || video_on_preview;
+
+    TallyState {
+        on_program,
+        on_preview,
+    }
+}
+
+#[cfg(test)]
+mod tally_tests {
+    use relay_protocol::control::TallyState;
+
+    use super::compute_peer_tally;
+
+    #[test]
+    fn tally_requires_actual_inbound_media_and_ignores_idle_tracks() {
+        // Track exists and is routed, but peer is NOT actually streaming audio -> Standby
+        assert_eq!(
+            compute_peer_tally(false, true, true, false, true, true),
+            TallyState::default()
+        );
+        // Peer is streaming audio and routed to active output -> ON AIR (Program)
+        assert_eq!(
+            compute_peer_tally(true, true, false, false, false, false),
+            TallyState {
+                on_program: true,
+                on_preview: false,
+            }
+        );
+        // Peer is streaming audio, not routed to master output, only locally monitored -> PREVIEW
+        assert_eq!(
+            compute_peer_tally(true, false, true, false, false, false),
+            TallyState {
+                on_program: false,
+                on_preview: true,
+            }
+        );
+        // Peer is streaming video while stage visible & vcam enabled -> ON AIR
+        assert_eq!(
+            compute_peer_tally(false, false, false, true, true, true),
+            TallyState {
+                on_program: true,
+                on_preview: false,
+            }
+        );
+        // Peer is streaming video while stage hidden -> Standby
+        assert_eq!(
+            compute_peer_tally(false, false, false, true, false, true),
+            TallyState::default()
+        );
+    }
 }

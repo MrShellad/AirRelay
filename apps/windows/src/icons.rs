@@ -2,14 +2,17 @@
 
 use gpui::{Rgba, Styled, Svg, Transformation, radians, svg};
 use relay_core::audio::AudioAppCategory;
-use relay_protocol::discovery::DeviceKind;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Icon {
     DeviceMobile,
+    DeviceTablet,
+    #[allow(dead_code, reason = "reserved Phosphor OS logo asset")]
     WindowsLogo,
+    #[allow(dead_code, reason = "reserved Phosphor OS logo asset")]
     AndroidLogo,
     AppleLogo,
+    #[allow(dead_code, reason = "reserved Phosphor OS logo asset")]
     LinuxLogo,
     Desktop,
     PlugsConnected,
@@ -49,13 +52,12 @@ pub enum Icon {
     HiResBadge,
 }
 
-pub const fn for_device_kind(kind: DeviceKind) -> Icon {
-    match kind {
-        DeviceKind::WindowsDesktop => Icon::WindowsLogo,
-        DeviceKind::AndroidPhone => Icon::AndroidLogo,
-        DeviceKind::AppleIos | DeviceKind::MacOs => Icon::AppleLogo,
-        DeviceKind::LinuxDesktop => Icon::LinuxLogo,
-        DeviceKind::Unknown => Icon::Desktop,
+pub const fn for_device_icon(icon_kind: crate::view_model::DeviceIconKind) -> Icon {
+    match icon_kind {
+        crate::view_model::DeviceIconKind::Pc => Icon::Desktop,
+        crate::view_model::DeviceIconKind::Mac => Icon::AppleLogo,
+        crate::view_model::DeviceIconKind::Phone => Icon::DeviceMobile,
+        crate::view_model::DeviceIconKind::Pad => Icon::DeviceTablet,
     }
 }
 
@@ -85,6 +87,7 @@ pub const fn for_audio_app_category(category: AudioAppCategory) -> Icon {
 fn svg_bytes(icon: Icon) -> &'static [u8] {
     match icon {
         Icon::DeviceMobile => include_bytes!("../assets/phosphor/regular/device-mobile.svg"),
+        Icon::DeviceTablet => include_bytes!("../assets/phosphor/regular/device-tablet.svg"),
         Icon::WindowsLogo => include_bytes!("../assets/phosphor/regular/windows-logo.svg"),
         Icon::AndroidLogo => include_bytes!("../assets/phosphor/regular/android-logo.svg"),
         Icon::AppleLogo => include_bytes!("../assets/phosphor/regular/apple-logo.svg"),

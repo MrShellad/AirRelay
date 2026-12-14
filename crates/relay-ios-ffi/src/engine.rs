@@ -48,6 +48,7 @@ use relay_transport::{
     JsonPairedDeviceStore, LanPairingTransport, QuinnAudioTransport, RemoteControlInbound,
     SystemPairingCodeGenerator,
 };
+use rtrb::{Consumer, Producer, RingBuffer};
 use serde::{Deserialize, Serialize};
 
 /// Interleaved stereo `f32` samples per 5 ms frame at 48 kHz (`240 * 2 = 480`).
@@ -57,8 +58,7 @@ pub const FRAME_SAMPLES_INTERLEAVED: usize = PCM_SAMPLES_PER_CHANNEL * DEFAULT_C
 /// bursts never drop frames, while real-time 5 ms RemoteIO callbacks stay near-zero depth.
 pub const AUDIO_TX_QUEUE_CAPACITY: usize = 64;
 
-/// Maximum buffered partial samples inside the re-framer (`32 * 5 ms = 160 ms`) so large
-/// platform callbacks (e.g. 100 ms `installTap` chunks) are sliced cleanly instead of truncated.
+/// Maximum samples queued between the real-time callback and the framing worker (160 ms).
 const MAX_PENDING_SAMPLES: usize = FRAME_SAMPLES_INTERLEAVED * 32;
 
 /// Bonjour service type string expected by Apple `NWBrowser` / `NWListener` (without `.local.`).
@@ -96,38 +96,76 @@ pub enum AudioPushOutcome {
     DroppedBackpressure,
 }
 
-struct AudioIngestInner {
-    tx: Option<SyncSender<Vec<f32>>>,
-    pending: Vec<f32>,
-    denoiser: VoiceDenoiser,
-}
-
-/// Lock-avoiding microphone frame ingest boundary shared between Swift's audio thread and `IosAudioEngine`.
+/// The callback only copies samples into a preallocated SPSC ring. Framing, denoising,
+/// level measurement, and outbound queueing run on the dedicated worker.
 pub struct AudioIngestSlot {
-    inner: Mutex<AudioIngestInner>,
-    pushed_frames: AtomicU64,
-    dropped_frames: AtomicU64,
-    level_l_bits: AtomicU32,
-    level_r_bits: AtomicU32,
-    denoise_level: AtomicU8,
+    producer: Mutex<Producer<f32>>,
+    sender: Arc<Mutex<Option<SyncSender<Vec<f32>>>>>,
+    active: AtomicBool,
+    generation: Arc<AtomicU64>,
+    generation_ack: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+    pushed_frames: Arc<AtomicU64>,
+    dropped_frames: Arc<AtomicU64>,
+    level_l_bits: Arc<AtomicU32>,
+    level_r_bits: Arc<AtomicU32>,
+    denoise_level: Arc<AtomicU8>,
 }
 
 impl AudioIngestSlot {
     pub fn new() -> Self {
+        let (producer, consumer) = RingBuffer::<f32>::new(MAX_PENDING_SAMPLES);
+        let sender = Arc::new(Mutex::new(None));
+        let generation = Arc::new(AtomicU64::new(0));
+        let generation_ack = Arc::new(AtomicU64::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let pushed_frames = Arc::new(AtomicU64::new(0));
+        let dropped_frames = Arc::new(AtomicU64::new(0));
+        let level_l_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+        let level_r_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+        let denoise_level = Arc::new(AtomicU8::new(DenoiseMode::Off.as_u8()));
+        let worker = {
+            let sender = Arc::clone(&sender);
+            let generation = Arc::clone(&generation);
+            let generation_ack = Arc::clone(&generation_ack);
+            let stop = Arc::clone(&stop);
+            let pushed = Arc::clone(&pushed_frames);
+            let dropped = Arc::clone(&dropped_frames);
+            let left = Arc::clone(&level_l_bits);
+            let right = Arc::clone(&level_r_bits);
+            let denoise = Arc::clone(&denoise_level);
+            thread::Builder::new()
+                .name("airrelay-ios-audio-ingest".into())
+                .spawn(move || {
+                    run_audio_ingest_worker(
+                        consumer,
+                        sender,
+                        generation,
+                        generation_ack,
+                        stop,
+                        pushed,
+                        dropped,
+                        left,
+                        right,
+                        denoise,
+                    )
+                })
+                .expect("audio ingest worker must start")
+        };
         Self {
-            inner: Mutex::new(AudioIngestInner {
-                tx: None,
-                pending: Vec::with_capacity(MAX_PENDING_SAMPLES),
-                denoiser: VoiceDenoiser::new(
-                    relay_protocol::media::DEFAULT_SAMPLE_RATE_HZ,
-                    DEFAULT_CHANNELS,
-                ),
-            }),
-            pushed_frames: AtomicU64::new(0),
-            dropped_frames: AtomicU64::new(0),
-            level_l_bits: AtomicU32::new(0.0f32.to_bits()),
-            level_r_bits: AtomicU32::new(0.0f32.to_bits()),
-            denoise_level: AtomicU8::new(DenoiseMode::Off.as_u8()),
+            producer: Mutex::new(producer),
+            sender,
+            active: AtomicBool::new(false),
+            generation,
+            generation_ack,
+            stop,
+            worker: Some(worker),
+            pushed_frames,
+            dropped_frames,
+            level_l_bits,
+            level_r_bits,
+            denoise_level,
         }
     }
 
@@ -141,91 +179,50 @@ impl AudioIngestSlot {
     }
 
     pub fn install_sender(&self, tx: SyncSender<Vec<f32>>) {
-        if let Ok(mut guard) = self.inner.lock() {
-            guard.pending.clear();
-            guard.tx = Some(tx);
+        self.active.store(false, Ordering::Release);
+        if let Ok(mut sender) = self.sender.lock() {
+            *sender = Some(tx);
+        }
+        let next_generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        while self.generation_ack.load(Ordering::Acquire) < next_generation {
+            thread::sleep(Duration::from_millis(1));
         }
         self.dropped_frames.store(0, Ordering::Relaxed);
         self.pushed_frames.store(0, Ordering::Relaxed);
+        self.active.store(true, Ordering::Release);
     }
 
     pub fn clear_sender(&self) {
-        if let Ok(mut guard) = self.inner.lock() {
-            guard.tx = None;
-            guard.pending.clear();
+        self.active.store(false, Ordering::Release);
+        if let Ok(mut sender) = self.sender.lock() {
+            *sender = None;
         }
+        self.generation.fetch_add(1, Ordering::AcqRel);
         self.level_l_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
         self.level_r_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
     }
 
     /// Hot-path ingest for interleaved 48 kHz stereo `f32` samples.
-    /// Uses `try_lock` and bounded `try_send` so the audio capture thread never blocks.
+    /// Uses `try_lock` on the producer only; it never allocates, denoises, or waits for the network.
     pub fn push_interleaved_f32(&self, samples: &[f32]) -> AudioPushOutcome {
         if samples.is_empty() {
             return AudioPushOutcome::Accepted;
         }
-
-        let (lvl_l, lvl_r) = compute_stereo_levels(samples, DEFAULT_CHANNELS);
-        self.level_l_bits
-            .store(lvl_l.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-        self.level_r_bits
-            .store(lvl_r.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-
-        let Ok(mut guard) = self.inner.try_lock() else {
+        if !self.active.load(Ordering::Acquire) {
+            return AudioPushOutcome::Accepted;
+        }
+        let Ok(mut producer) = self.producer.try_lock() else {
             self.dropped_frames.fetch_add(1, Ordering::Relaxed);
             return AudioPushOutcome::DroppedBackpressure;
         };
-
-        if guard.tx.is_none() {
-            return AudioPushOutcome::Accepted;
-        }
-
-        if guard.pending.len().saturating_add(samples.len()) > MAX_PENDING_SAMPLES {
-            // Keep the newest audio rather than letting latency accumulate.
-            guard.pending.clear();
+        if producer.slots() < samples.len() {
             self.dropped_frames.fetch_add(1, Ordering::Relaxed);
+            return AudioPushOutcome::DroppedBackpressure;
         }
-
-        let mut dropped_any = false;
-        let tail = if samples.len() > MAX_PENDING_SAMPLES {
-            self.dropped_frames.fetch_add(1, Ordering::Relaxed);
-            dropped_any = true;
-            &samples[samples.len() - MAX_PENDING_SAMPLES..]
-        } else {
-            samples
-        };
-        guard.pending.extend_from_slice(tail);
-
-        let denoise_mode = DenoiseMode::from_u8(self.denoise_level.load(Ordering::Relaxed));
-        guard.denoiser.set_mode(denoise_mode);
-
-        while guard.pending.len() >= FRAME_SAMPLES_INTERLEAVED {
-            let mut frame: Vec<f32> = guard.pending.drain(..FRAME_SAMPLES_INTERLEAVED).collect();
-            guard.denoiser.process_interleaved(&mut frame);
-            let Some(tx) = guard.tx.as_ref() else {
-                break;
-            };
-            match tx.try_send(frame) {
-                Ok(()) => {
-                    self.pushed_frames.fetch_add(1, Ordering::Relaxed);
-                }
-                Err(TrySendError::Full(_)) => {
-                    self.dropped_frames.fetch_add(1, Ordering::Relaxed);
-                    dropped_any = true;
-                }
-                Err(TrySendError::Disconnected(_)) => {
-                    guard.tx = None;
-                    guard.pending.clear();
-                    break;
-                }
-            }
+        for &sample in samples {
+            let _ = producer.push(sample);
         }
-
-        if dropped_any {
-            AudioPushOutcome::DroppedBackpressure
-        } else {
-            AudioPushOutcome::Accepted
-        }
+        AudioPushOutcome::Accepted
     }
 
     pub fn levels(&self) -> (f32, f32) {
@@ -241,6 +238,76 @@ impl AudioIngestSlot {
 
     pub fn dropped_frames(&self) -> u64 {
         self.dropped_frames.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for AudioIngestSlot {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_audio_ingest_worker(
+    mut consumer: Consumer<f32>,
+    sender: Arc<Mutex<Option<SyncSender<Vec<f32>>>>>,
+    generation: Arc<AtomicU64>,
+    generation_ack: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+    pushed: Arc<AtomicU64>,
+    dropped: Arc<AtomicU64>,
+    left: Arc<AtomicU32>,
+    right: Arc<AtomicU32>,
+    denoise_level: Arc<AtomicU8>,
+) {
+    let mut seen_generation = 0;
+    let mut denoiser = VoiceDenoiser::new(
+        relay_protocol::media::DEFAULT_SAMPLE_RATE_HZ,
+        DEFAULT_CHANNELS,
+    );
+    while !stop.load(Ordering::Acquire) {
+        let current_generation = generation.load(Ordering::Acquire);
+        if current_generation != seen_generation {
+            while consumer.pop().is_ok() {}
+            seen_generation = current_generation;
+            generation_ack.store(current_generation, Ordering::Release);
+        }
+        let tx = sender.lock().ok().and_then(|guard| guard.clone());
+        if tx.is_none() {
+            thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        if consumer.slots() < FRAME_SAMPLES_INTERLEAVED {
+            thread::sleep(Duration::from_millis(1));
+            continue;
+        }
+        let mut frame = Vec::with_capacity(FRAME_SAMPLES_INTERLEAVED);
+        for _ in 0..FRAME_SAMPLES_INTERLEAVED {
+            if let Ok(sample) = consumer.pop() {
+                frame.push(sample);
+            }
+        }
+        if frame.len() != FRAME_SAMPLES_INTERLEAVED {
+            continue;
+        }
+        let (lvl_l, lvl_r) = compute_stereo_levels(&frame, DEFAULT_CHANNELS);
+        left.store(lvl_l.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        right.store(lvl_r.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        denoiser.set_mode(DenoiseMode::from_u8(denoise_level.load(Ordering::Relaxed)));
+        denoiser.process_interleaved(&mut frame);
+        if let Some(tx) = tx {
+            match tx.try_send(frame) {
+                Ok(()) => {
+                    pushed.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+                    dropped.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
     }
 }
 
@@ -2032,6 +2099,10 @@ mod tests {
         let burst = vec![0.25f32; FRAME_SAMPLES_INTERLEAVED * 20];
         let outcome = slot.push_interleaved_f32(&burst);
         assert_eq!(outcome, AudioPushOutcome::Accepted);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while slot.pushed_frames() < 20 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
         assert_eq!(slot.pushed_frames(), 20);
         assert_eq!(slot.dropped_frames(), 0);
         let mut received = 0usize;
@@ -2039,6 +2110,28 @@ mod tests {
             received += 1;
         }
         assert_eq!(received, 20);
+    }
+
+    #[test]
+    fn ingest_slot_discards_partial_audio_when_stream_restarts() {
+        let slot = AudioIngestSlot::new();
+        let (old_tx, _old_rx) = std::sync::mpsc::sync_channel(4);
+        slot.install_sender(old_tx);
+        assert_eq!(
+            slot.push_interleaved_f32(&vec![0.75; FRAME_SAMPLES_INTERLEAVED / 2]),
+            AudioPushOutcome::Accepted
+        );
+        slot.clear_sender();
+
+        let (new_tx, new_rx) = std::sync::mpsc::sync_channel(4);
+        slot.install_sender(new_tx);
+        assert_eq!(
+            slot.push_interleaved_f32(&vec![0.25; FRAME_SAMPLES_INTERLEAVED]),
+            AudioPushOutcome::Accepted
+        );
+        let frame = new_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(frame.len(), FRAME_SAMPLES_INTERLEAVED);
+        assert!(frame.iter().all(|&sample| sample == 0.25));
     }
 
     #[test]

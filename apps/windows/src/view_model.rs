@@ -292,11 +292,71 @@ pub struct PendingRemoveDevice {
 }
 
 /// Modal state for assigning a custom display name (alias) to a paired device.
+/// User-facing refined device form-factor icon (`PC / Mac / 手机 / Pad`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DeviceIconKind {
+    #[default]
+    Pc,
+    Mac,
+    Phone,
+    Pad,
+}
+
+impl DeviceIconKind {
+    pub const ALL: [Self; 4] = [Self::Pc, Self::Mac, Self::Phone, Self::Pad];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Pc => "PC",
+            Self::Mac => "Mac",
+            Self::Phone => "手机",
+            Self::Pad => "Pad",
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pc => "pc",
+            Self::Mac => "mac",
+            Self::Phone => "phone",
+            Self::Pad => "pad",
+        }
+    }
+
+    pub fn from_str_opt(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "pc" => Some(Self::Pc),
+            "mac" => Some(Self::Mac),
+            "phone" => Some(Self::Phone),
+            "pad" => Some(Self::Pad),
+            _ => None,
+        }
+    }
+
+    /// Infers the default refined device icon from its platform kind and display name.
+    pub fn infer(kind: relay_protocol::discovery::DeviceKind, name: &str) -> Self {
+        let lower = name.to_ascii_lowercase();
+        if lower.contains("ipad") || lower.contains("pad") || lower.contains("tablet") {
+            return Self::Pad;
+        }
+        match kind {
+            relay_protocol::discovery::DeviceKind::MacOs => Self::Mac,
+            relay_protocol::discovery::DeviceKind::AppleIos
+            | relay_protocol::discovery::DeviceKind::AndroidPhone => Self::Phone,
+            relay_protocol::discovery::DeviceKind::WindowsDesktop
+            | relay_protocol::discovery::DeviceKind::LinuxDesktop
+            | relay_protocol::discovery::DeviceKind::Unknown => Self::Pc,
+        }
+    }
+}
+
+/// Modal state for assigning a custom display alias and icon to a paired device.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PendingRenameDevice {
     pub device_id: String,
     pub original_name: String,
     pub draft_name: String,
+    pub icon_kind: DeviceIconKind,
 }
 
 /// Section tab inside the desktop Settings modal.
@@ -585,6 +645,7 @@ pub struct MediaUiState {
     pub device_context_menu: Option<DeviceContextMenuState>,
     pub pending_remove_device: Option<PendingRemoveDevice>,
     pub pending_rename_device: Option<PendingRenameDevice>,
+    pub device_icon_overrides: HashMap<String, DeviceIconKind>,
     /// Paired devices currently receiving outbound audio from this PC (supports multi-device fan-out).
     pub audio_streaming_target_ids: Vec<String>,
     pub incoming_audio_peers: Vec<String>,
@@ -695,6 +756,7 @@ impl Default for MediaUiState {
             device_context_menu: None,
             pending_remove_device: None,
             pending_rename_device: None,
+            device_icon_overrides: HashMap::new(),
             audio_streaming_target_ids: Vec::new(),
             incoming_audio_peers: Vec::new(),
             allow_remote_control: true,
@@ -1087,6 +1149,20 @@ impl MediaUiState {
             Some(ratio) => format!("{:.1}%", ratio * 100.0),
             None => "—".into(),
         }
+    }
+
+    /// Resolves the effective `DeviceIconKind` for a device, honoring user overrides first
+    /// and falling back to automatic platform + name inference.
+    pub fn resolved_device_icon(
+        &self,
+        device_id: &str,
+        kind: relay_protocol::discovery::DeviceKind,
+        name: &str,
+    ) -> DeviceIconKind {
+        self.device_icon_overrides
+            .get(device_id)
+            .copied()
+            .unwrap_or_else(|| DeviceIconKind::infer(kind, name))
     }
 
     /// Captures current cumulative diagnostic counters as the new zero baseline

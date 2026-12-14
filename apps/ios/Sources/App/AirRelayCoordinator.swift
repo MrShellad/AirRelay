@@ -30,12 +30,12 @@ final class AirRelayCoordinator: ObservableObject {
     @Published private(set) var snapshot: IosCoreSnapshot?
     @Published private(set) var bonjourPublishing = false
     @Published private(set) var micPermission: MicPermissionState = .undetermined
-    @Published private(set) var cameraPermission: MicPermissionState = .undetermined
+    @Published var cameraPermission: MicPermissionState = .undetermined
     @Published private(set) var captureDiagnostics: MicrophoneCaptureDiagnostics = .idle
     @Published private(set) var playbackDiagnostics: AudioPlaybackDiagnostics = .idle
-    @Published private(set) var videoTelemetry: VideoStreamTelemetry = .idle
-    @Published private(set) var isBroadcastReceiving: Bool = false
-    @Published private(set) var availableCameraLenses: [CameraLensOption] = []
+    @Published var videoTelemetry: VideoStreamTelemetry = .idle
+    @Published var isBroadcastReceiving: Bool = false
+    @Published var availableCameraLenses: [CameraLensOption] = []
     @Published private(set) var routeChangeCount: UInt64 = 0
     @Published private(set) var lastPollDurationMs: Double = 0
     @Published private(set) var availableInputDevices: [AudioInputDeviceOption] = []
@@ -84,7 +84,7 @@ final class AirRelayCoordinator: ObservableObject {
     @Published var isRefreshingDiscovery: Bool = false
     @Published var showDiagnosticsSheet: Bool = false
 
-    private enum DefaultsKey {
+    enum DefaultsKey {
         static let encryptedTransport = "airrelay.encrypted_transport"
         static let localDeviceName = "airrelay.local_device_name"
         static let remoteDeviceAliases = "airrelay.remote_device_aliases"
@@ -131,23 +131,23 @@ final class AirRelayCoordinator: ObservableObject {
         label: "com.airrelay.ios.audio-control",
         qos: .userInitiated
     )
-    private var bridge: AirRelayCoreBridge?
+    var bridge: AirRelayCoreBridge?
     private let bonjour = BonjourDiscoveryService()
     private let micCapture = MicrophoneCaptureService()
-    private let audioPlayback: AudioReceivePlaybackPort = AudioPlaybackService()
+    let audioPlayback: AudioReceivePlaybackPort = AudioPlaybackService()
     private let interruptionMonitor = AudioInterruptionMonitor()
     private let hapticEngine = HapticFeedbackEngine()
     let cameraCapture = CameraCaptureService()
     let broadcastTriggerController = SystemBroadcastTriggerController()
-    private let videoEncoder = VideoHardwareEncoder()
-    private let videoSender = VideoUdpSender()
-    private let broadcastBridge = LocalBroadcastBridge()
+    let videoEncoder = VideoHardwareEncoder()
+    let videoSender = VideoUdpSender()
+    let broadcastBridge = LocalBroadcastBridge()
     private var routeObserver: NSObjectProtocol?
     private var pollTimer: Timer?
     private var pendingResumeTask: Task<Void, Never>?
     private var isMicCapturing = false
-    private var isVideoStreaming = false
-    private var isVideoTabVisible = false
+    var isVideoStreaming = false
+    var isVideoTabVisible = false
     private var idleSince: Date?
     private var standbyPollCounter = 0
     private var isPlaybackTransitioning = false
@@ -357,7 +357,7 @@ final class AirRelayCoordinator: ObservableObject {
     /// True when the CoreAudio output unit should run — either for PC audio playback OR as a
     /// silent `.playback + .mixWithOthers` background keep-alive while RelayKit broadcast is active
     /// (prevents iOS from suspending the main app after ~3s in background).
-    private var needsAudioOutputUnitRunning: Bool {
+    var needsAudioOutputUnitRunning: Bool {
         guard isSessionActive && !isPausedByInterruption else { return false }
         return playbackEnabled || (videoEnabled && videoSourceMode.usesReplayKitBroadcast)
     }
@@ -396,7 +396,7 @@ final class AirRelayCoordinator: ObservableObject {
         }
     }
 
-    private func syncBroadcastAudioForwardingFlag() {
+    func syncBroadcastAudioForwardingFlag() {
         let forwardVideo = isSessionActive
             && !isPausedByInterruption
             && isVideoStreaming
@@ -416,7 +416,7 @@ final class AirRelayCoordinator: ObservableObject {
 
     /// Ensures the Rust outbound audio transport is running whenever either hardware mic OR
     /// ReplayKit `.audioApp` system audio needs to stream to the paired PC.
-    private func syncOutboundAudioTransportIfNeeded(targetId: String?) {
+    func syncOutboundAudioTransportIfNeeded(targetId: String?) {
         guard let bridge else { return }
         let needAudioTransport = isSessionActive
             && !isPausedByInterruption
@@ -1794,333 +1794,6 @@ final class AirRelayCoordinator: ObservableObject {
         }
     }
 
-    // MARK: - Video Capture & Broadcast Orchestration
-
-    func setVideoTabVisible(_ visible: Bool) {
-        isVideoTabVisible = visible
-        if visible && videoSourceMode == .camera {
-            startCameraPreviewIfPermitted()
-        } else if !visible && !(isVideoStreaming && videoSourceMode == .camera) {
-            cameraCapture.stopPreview()
-        }
-    }
-
-    func updateVideoEnabled(_ enabled: Bool) {
-        triggerSwitchHaptic()
-        videoEnabled = enabled
-        UserDefaults.standard.set(enabled, forKey: DefaultsKey.videoEnabled)
-
-        guard isSessionActive && !isPausedByInterruption else {
-            if !enabled {
-                stopVideoChannelOnly()
-            }
-            appendLog(enabled ? "视频采集推流已启用（开始串流后生效）" : "视频采集推流已关闭")
-            return
-        }
-
-        if enabled {
-            if let targetId = selectedTargetDevice?.deviceId {
-                startVideoChannel(to: targetId)
-            }
-        } else {
-            stopVideoChannelOnly()
-            appendLog("已关闭视频采集推流（串流保持开启，随时可重新启用）")
-        }
-    }
-
-    func updateVideoSourceMode(_ mode: VideoSourceMode) {
-        guard mode != videoSourceMode else { return }
-        triggerSegmentedHaptic()
-        videoSourceMode = mode
-        UserDefaults.standard.set(mode.rawValue, forKey: DefaultsKey.videoSourceMode)
-
-        if isVideoStreaming, let targetId = selectedTargetDevice?.deviceId {
-            stopVideoChannelOnly()
-            startVideoChannel(to: targetId)
-        } else if isVideoTabVisible {
-            if mode == .camera {
-                startCameraPreviewIfPermitted()
-            } else {
-                cameraCapture.stopPreview()
-            }
-        }
-        appendLog("视频采集源已切换为：\(mode.title)")
-    }
-
-    func updateVideoResolution(_ resolution: VideoResolutionPreset) {
-        guard resolution != videoResolution else { return }
-        triggerSegmentedHaptic()
-        videoResolution = resolution
-        UserDefaults.standard.set(resolution.rawValue, forKey: DefaultsKey.videoResolution)
-        applyCameraAndEncoderConfig()
-    }
-
-    func updateVideoFps(_ fps: VideoFpsPreset) {
-        guard fps != videoFps else { return }
-        triggerSegmentedHaptic()
-        videoFps = fps
-        UserDefaults.standard.set(fps.rawValue, forKey: DefaultsKey.videoFps)
-        applyCameraAndEncoderConfig()
-    }
-
-    func updateVideoBitrate(_ bitrate: VideoBitratePreset) {
-        guard bitrate != videoBitrate else { return }
-        triggerSegmentedHaptic()
-        videoBitrate = bitrate
-        UserDefaults.standard.set(bitrate.rawValue, forKey: DefaultsKey.videoBitrate)
-        applyCameraAndEncoderConfig()
-    }
-
-    func selectCameraLens(_ lens: CameraLensOption) {
-        triggerHaptic(.light)
-        selectedCameraLensId = lens.id
-        UserDefaults.standard.set(lens.id, forKey: DefaultsKey.selectedCameraLens)
-        if !lens.supportsTorch {
-            torchEnabled = false
-        }
-        applyCameraAndEncoderConfig()
-        appendLog("摄像头镜头切换为：\(lens.name)")
-    }
-
-    func flipCamera() {
-        let wantFront = !(selectedCameraLens?.isFront ?? false)
-        if let target = availableCameraLenses.first(where: { $0.isFront == wantFront }) {
-            selectCameraLens(target)
-        }
-    }
-
-    func updateCameraMirrored(_ mirrored: Bool) {
-        triggerSwitchHaptic()
-        cameraMirrored = mirrored
-        UserDefaults.standard.set(mirrored, forKey: DefaultsKey.cameraMirrored)
-        applyCameraAndEncoderConfig()
-    }
-
-    func toggleTorch() {
-        guard selectedCameraLens?.supportsTorch == true else { return }
-        triggerSwitchHaptic()
-        torchEnabled.toggle()
-        applyCameraAndEncoderConfig()
-    }
-
-    func updateBroadcastSystemAudioEnabled(_ enabled: Bool) {
-        triggerSwitchHaptic()
-        broadcastSystemAudioEnabled = enabled
-        UserDefaults.standard.set(enabled, forKey: DefaultsKey.broadcastSystemAudio)
-        syncBroadcastAudioForwardingFlag()
-        syncOutboundAudioTransportIfNeeded(targetId: selectedTargetDevice?.deviceId)
-        appendLog(enabled ? "录屏同时采集系统声音已开启" : "录屏同时采集系统声音已关闭")
-    }
-
-    func requestVideoKeyframe() {
-        triggerHaptic(.light)
-        videoEncoder.forceKeyFrame()
-    }
-
-    private func applyCameraAndEncoderConfig() {
-        cameraCapture.updateConfiguration(
-            lensId: selectedCameraLensId,
-            resolution: videoResolution,
-            fps: videoFps,
-            mirrored: cameraMirrored,
-            torchEnabled: torchEnabled
-        )
-        if isVideoStreaming && videoSourceMode == .camera {
-            let dims = videoResolution.dimensions
-            videoEncoder.configure(
-                width: dims.width,
-                height: dims.height,
-                fps: videoFps.rawValue,
-                bitrateBps: videoBitrate.rawValue,
-                isScreenBroadcast: false
-            )
-        }
-    }
-
-    private func startCameraPreviewIfPermitted() {
-        Task {
-            let granted = await ensureCameraPermission()
-            guard granted else { return }
-            guard isVideoTabVisible || (isVideoStreaming && videoSourceMode == .camera) else { return }
-            cameraCapture.startPreview(
-                lensId: selectedCameraLensId,
-                resolution: videoResolution,
-                fps: videoFps,
-                mirrored: cameraMirrored,
-                torchEnabled: torchEnabled
-            )
-        }
-    }
-
-    func triggerSystemBroadcastSheet() {
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 120_000_000)
-            self.broadcastTriggerController.triggerBroadcastSheet()
-        }
-    }
-
-    private func startVideoChannel(to deviceId: String) {
-        guard let target = snapshot?.pairedDevices.first(where: { $0.deviceId == deviceId }),
-              let (host, servicePort) = Self.parseHostAndPort(target.address) else {
-            bannerError = "无法解析目标设备的局域网地址"
-            return
-        }
-        let localId = snapshot?.localDeviceId ?? "ios-unknown"
-
-        switch videoSourceMode {
-        case .camera:
-            broadcastBridge.stop(stopRemoteBroadcast: true)
-            Task {
-                let granted = await ensureCameraPermission()
-                guard isSessionActive && !isPausedByInterruption && videoEnabled && videoSourceMode == .camera else {
-                    return
-                }
-                guard granted else {
-                    bannerError = "未获得相机权限，请在“设置 → 隐私与安全性 → 相机”中允许 AirRelay"
-                    appendLog("相机权限未授权，无法开始摄像头串流", isWarning: true)
-                    return
-                }
-                let dims = videoResolution.dimensions
-                videoEncoder.configure(
-                    width: dims.width,
-                    height: dims.height,
-                    fps: videoFps.rawValue,
-                    bitrateBps: videoBitrate.rawValue,
-                    isScreenBroadcast: false
-                )
-                videoSender.start(
-                    targetHost: host,
-                    servicePort: servicePort,
-                    localDeviceId: localId,
-                    sourceLabel: "摄像头 · \(selectedCameraLens?.shortName ?? "主摄")"
-                )
-                cameraCapture.startPreview(
-                    lensId: selectedCameraLensId,
-                    resolution: videoResolution,
-                    fps: videoFps,
-                    mirrored: cameraMirrored,
-                    torchEnabled: torchEnabled
-                )
-                cameraCapture.setStreamingFrames(true)
-                isVideoStreaming = true
-                syncOutboundAudioTransportIfNeeded(targetId: deviceId)
-                let vPort = VideoUdpSender.videoPort(forServicePort: servicePort)
-                appendLog("摄像头 H.264 串流已启动 → \(host):\(vPort) (\(videoResolution.label) \(videoFps.label))")
-            }
-
-        case .screenBroadcast:
-            cameraCapture.setStreamingFrames(false)
-            if !isVideoTabVisible {
-                cameraCapture.stopPreview()
-            }
-            videoEncoder.stop()
-            videoSender.start(
-                targetHost: host,
-                servicePort: servicePort,
-                localDeviceId: localId,
-                sourceLabel: "屏幕录制 (ReplayKit)"
-            )
-            broadcastBridge.start()
-            isVideoStreaming = true
-            syncOutboundAudioTransportIfNeeded(targetId: deviceId)
-            syncBroadcastAudioForwardingFlag()
-            if let bridge, !audioPlayback.isRunning {
-                syncPlaybackEngineAsync(wantEnabled: true, bridge: bridge)
-            }
-            if !isBroadcastReceiving {
-                triggerSystemBroadcastSheet()
-            }
-            let vPort = VideoUdpSender.videoPort(forServicePort: servicePort)
-            appendLog("已弹出系统录屏权限并启动录屏中继 → \(host):\(vPort)")
-
-        case .systemAudioOnly:
-            cameraCapture.setStreamingFrames(false)
-            if !isVideoTabVisible {
-                cameraCapture.stopPreview()
-            }
-            videoEncoder.stop()
-            videoSender.stop()
-            broadcastBridge.start()
-            isVideoStreaming = true
-            syncOutboundAudioTransportIfNeeded(targetId: deviceId)
-            syncBroadcastAudioForwardingFlag()
-            if let bridge, !audioPlayback.isRunning {
-                syncPlaybackEngineAsync(wantEnabled: true, bridge: bridge)
-            }
-            if !isBroadcastReceiving {
-                triggerSystemBroadcastSheet()
-            }
-            appendLog("已弹出系统录屏权限以仅采集系统声音（已跳过视频编码并启动后台保活）")
-        }
-    }
-
-    private func stopVideoChannelOnly() {
-        let shouldStopBroadcast = isVideoStreaming || isBroadcastReceiving
-        isVideoStreaming = false
-        broadcastBridge.setCaptureModes(
-            forwardVideo: false,
-            forwardSystemAudio: false,
-            audioOnlyExtension: false
-        )
-        cameraCapture.setStreamingFrames(false)
-        videoEncoder.stop()
-        videoSender.stop()
-        broadcastBridge.stop(stopRemoteBroadcast: shouldStopBroadcast)
-        if !isVideoTabVisible {
-            cameraCapture.stopPreview()
-        }
-        syncOutboundAudioTransportIfNeeded(targetId: selectedTargetDevice?.deviceId)
-        if let bridge, !needsAudioOutputUnitRunning && audioPlayback.isRunning {
-            syncPlaybackEngineAsync(wantEnabled: false, bridge: bridge)
-        }
-        videoTelemetry = .idle
-        isBroadcastReceiving = false
-    }
-
-    private static func parseHostAndPort(_ address: String) -> (String, UInt16)? {
-        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let lastColon = trimmed.lastIndex(of: ":") else {
-            return trimmed.isEmpty ? nil : (trimmed, 8899)
-        }
-        let host = String(trimmed[..<lastColon]).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        let portStr = String(trimmed[trimmed.index(after: lastColon)...])
-        guard !host.isEmpty, let port = UInt16(portStr) else { return nil }
-        return (host, port)
-    }
-
-    private func refreshCameraPermissionState() {
-        switch AVCaptureDevice.authorizationStatus(for: .video) {
-        case .authorized:
-            cameraPermission = .granted
-        case .denied, .restricted:
-            cameraPermission = .denied
-        case .notDetermined:
-            cameraPermission = .undetermined
-        @unknown default:
-            cameraPermission = .undetermined
-        }
-    }
-
-    private func ensureCameraPermission() async -> Bool {
-        refreshCameraPermissionState()
-        switch cameraPermission {
-        case .granted:
-            return true
-        case .denied:
-            return false
-        case .undetermined:
-            let granted = await AVCaptureDevice.requestAccess(for: .video)
-            refreshCameraPermissionState()
-            if granted {
-                availableCameraLenses = CameraCaptureService.discoverAvailableLenses()
-                if selectedCameraLensId == nil {
-                    selectedCameraLensId = availableCameraLenses.first?.id
-                }
-            }
-            return granted
-        }
-    }
-
     func updatePlaybackMuted(_ muted: Bool) {
         triggerHaptic(.light)
         playbackMuted = muted
@@ -2167,7 +1840,7 @@ final class AirRelayCoordinator: ObservableObject {
         }
     }
 
-    private func syncPlaybackEngineAsync(
+    func syncPlaybackEngineAsync(
         wantEnabled: Bool,
         bridge: AirRelayCoreBridge,
         forceRestart: Bool = false
@@ -2440,7 +2113,7 @@ final class AirRelayCoordinator: ObservableObject {
         }
     }
 
-    private func appendLog(_ message: String, isWarning: Bool = false) {
+    func appendLog(_ message: String, isWarning: Bool = false) {
         guard diagnosticLoggingEnabled else { return }
         let entry = IosEventLogEntry(
             timestamp: Self.timeFormatter.string(from: Date()),
@@ -2453,15 +2126,15 @@ final class AirRelayCoordinator: ObservableObject {
         }
     }
 
-    private func triggerSwitchHaptic() {
+    func triggerSwitchHaptic() {
         hapticEngine.playSwitchToggle(enabled: hapticsEnabled)
     }
 
-    private func triggerSegmentedHaptic() {
+    func triggerSegmentedHaptic() {
         hapticEngine.playSegmentedSelection(enabled: hapticsEnabled)
     }
 
-    private func triggerHaptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
+    func triggerHaptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
         hapticEngine.playImpact(style, enabled: hapticsEnabled)
     }
 

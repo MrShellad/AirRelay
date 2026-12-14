@@ -39,7 +39,6 @@ impl DesktopView {
         theme: Theme,
         _viewport_width: f32,
         breakpoint: LayoutBreakpoint,
-        sidebar_visible: bool,
         inspector_visible: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -72,48 +71,8 @@ impl DesktopView {
             .flex()
             .items_center()
             .gap_2p5()
-            // Left: Brand signature + always-available sidebar collapse/expand toggle
+            // Left: Brand signature (sidebar collapse/expand lives at bottom of left sidebar / rail)
             .child(brand_cluster)
-            .child(
-                div().flex_shrink_0().child(
-                    Button::new(
-                        "toggle-sidebar",
-                        if sidebar_visible {
-                            "收起侧栏"
-                        } else {
-                            "展开侧栏"
-                        },
-                    )
-                    .variant(if sidebar_visible {
-                        ButtonVariant::Ghost
-                    } else {
-                        ButtonVariant::Tinted
-                    })
-                    .size(ButtonSize::Sm)
-                    .tooltip(Tooltip::state(
-                        "左侧设备栏",
-                        if sidebar_visible {
-                            "已展开"
-                        } else {
-                            "已收起"
-                        },
-                        if sidebar_visible {
-                            TooltipTone::Info
-                        } else {
-                            TooltipTone::Neutral
-                        },
-                    ))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let next = !this.effective_sidebar_visible();
-                        this.sidebar_override = Some(next);
-                        if next && breakpoint == LayoutBreakpoint::Compact {
-                            this.inspector_override = Some(false);
-                        }
-                        cx.notify();
-                    }))
-                    .render(theme),
-                ),
-            )
             // NDI-style inbound Tally badge when a remote mixer/receiver is actively using this PC
             .when(self.ui.inbound_tally.is_active(), |bar| {
                 let is_program = self.ui.inbound_tally.on_program;

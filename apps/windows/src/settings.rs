@@ -6,6 +6,7 @@
 //! write-then-rename.
 
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -75,6 +76,9 @@ pub struct GeneralSettings {
     /// host only acts as a remote switch. When `true`, this controller also runs local denoise DSP.
     #[serde(default)]
     pub force_controller_denoise: bool,
+    /// Per-device custom refined icon overrides (`device_id` -> `"pc" | "mac" | "phone" | "pad"`).
+    #[serde(default)]
+    pub device_icon_overrides: BTreeMap<String, String>,
 }
 
 impl Default for GeneralSettings {
@@ -90,6 +94,7 @@ impl Default for GeneralSettings {
             close_to_tray: true,
             encrypted_transport: false,
             force_controller_denoise: false,
+            device_icon_overrides: BTreeMap::new(),
         }
     }
 }

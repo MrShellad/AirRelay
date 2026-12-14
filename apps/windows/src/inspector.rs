@@ -758,7 +758,11 @@ impl DesktopView {
                                             .items_center()
                                             .justify_center()
                                             .child(icons::render(
-                                                icons::for_device_kind(dev_kind),
+                                                icons::for_device_icon(
+                                                    self.ui.resolved_device_icon(
+                                                        &dev_id, dev_kind, &dev_name,
+                                                    ),
+                                                ),
                                                 20.0,
                                                 theme.cyan_400,
                                             )),
