@@ -35,7 +35,25 @@ impl DesktopView {
         self.ui.show_settings_modal = true;
         self.ui.settings_notice = None;
         self.ensure_curated_fonts_loaded_async(cx);
+        self.ensure_video_adapters_loaded_async(cx);
         cx.notify();
+    }
+
+    fn ensure_video_adapters_loaded_async(&self, cx: &mut Context<Self>) {
+        if self.ui.available_video_adapters.is_some() {
+            return;
+        }
+        let bg = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let adapters = bg
+                .spawn(async move { relay_windows::list_video_decode_adapters() })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.ui.available_video_adapters = Some(adapters);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn ensure_curated_fonts_loaded_async(&self, cx: &mut Context<Self>) {
@@ -967,6 +985,92 @@ impl DesktopView {
                             .render(theme),
                     ),
             )
+            // Video hardware decoder adapter selection (D3D11 GPU / CPU fallback, hot-swapped live)
+            .child({
+                let select_id = "settings-video-decoder-adapter";
+                let select_open = self.ui.open_select_id.as_deref() == Some(select_id);
+                let adapters = self.ui.available_video_adapters.as_deref().unwrap_or(&[]);
+                let trigger_label = adapters
+                    .iter()
+                    .find(|a| a.id == self.ui.video_decoder_adapter)
+                    .map(|a| a.name.clone())
+                    .unwrap_or_else(|| match self.ui.video_decoder_adapter.as_str() {
+                        "software" => "仅 CPU 软解（MediaFoundation SW）".into(),
+                        _ => "自动选择（优先 GPU 硬解）".into(),
+                    });
+                let active_backend = if self.ui.video_telemetry.decoder_backend.is_empty() {
+                    "就绪".to_string()
+                } else {
+                    self.ui.video_telemetry.decoder_backend.clone()
+                };
+                let options: Vec<SelectOption> = adapters
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, adapter)| {
+                        let id_clone = adapter.id.clone();
+                        let name_clone = adapter.name.clone();
+                        let is_selected = self.ui.video_decoder_adapter == adapter.id;
+                        SelectOption::new(format!("video-adapter-{idx}"), adapter.name.clone())
+                            .selected(is_selected)
+                            .on_select(cx.listener(move |this, _, _, cx| {
+                                this.ui.video_decoder_adapter = id_clone.clone();
+                                this.ui.open_select_id = None;
+                                let paired = this.ui.paired_device_ids.clone();
+                                this.video.restart_with_adapter(&id_clone, &paired);
+                                this.ui.settings_notice =
+                                    Some(format!("已切换视频解码器：{name_clone}"));
+                                cx.notify();
+                            }))
+                    })
+                    .collect();
+
+                div()
+                    .w_full()
+                    .p_3()
+                    .rounded(px(radius::XL))
+                    .bg(theme.surface_raised)
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(typography::XS))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text_white)
+                                    .child("视频硬件解码器 (1080p / 4K 加速)"),
+                            )
+                            .child(
+                                div()
+                                    .font_family(typography::FONT_MONO)
+                                    .text_size(px(typography::MICRO))
+                                    .text_color(theme.emerald_400)
+                                    .truncate()
+                                    .child(active_backend),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(typography::MICRO))
+                            .text_color(theme.text_muted)
+                            .child("双显卡主机可指定核显（QuickSync）或独显（NVDEC/AMF）承担 H.264 硬解，切换即时生效"),
+                    )
+                    .child(
+                        Select::new(select_id, trigger_label)
+                            .open(select_open && !options.is_empty())
+                            .on_toggle(cx.listener(move |this, _, _, cx| {
+                                this.ui.toggle_select(select_id);
+                                cx.notify();
+                            }))
+                            .options(options)
+                            .render(theme),
+                    )
+            })
             // Remote control permission
             .child(
                 div()

@@ -400,6 +400,45 @@ impl DesktopView {
                         theme,
                     )),
             )
+            // 4. Video Pipeline Debug Telemetry
+            .child({
+                let vt = &self.ui.video_telemetry;
+                let video_src = if vt.active {
+                    format!(
+                        "{}×{} · {}",
+                        vt.width,
+                        vt.height,
+                        crate::video_bridge::format_video_bitrate(vt.bitrate_bps)
+                    )
+                } else {
+                    format!("待机 · UDP {}", self.ui.video_listen_port)
+                };
+                let backend_label = if vt.decoder_backend.is_empty() {
+                    "未初始化".to_string()
+                } else if vt.transport_mode.is_empty() {
+                    vt.decoder_backend.clone()
+                } else {
+                    format!("{} · {}", vt.transport_mode, vt.decoder_backend)
+                };
+                diag_section("视频管线诊断", theme)
+                    .child(diag_row("解码后端 / 视频源", format!("{backend_label} · {video_src}"), theme))
+                    .child(diag_row(
+                        "收片 / 重组→解码",
+                        format!(
+                            "{} 片/s · {} → {} FPS",
+                            vt.chunks_per_sec, vt.assembled_fps, vt.fps
+                        ),
+                        theme,
+                    ))
+                    .child(diag_row(
+                        "丢帧 / 队列 / 错 / 耗时",
+                        format!(
+                            "{} / {} / {} · {} ms",
+                            vt.frames_dropped, vt.queue_dropped, vt.decode_errors, vt.avg_decode_ms
+                        ),
+                        theme,
+                    ))
+            })
             .when_some(self.ui.diagnostics_export_notice.clone(), |col, notice| {
                 col.child(
                     div()

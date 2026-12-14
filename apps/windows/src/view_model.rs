@@ -214,6 +214,10 @@ impl MixerTrack {
 pub struct MasterBusState {
     pub gain: u8,
     pub muted: bool,
+    /// Master gate for local playback & virtual microphone outputs (does not alter selected routes).
+    pub local_enabled: bool,
+    /// Master gate for remote paired-device streaming outputs (does not alter selected routes).
+    pub remote_enabled: bool,
     pub limiter_enabled: bool,
     pub sample_rate_khz: u16,
     pub stream_bitrate_kbps: u16,
@@ -226,6 +230,8 @@ impl Default for MasterBusState {
         Self {
             gain: DEFAULT_PRESET_VOLUME_GAIN,
             muted: false,
+            local_enabled: true,
+            remote_enabled: true,
             limiter_enabled: true,
             sample_rate_khz: 48,
             stream_bitrate_kbps: 128,
@@ -311,6 +317,16 @@ pub enum InspectorPanelTab {
     TrackSettings,
     Output,
     RemoteDevice,
+}
+
+/// Filter category for the Output Routes panel beside the video stage.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum OutputRoutesFilter {
+    #[default]
+    All,
+    VirtualMic,
+    LocalAudio,
+    PairedDevices,
 }
 
 /// Drives the context-sensitive right inspector.
@@ -451,6 +467,7 @@ pub struct MediaUiState {
     pub live_packets_received: u64,
     pub live_packets_dropped: u64,
     pub show_video_stage: bool,
+    pub output_routes_filter: OutputRoutesFilter,
     pub show_diagnostics_popover: bool,
     pub show_settings_modal: bool,
     pub active_settings_tab: SettingsTab,
@@ -470,6 +487,8 @@ pub struct MediaUiState {
     pub pipeline_debug: AudioPipelineDebug,
     pub video_telemetry: VideoTelemetry,
     pub video_listen_port: u16,
+    pub video_decoder_adapter: String,
+    pub available_video_adapters: Option<Vec<relay_core::video::VideoAdapterInfo>>,
     pub latency_ping_status: LatencyPingStatus,
     pub test_tone_active: bool,
     pub show_add_track_popover: bool,
@@ -564,6 +583,8 @@ impl Default for MediaUiState {
             video_listen_port: relay_protocol::video::video_port_for(
                 relay_protocol::discovery::DEFAULT_SERVICE_PORT,
             ),
+            video_decoder_adapter: "auto".into(),
+            available_video_adapters: None,
             latency_ping_status: LatencyPingStatus::Idle,
             test_tone_active: false,
             show_add_track_popover: false,
@@ -584,6 +605,7 @@ impl Default for MediaUiState {
             master_bus: MasterBusState::default(),
             inspector_panel_tab: InspectorPanelTab::TrackSettings,
             inspector_target: InspectorTarget::MasterBus,
+            output_routes_filter: OutputRoutesFilter::All,
         }
     }
 }

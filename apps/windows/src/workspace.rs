@@ -19,7 +19,10 @@ use crate::{
     },
     icons::{self, Icon},
     theme::{Theme, radius, sp as px, typography},
-    view_model::{AudioSourceKind, InspectorPanelTab, InspectorTarget, MixerTab, MixerTrack},
+    view_model::{
+        AudioSourceKind, InspectorPanelTab, InspectorTarget, MixerTab, MixerTrack,
+        OutputRoutesFilter,
+    },
 };
 
 impl DesktopView {
@@ -91,11 +94,20 @@ impl DesktopView {
             format!("{active_device_name} · 待机")
         };
         let bottom_meta_text = if video_active {
+            let proto = if video_telemetry.transport_mode.is_empty() {
+                "UDP"
+            } else {
+                video_telemetry.transport_mode.as_str()
+            };
             format!(
-                "已收 {} 帧 · 丢帧 {} · 旋转 {}°",
-                video_telemetry.frames_received,
+                "{proto} · {} · 重组 {} → 解码 {} FPS · 丢 {}/队 {}/错 {} · {}ms",
+                video_telemetry.decoder_backend,
+                video_telemetry.assembled_fps,
+                video_telemetry.fps,
                 video_telemetry.frames_dropped,
-                self.ui.rotation_deg
+                video_telemetry.queue_dropped,
+                video_telemetry.decode_errors,
+                video_telemetry.avg_decode_ms,
             )
         } else {
             format!(
@@ -252,14 +264,14 @@ impl DesktopView {
                     )),
             );
 
-        // 1. Upper Video Preview Stage
+        // 1. Upper Video Preview Stage + Right Output Routes Side Panel
         let video_selected = self.ui.inspector_target == InspectorTarget::VideoStage;
         let preview_stage = div()
             .id("video-preview-stage")
             .relative()
             .flex_1()
-            .min_h(px(200.0))
-            .w_full()
+            .min_w_0()
+            .h_full()
             .bg(theme.preview_bg)
             .overflow_hidden()
             .flex()
@@ -587,7 +599,7 @@ impl DesktopView {
         }))
         .render(theme);
 
-        // 2. Lower Edge-to-Edge Vertical Console Mixer + Pinned Vertical Master Bus
+        // 2. Lower Edge-to-Edge Vertical Console Mixer (+ Pinned Master Bus fallback when video is hidden)
         let show_video = self.ui.show_video_stage;
         let mixer_section = div()
             .id("audio-mixer-workspace")
@@ -597,7 +609,31 @@ impl DesktopView {
             .flex()
             .gap_0()
             .child(self.render_mixer_tracks_panel(theme, cx))
-            .child(self.render_master_bus_panel(theme, cx));
+            .when(!show_video, |row| {
+                row.child(self.render_master_bus_panel(theme, cx))
+            });
+
+        let upper_stage_row = div()
+            .id("upper-stage-row")
+            .flex_1()
+            .min_h(px(200.0))
+            .w_full()
+            .overflow_hidden()
+            .flex()
+            .gap_0()
+            .child(preview_stage)
+            .child(
+                div()
+                    .id("stage-output-console-group")
+                    .flex_shrink_0()
+                    .h_full()
+                    .min_h_0()
+                    .bg(theme.surface_base)
+                    .flex()
+                    .gap_0()
+                    .child(self.render_output_routes_panel(theme, cx))
+                    .child(self.render_master_bus_panel(theme, cx)),
+            );
 
         div()
             .id("central-workspace")
@@ -609,9 +645,737 @@ impl DesktopView {
             .flex_col()
             .gap_0()
             .when(show_video, |col| {
-                col.child(preview_stage).child(mixer_resize_handle)
+                col.child(upper_stage_row).child(mixer_resize_handle)
             })
             .child(mixer_section)
+    }
+
+    /// Dedicated Output Routes side panel beside the video preview stage.
+    /// Lists all available output paths (Virtual Mics, Headphones/Speakers, Paired Devices)
+    /// with distinct per-type Phosphor icons and one-click pause/resume.
+    fn render_output_routes_panel(
+        &self,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let virtual_devices: Vec<_> = self
+            .ui
+            .output_devices
+            .iter()
+            .filter(|d| d.is_virtual)
+            .cloned()
+            .collect();
+        let physical_devices: Vec<_> = self
+            .ui
+            .output_devices
+            .iter()
+            .filter(|d| !d.is_virtual)
+            .cloned()
+            .collect();
+        let paired_devices = self.devices.clone();
+
+        let active_vmic_count = virtual_devices
+            .iter()
+            .filter(|d| self.ui.master_output_device_ids.contains(&d.id))
+            .count();
+        let active_local_spk_count = physical_devices
+            .iter()
+            .filter(|d| self.ui.master_output_device_ids.contains(&d.id))
+            .count();
+        let total_routes = virtual_devices.len() + physical_devices.len() + paired_devices.len();
+        let active_local_count = self.ui.master_output_device_ids.len();
+        let active_remote_count = self.ui.audio_streaming_target_ids.len();
+        let active_total = active_local_count + active_remote_count;
+        let has_saved_resume = !self.last_virtual_mic_ids.is_empty()
+            || !self.last_local_speaker_ids.is_empty()
+            || !self.last_remote_stream_ids.is_empty();
+        let active_filter = self.ui.output_routes_filter;
+
+        let mut items: Vec<gpui::Stateful<gpui::Div>> = Vec::with_capacity(total_routes);
+
+        // 1. Virtual Microphones
+        if matches!(
+            active_filter,
+            OutputRoutesFilter::All | OutputRoutesFilter::VirtualMic
+        ) {
+            for (idx, dev) in virtual_devices.into_iter().enumerate() {
+                let active = self.ui.master_output_device_ids.contains(&dev.id);
+                let dev_id = dev.id.clone();
+                items.push(output_route_item_card(
+                    format!("stage-route-vmic-{idx}"),
+                    dev.name,
+                    "虚拟麦克风".to_string(),
+                    if active {
+                        Icon::MicrophoneFill
+                    } else {
+                        Icon::Microphone
+                    },
+                    active,
+                    false,
+                    theme.cyan_400,
+                    theme.cyan_tint_bg,
+                    theme,
+                    cx.listener(move |this, _, _, cx| {
+                        this.audio
+                            .toggle_master_output_device(dev_id.clone(), &mut this.ui);
+                        cx.notify();
+                    }),
+                ));
+            }
+        }
+
+        // 2. Local Headphones & Speakers
+        if matches!(
+            active_filter,
+            OutputRoutesFilter::All | OutputRoutesFilter::LocalAudio
+        ) {
+            for (idx, dev) in physical_devices.into_iter().enumerate() {
+                let active = self.ui.master_output_device_ids.contains(&dev.id);
+                let dev_id = dev.id.clone();
+                let is_hp = is_headphone_device(&dev.name);
+                let kind_label = if is_hp {
+                    "本机耳机"
+                } else {
+                    "本机扬声器"
+                };
+                let default_tag = if dev.is_default { " · 默认" } else { "" };
+                let icon = match (is_hp, active) {
+                    (true, true) => Icon::HeadphonesFill,
+                    (true, false) => Icon::Headphones,
+                    (false, true) => Icon::SpeakerHighFill,
+                    (false, false) => Icon::SpeakerHigh,
+                };
+                items.push(output_route_item_card(
+                    format!("stage-route-local-{idx}"),
+                    dev.name,
+                    format!("{kind_label}{default_tag}"),
+                    icon,
+                    active,
+                    false,
+                    theme.emerald_400,
+                    theme.emerald_tint_bg,
+                    theme,
+                    cx.listener(move |this, _, _, cx| {
+                        this.audio
+                            .toggle_master_output_device(dev_id.clone(), &mut this.ui);
+                        cx.notify();
+                    }),
+                ));
+            }
+        }
+
+        // 3. Paired Remote Devices (distinct icon per device OS/kind)
+        if matches!(
+            active_filter,
+            OutputRoutesFilter::All | OutputRoutesFilter::PairedDevices
+        ) {
+            for (idx, dev) in paired_devices.into_iter().enumerate() {
+                let active = self.ui.is_streaming_to(&dev.id);
+                let offline = !dev.is_online && !active;
+                let dev_id = dev.id.clone();
+                let dev_addr = dev.address.clone();
+                let sublabel = if offline {
+                    format!("{} · 离线", dev.transport_badge)
+                } else {
+                    dev.transport_badge
+                };
+                items.push(output_route_item_card(
+                    format!("stage-route-peer-{idx}"),
+                    dev.name,
+                    sublabel,
+                    icons::for_device_kind(dev.device_kind),
+                    active,
+                    offline,
+                    theme.blue_400,
+                    theme.blue_tint_bg,
+                    theme,
+                    cx.listener(move |this, _, _, cx| {
+                        if this.audio.is_sending_to(&dev_id) {
+                            this.audio.stop_sending_to(&dev_id, &mut this.ui);
+                        } else if let Ok(addr) = dev_addr.parse() {
+                            this.audio.start_sending_to(&dev_id, addr, &mut this.ui);
+                        }
+                        cx.notify();
+                    }),
+                ));
+            }
+        }
+
+        div()
+            .id("stage-output-routes-panel")
+            .w(px(276.0))
+            .flex_shrink_0()
+            .h_full()
+            .min_h_0()
+            .bg(theme.surface_base)
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            // Panel header
+            .child(
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .px_3()
+                    .pt_3()
+                    .pb_2()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(icons::render(Icon::Broadcast, 14.0, theme.cyan_400))
+                            .child(
+                                div()
+                                    .text_size(px(typography::XS))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text_white)
+                                    .child("输出路径"),
+                            )
+                            .child(
+                                div()
+                                    .px(px(5.0))
+                                    .py(px(1.0))
+                                    .rounded(px(radius::FULL))
+                                    .bg(if active_total > 0 {
+                                        theme.emerald_tint_bg
+                                    } else {
+                                        theme.surface_control
+                                    })
+                                    .font_family(typography::FONT_MONO)
+                                    .text_size(px(typography::MICRO))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if active_total > 0 {
+                                        theme.emerald_400
+                                    } else {
+                                        theme.text_muted
+                                    })
+                                    .child(format!("{active_total}/{total_routes}")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .when(active_total > 0 || has_saved_resume, |row| {
+                                let is_pause = active_total > 0;
+                                row.child(
+                                    Button::icon_only(
+                                        "stage-routes-pause-all",
+                                        if is_pause {
+                                            Icon::PauseFill
+                                        } else {
+                                            Icon::PlayFill
+                                        },
+                                        if is_pause {
+                                            "一键暂停全部输出"
+                                        } else {
+                                            "一键恢复上次输出"
+                                        },
+                                    )
+                                    .variant(if is_pause {
+                                        ButtonVariant::Danger
+                                    } else {
+                                        ButtonVariant::Tinted
+                                    })
+                                    .size(ButtonSize::Xs)
+                                    .tooltip(Tooltip::state(
+                                        if is_pause {
+                                            "暂停全部输出路径"
+                                        } else {
+                                            "恢复上次输出路径"
+                                        },
+                                        if is_pause {
+                                            format!("当前 {active_total} 路活跃")
+                                        } else {
+                                            "已全部暂停".into()
+                                        },
+                                        if is_pause {
+                                            TooltipTone::Warning
+                                        } else {
+                                            TooltipTone::Info
+                                        },
+                                    ))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if is_pause {
+                                            this.last_virtual_mic_ids = this
+                                                .ui
+                                                .output_devices
+                                                .iter()
+                                                .filter(|d| {
+                                                    d.is_virtual
+                                                        && this
+                                                            .ui
+                                                            .master_output_device_ids
+                                                            .contains(&d.id)
+                                                })
+                                                .map(|d| d.id.clone())
+                                                .collect();
+                                            this.last_local_speaker_ids = this
+                                                .ui
+                                                .output_devices
+                                                .iter()
+                                                .filter(|d| {
+                                                    !d.is_virtual
+                                                        && this
+                                                            .ui
+                                                            .master_output_device_ids
+                                                            .contains(&d.id)
+                                                })
+                                                .map(|d| d.id.clone())
+                                                .collect();
+                                            this.last_remote_stream_ids =
+                                                this.ui.audio_streaming_target_ids.clone();
+                                            this.audio.clear_master_output_devices_by_virtual(
+                                                true,
+                                                &mut this.ui,
+                                            );
+                                            this.audio.clear_master_output_devices_by_virtual(
+                                                false,
+                                                &mut this.ui,
+                                            );
+                                            this.audio.stop_sending(&mut this.ui);
+                                        } else {
+                                            let local_ids: Vec<String> = this
+                                                .last_virtual_mic_ids
+                                                .iter()
+                                                .chain(this.last_local_speaker_ids.iter())
+                                                .filter(|id| {
+                                                    this.ui
+                                                        .output_devices
+                                                        .iter()
+                                                        .any(|d| &d.id == *id)
+                                                })
+                                                .cloned()
+                                                .collect();
+                                            for id in local_ids {
+                                                if !this.ui.master_output_device_ids.contains(&id) {
+                                                    this.audio.toggle_master_output_device(
+                                                        id,
+                                                        &mut this.ui,
+                                                    );
+                                                }
+                                            }
+                                            let remote_targets: Vec<(String, String)> = this
+                                                .last_remote_stream_ids
+                                                .iter()
+                                                .filter_map(|id| {
+                                                    this.devices
+                                                        .iter()
+                                                        .find(|d| &d.id == id && d.is_online)
+                                                        .map(|d| (d.id.clone(), d.address.clone()))
+                                                })
+                                                .collect();
+                                            for (dev_id, addr_str) in remote_targets {
+                                                if let Ok(addr) = addr_str.parse() {
+                                                    this.audio.start_sending_to(
+                                                        &dev_id,
+                                                        addr,
+                                                        &mut this.ui,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .render(theme),
+                                )
+                            })
+                            .child(
+                                Button::icon_only(
+                                    "stage-routes-refresh",
+                                    Icon::Refresh,
+                                    "刷新可用输出设备",
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Xs)
+                                .tooltip(Tooltip::text("刷新音频输出设备"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.refresh_output_devices_async(cx);
+                                }))
+                                .render(theme),
+                            ),
+                    ),
+            )
+            // Segmented control for output type filtering (All / Virtual Mic / Local Audio / Paired Devices)
+            .child(
+                div().w_full().flex_shrink_0().px_2p5().pb_2().child(
+                    div()
+                        .w_full()
+                        .p(px(2.0))
+                        .rounded(px(radius::LG))
+                        .bg(theme.segmented_track)
+                        .flex()
+                        .items_center()
+                        .gap(px(2.0))
+                        .child(route_filter_segment(
+                            "route-filter-all",
+                            "全部输出路径",
+                            None,
+                            Some("全部"),
+                            active_filter == OutputRoutesFilter::All,
+                            active_total > 0,
+                            theme.text_white,
+                            theme,
+                            cx.listener(|this, _, _, cx| {
+                                this.ui.output_routes_filter = OutputRoutesFilter::All;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(route_filter_segment(
+                            "route-filter-vmic",
+                            "虚拟麦克风",
+                            Some(Icon::MicrophoneFill),
+                            None,
+                            active_filter == OutputRoutesFilter::VirtualMic,
+                            active_vmic_count > 0,
+                            theme.cyan_400,
+                            theme,
+                            cx.listener(|this, _, _, cx| {
+                                this.ui.output_routes_filter = OutputRoutesFilter::VirtualMic;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(route_filter_segment(
+                            "route-filter-local",
+                            "本机扬声器 / 耳机",
+                            Some(Icon::SpeakerHighFill),
+                            None,
+                            active_filter == OutputRoutesFilter::LocalAudio,
+                            active_local_spk_count > 0,
+                            theme.emerald_400,
+                            theme,
+                            cx.listener(|this, _, _, cx| {
+                                this.ui.output_routes_filter = OutputRoutesFilter::LocalAudio;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(route_filter_segment(
+                            "route-filter-peers",
+                            "已配对设备推流",
+                            Some(Icon::BroadcastFill),
+                            None,
+                            active_filter == OutputRoutesFilter::PairedDevices,
+                            active_remote_count > 0,
+                            theme.blue_400,
+                            theme,
+                            cx.listener(|this, _, _, cx| {
+                                this.ui.output_routes_filter = OutputRoutesFilter::PairedDevices;
+                                cx.notify();
+                            }),
+                        )),
+                ),
+            )
+            // Scrollable list of all output routes
+            .child(
+                div()
+                    .id("stage-output-routes-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .px_2p5()
+                    .pb_2p5()
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .when(items.is_empty(), |col| {
+                                col.child(
+                                    div()
+                                        .p_3()
+                                        .rounded(px(radius::LG))
+                                        .bg(theme.surface_raised)
+                                        .text_size(px(typography::XXS))
+                                        .text_color(theme.text_muted)
+                                        .text_center()
+                                        .child("暂未检测到音频输出设备或已配对设备"),
+                                )
+                            })
+                            .children(items),
+                    ),
+            )
+    }
+
+    /// Compact quick-toggle audio output port icons (Virtual Mic / Local Speakers / Paired Devices)
+    /// placed beside the Video Stage toggle for one-click enable/disable.
+    fn render_quick_output_port_dock(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let active_vmic_names: Vec<&str> = self
+            .ui
+            .output_devices
+            .iter()
+            .filter(|d| d.is_virtual && self.ui.master_output_device_ids.contains(&d.id))
+            .map(|d| d.name.as_str())
+            .collect();
+        let active_spk_names: Vec<&str> = self
+            .ui
+            .output_devices
+            .iter()
+            .filter(|d| !d.is_virtual && self.ui.master_output_device_ids.contains(&d.id))
+            .map(|d| d.name.as_str())
+            .collect();
+        let active_peer_names: Vec<&str> = self
+            .ui
+            .audio_streaming_target_ids
+            .iter()
+            .filter_map(|id| self.devices.iter().find(|d| &d.id == id))
+            .map(|d| d.name.as_str())
+            .collect();
+
+        let vmic_active = !active_vmic_names.is_empty();
+        let spk_active = !active_spk_names.is_empty();
+        let peer_active = !active_peer_names.is_empty();
+
+        let vmic_tip_status = match active_vmic_names.len() {
+            0 => "未启用 · 点击快捷启用（右键更多）".to_string(),
+            1 => format!("已启用 · {}（点击停用）", active_vmic_names[0]),
+            n => format!("已启用 {n} 路（点击停用）"),
+        };
+        let spk_tip_status = match active_spk_names.len() {
+            0 => "未启用 · 点击快捷启用（右键更多）".to_string(),
+            1 => format!("已启用 · {}（点击停用）", active_spk_names[0]),
+            n => format!("已启用 {n} 路（点击停用）"),
+        };
+        let peer_tip_status = match active_peer_names.len() {
+            0 => "未推流 · 点击快捷推流（右键更多）".to_string(),
+            1 => format!("推流中 · {}（点击停用）", active_peer_names[0]),
+            n => format!("同时推流 {n} 台设备（点击停用）"),
+        };
+
+        let open_output_inspector = |this: &mut Self| {
+            this.ui.inspector_panel_tab = InspectorPanelTab::Output;
+            this.inspector_override = Some(true);
+        };
+
+        div()
+            .p(px(2.0))
+            .rounded(px(radius::LG))
+            .bg(theme.chrome)
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            // 1. Virtual Microphone quick port
+            .child(quick_output_port_icon(
+                "quick-port-virtual-mic",
+                "虚拟麦克风输出",
+                if vmic_active {
+                    Icon::MicrophoneFill
+                } else {
+                    Icon::Microphone
+                },
+                vmic_active,
+                active_vmic_names.len(),
+                theme.cyan_400,
+                theme.cyan_tint_bg,
+                Tooltip::state(
+                    "虚拟麦克风",
+                    vmic_tip_status,
+                    if vmic_active {
+                        TooltipTone::Info
+                    } else {
+                        TooltipTone::Neutral
+                    },
+                ),
+                theme,
+                cx.listener(move |this, _, _, cx| {
+                    let active_ids: Vec<String> = this
+                        .ui
+                        .output_devices
+                        .iter()
+                        .filter(|d| {
+                            d.is_virtual && this.ui.master_output_device_ids.contains(&d.id)
+                        })
+                        .map(|d| d.id.clone())
+                        .collect();
+                    if !active_ids.is_empty() {
+                        this.last_virtual_mic_ids = active_ids;
+                        this.audio
+                            .clear_master_output_devices_by_virtual(true, &mut this.ui);
+                    } else {
+                        let available: Vec<String> = this
+                            .ui
+                            .output_devices
+                            .iter()
+                            .filter(|d| d.is_virtual)
+                            .map(|d| d.id.clone())
+                            .collect();
+                        let to_enable: Vec<String> = this
+                            .last_virtual_mic_ids
+                            .iter()
+                            .filter(|id| available.contains(id))
+                            .cloned()
+                            .collect();
+                        let targets = if !to_enable.is_empty() {
+                            to_enable
+                        } else {
+                            available.into_iter().take(1).collect()
+                        };
+                        if targets.is_empty() {
+                            open_output_inspector(this);
+                        } else {
+                            for id in targets {
+                                this.audio.toggle_master_output_device(id, &mut this.ui);
+                            }
+                        }
+                    }
+                    cx.notify();
+                }),
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    open_output_inspector(this);
+                    cx.notify();
+                }),
+            ))
+            // 2. Local Speakers / Headphones quick port
+            .child(quick_output_port_icon(
+                "quick-port-local-speakers",
+                "本机扬声器 / 耳机输出",
+                if spk_active {
+                    Icon::SpeakerHighFill
+                } else {
+                    Icon::SpeakerHigh
+                },
+                spk_active,
+                active_spk_names.len(),
+                theme.emerald_400,
+                theme.emerald_tint_bg,
+                Tooltip::state(
+                    "本机扬声器 / 耳机",
+                    spk_tip_status,
+                    if spk_active {
+                        TooltipTone::Success
+                    } else {
+                        TooltipTone::Neutral
+                    },
+                ),
+                theme,
+                cx.listener(move |this, _, _, cx| {
+                    let active_ids: Vec<String> = this
+                        .ui
+                        .output_devices
+                        .iter()
+                        .filter(|d| {
+                            !d.is_virtual && this.ui.master_output_device_ids.contains(&d.id)
+                        })
+                        .map(|d| d.id.clone())
+                        .collect();
+                    if !active_ids.is_empty() {
+                        this.last_local_speaker_ids = active_ids;
+                        this.audio
+                            .clear_master_output_devices_by_virtual(false, &mut this.ui);
+                    } else {
+                        let available: Vec<String> = this
+                            .ui
+                            .output_devices
+                            .iter()
+                            .filter(|d| !d.is_virtual)
+                            .map(|d| d.id.clone())
+                            .collect();
+                        let to_enable: Vec<String> = this
+                            .last_local_speaker_ids
+                            .iter()
+                            .filter(|id| available.contains(id))
+                            .cloned()
+                            .collect();
+                        let targets = if !to_enable.is_empty() {
+                            to_enable
+                        } else {
+                            this.ui
+                                .output_devices
+                                .iter()
+                                .find(|d| !d.is_virtual && d.is_default)
+                                .or_else(|| this.ui.output_devices.iter().find(|d| !d.is_virtual))
+                                .map(|d| vec![d.id.clone()])
+                                .unwrap_or_default()
+                        };
+                        if targets.is_empty() {
+                            open_output_inspector(this);
+                        } else {
+                            for id in targets {
+                                this.audio.toggle_master_output_device(id, &mut this.ui);
+                            }
+                        }
+                    }
+                    cx.notify();
+                }),
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    open_output_inspector(this);
+                    cx.notify();
+                }),
+            ))
+            // 3. Paired Remote Devices quick port
+            .child(quick_output_port_icon(
+                "quick-port-paired-devices",
+                "已配对设备推流",
+                if peer_active {
+                    Icon::BroadcastFill
+                } else {
+                    Icon::Broadcast
+                },
+                peer_active,
+                active_peer_names.len(),
+                theme.blue_400,
+                theme.blue_tint_bg,
+                Tooltip::state(
+                    "已配对设备推流",
+                    peer_tip_status,
+                    if peer_active {
+                        TooltipTone::Info
+                    } else {
+                        TooltipTone::Neutral
+                    },
+                ),
+                theme,
+                cx.listener(move |this, _, _, cx| {
+                    if !this.ui.audio_streaming_target_ids.is_empty() {
+                        this.last_remote_stream_ids = this.ui.audio_streaming_target_ids.clone();
+                        this.audio.stop_sending(&mut this.ui);
+                    } else {
+                        let restored: Vec<(String, String)> = this
+                            .last_remote_stream_ids
+                            .iter()
+                            .filter_map(|id| {
+                                this.devices
+                                    .iter()
+                                    .find(|d| &d.id == id && d.is_online)
+                                    .map(|d| (d.id.clone(), d.address.clone()))
+                            })
+                            .collect();
+                        let targets = if !restored.is_empty() {
+                            restored
+                        } else {
+                            this.selected_device_id
+                                .as_deref()
+                                .and_then(|sel| {
+                                    this.devices.iter().find(|d| d.id == sel && d.is_online)
+                                })
+                                .or_else(|| this.devices.iter().find(|d| d.is_online))
+                                .map(|d| vec![(d.id.clone(), d.address.clone())])
+                                .unwrap_or_default()
+                        };
+                        if targets.is_empty() {
+                            open_output_inspector(this);
+                        } else {
+                            for (dev_id, addr_str) in targets {
+                                if let Ok(addr) = addr_str.parse() {
+                                    this.audio.start_sending_to(&dev_id, addr, &mut this.ui);
+                                }
+                            }
+                        }
+                    }
+                    cx.notify();
+                }),
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    open_output_inspector(this);
+                    cx.notify();
+                }),
+            ))
     }
 
     fn render_mixer_tracks_panel(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
@@ -788,6 +1552,9 @@ impl DesktopView {
                                             anchor.child(add_track_popover.render(theme))
                                         }),
                                 )
+                            })
+                            .when(!self.ui.show_video_stage, |row| {
+                                row.child(self.render_quick_output_port_dock(theme, cx))
                             })
                             .child(
                                 Button::new(
@@ -1727,12 +2494,15 @@ impl DesktopView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let selected = self.ui.inspector_target == InspectorTarget::MasterBus;
         let (master_l, master_r) = self.ui.master_levels();
         let master_peak = master_l.max(master_r);
         let active_count = self.ui.active_virtual_mic_track_count();
         let start_gain = self.ui.master_bus.gain;
-        let fader_track_h = (self.mixer_height.size_dp - 118.0).max(76.0);
+        let fader_track_h = if self.ui.show_video_stage {
+            160.0
+        } else {
+            (self.mixer_height.size_dp - 118.0).max(76.0)
+        };
         let master_ratio = if self.ui.master_bus.muted {
             0.0
         } else {
@@ -1744,232 +2514,312 @@ impl DesktopView {
             format!("{}%", self.ui.master_bus.gain)
         };
 
+        let local_out_on = self.ui.master_bus.local_enabled;
+        let remote_out_on = self.ui.master_bus.remote_enabled;
+
         div()
             .id("master-bus-panel")
-            .w(px(156.0))
+            .w(px(148.0))
             .flex_shrink_0()
             .h_full()
-            .px_3()
-            .py_3()
-            .bg(if selected {
-                theme.surface_selected
-            } else {
-                theme.chrome
-            })
+            .p_2p5()
+            .bg(theme.surface_base)
             .flex()
             .flex_col()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.ui.inspector_target = InspectorTarget::MasterBus;
-                this.ui.inspector_panel_tab = InspectorPanelTab::Output;
-                cx.notify();
-            }))
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
-                if !event.modifiers.control {
-                    return;
-                }
-                let delta = scroll_delta_gain(event);
-                if delta != 0 {
-                    cx.stop_propagation();
-                    this.ui.nudge_master_gain(delta);
-                    cx.notify();
-                }
-            }))
             .child(
                 div()
+                    .id("master-bus-card")
                     .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(typography::XS))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text_white)
-                            .child("总输出"),
-                    )
-                    .child(
-                        div()
-                            .px(px(6.0))
-                            .py(px(1.0))
-                            .rounded(px(4.0))
-                            .bg(if self.ui.vmic_enabled && !self.ui.master_bus.muted {
-                                theme.emerald_tint_bg
-                            } else {
-                                theme.rose_tint_bg
-                            })
-                            .text_size(px(typography::MICRO))
-                            .text_color(if self.ui.vmic_enabled && !self.ui.master_bus.muted {
-                                theme.emerald_400
-                            } else {
-                                theme.rose_400
-                            })
-                            .child(if !self.ui.vmic_enabled {
-                                "已关闭"
-                            } else if self.ui.master_bus.muted {
-                                "总静音"
-                            } else {
-                                "推流中"
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .font_family(typography::FONT_MONO)
-                    .text_size(px(typography::MICRO))
-                    .text_color(theme.text_muted)
-                    .child(format!(
-                        "{active_count} 路 · {}kHz",
-                        self.ui.master_bus.sample_rate_khz
-                    )),
-            )
-            // Draggable vertical master fader with embedded spectrum + scale ticks (strictly centered)
-            .child(
-                div()
                     .flex_1()
-                    .min_h(px(72.0))
-                    .w_full()
-                    .flex()
-                    .items_stretch()
-                    .child(
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .pr(px(5.0))
-                            .flex()
-                            .justify_end()
-                            .child(vertical_scale_ticks(theme)),
-                    )
-                    .child(
-                        div()
-                            .id("master-gain-btn")
-                            .focusable()
-                            .tab_stop(true)
-                            .role(Role::Slider)
-                            .aria_label(format!("拖动调节总输出音量：{master_pct}"))
-                            .h_full()
-                            .w(px(36.0))
-                            .flex_shrink_0()
-                            .flex()
-                            .justify_center()
-                            .cursor_ns_resize()
-                            .tooltip_show_delay(TOOLTIP_SHOW_DELAY)
-                            .tooltip(
-                                Tooltip::state(
-                                    "主总线增益",
-                                    if self.ui.master_bus.muted {
-                                        "总静音".to_string()
-                                    } else {
-                                        format!("{}%", self.ui.master_bus.gain)
-                                    },
-                                    if self.ui.master_bus.muted {
-                                        TooltipTone::Danger
-                                    } else {
-                                        TooltipTone::Success
-                                    },
-                                )
-                                .build(theme),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    if event.click_count >= 2 {
-                                        this.ui.reset_master_gain();
-                                        this.active_fader_drag = None;
-                                        cx.notify();
-                                        return;
-                                    }
-                                    this.active_fader_drag = Some(ActiveFaderDrag {
-                                        target: FaderTarget::MasterBus,
-                                        start_y: f32::from(event.position.y),
-                                        start_gain,
-                                        track_height: fader_track_h,
-                                    });
-                                    cx.notify();
-                                }),
-                            )
-                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                                if let Some(delta) = key_delta_gain(event) {
-                                    cx.stop_propagation();
-                                    this.ui.nudge_master_gain(delta);
-                                    cx.notify();
-                                }
-                            }))
-                            .child(vertical_fader_with_spectrum(
-                                master_ratio,
-                                master_peak,
-                                self.ui.master_bus.muted,
-                                theme,
-                            )),
-                    )
-                    .child(div().flex_1()),
-            )
-            // Compact percentage + fixed-height master mute button
-            .child(
-                div()
-                    .w_full()
-                    .flex_shrink_0()
+                    .min_h_0()
+                    .px(px(10.0))
+                    .py(px(10.0))
+                    .rounded(px(radius::XL))
+                    .bg(theme.surface_raised)
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(4.0))
+                    .justify_between()
+                    .gap(px(6.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.ui.inspector_target = InspectorTarget::MasterBus;
+                        this.ui.inspector_panel_tab = InspectorPanelTab::Output;
+                        cx.notify();
+                    }))
+                    .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                        if !event.modifiers.control {
+                            return;
+                        }
+                        let delta = scroll_delta_gain(event);
+                        if delta != 0 {
+                            cx.stop_propagation();
+                            this.ui.nudge_master_gain(delta);
+                            cx.notify();
+                        }
+                    }))
                     .child(
                         div()
-                            .font_family(typography::FONT_MONO)
-                            .text_size(px(typography::XXS))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if self.ui.master_bus.muted {
-                                theme.text_dim
-                            } else {
-                                theme.cyan_400
-                            })
-                            .child(master_pct),
-                    )
-                    .child(
-                        div().w_full().flex().child(
-                            Button::new(
-                                "master-mute-btn",
-                                if self.ui.master_bus.muted {
-                                    "解除总静音"
-                                } else {
-                                    "总输出静音"
-                                },
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .child(
+                                        div()
+                                            .size(px(6.0))
+                                            .rounded(px(radius::FULL))
+                                            .bg(
+                                                if self.ui.vmic_enabled && !self.ui.master_bus.muted
+                                                {
+                                                    theme.emerald_400
+                                                } else {
+                                                    theme.rose_400
+                                                },
+                                            )
+                                            .when(
+                                                self.ui.vmic_enabled && !self.ui.master_bus.muted,
+                                                |dot| {
+                                                    dot.shadow(theme.glow(
+                                                        theme.emerald_400,
+                                                        6.0,
+                                                        0.45,
+                                                    ))
+                                                },
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(typography::XS))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.text_white)
+                                            .child("总输出"),
+                                    ),
                             )
-                            .variant(if self.ui.master_bus.muted {
-                                ButtonVariant::Danger
-                            } else {
-                                ButtonVariant::Secondary
-                            })
-                            .size(ButtonSize::Xs)
-                            .full_width(true)
-                            .tooltip(Tooltip::state(
-                                "主总线输出",
-                                if self.ui.master_bus.muted {
-                                    "总静音"
-                                } else if self.ui.vmic_enabled {
-                                    "推流中"
-                                } else {
-                                    "已关闭"
-                                },
-                                if self.ui.master_bus.muted {
-                                    TooltipTone::Danger
-                                } else if self.ui.vmic_enabled {
-                                    TooltipTone::Success
-                                } else {
-                                    TooltipTone::Neutral
-                                },
-                            ))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.ui.master_bus.muted = !this.ui.master_bus.muted;
-                                cx.notify();
-                            }))
-                            .render(theme),
-                        ),
+                            .child(
+                                div()
+                                    .font_family(typography::FONT_MONO)
+                                    .text_size(px(typography::MICRO))
+                                    .text_color(theme.text_muted)
+                                    .child(format!(
+                                        "{active_count}路·{}k",
+                                        self.ui.master_bus.sample_rate_khz
+                                    )),
+                            ),
+                    )
+                    // Draggable vertical master fader with embedded spectrum + scale ticks (strictly centered)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h(px(72.0))
+                            .w_full()
+                            .flex()
+                            .items_stretch()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .h_full()
+                                    .pr(px(5.0))
+                                    .flex()
+                                    .justify_end()
+                                    .child(vertical_scale_ticks(theme)),
+                            )
+                            .child(
+                                div()
+                                    .id("master-gain-btn")
+                                    .focusable()
+                                    .tab_stop(true)
+                                    .role(Role::Slider)
+                                    .aria_label(format!("拖动调节总输出音量：{master_pct}"))
+                                    .h_full()
+                                    .w(px(36.0))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .justify_center()
+                                    .cursor_ns_resize()
+                                    .tooltip_show_delay(TOOLTIP_SHOW_DELAY)
+                                    .tooltip(
+                                        Tooltip::state(
+                                            "主总线增益",
+                                            if self.ui.master_bus.muted {
+                                                "总静音".to_string()
+                                            } else {
+                                                format!("{}%", self.ui.master_bus.gain)
+                                            },
+                                            if self.ui.master_bus.muted {
+                                                TooltipTone::Danger
+                                            } else {
+                                                TooltipTone::Success
+                                            },
+                                        )
+                                        .build(theme),
+                                    )
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            if event.click_count >= 2 {
+                                                this.ui.reset_master_gain();
+                                                this.active_fader_drag = None;
+                                                cx.notify();
+                                                return;
+                                            }
+                                            this.active_fader_drag = Some(ActiveFaderDrag {
+                                                target: FaderTarget::MasterBus,
+                                                start_y: f32::from(event.position.y),
+                                                start_gain,
+                                                track_height: fader_track_h,
+                                            });
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .on_key_down(cx.listener(
+                                        |this, event: &KeyDownEvent, _, cx| {
+                                            if let Some(delta) = key_delta_gain(event) {
+                                                cx.stop_propagation();
+                                                this.ui.nudge_master_gain(delta);
+                                                cx.notify();
+                                            }
+                                        },
+                                    ))
+                                    .child(vertical_fader_with_spectrum(
+                                        master_ratio,
+                                        master_peak,
+                                        self.ui.master_bus.muted,
+                                        theme,
+                                    )),
+                            )
+                            .child(div().flex_1()),
+                    )
+                    // Bottom: Compact percentage + Local/Remote route toggles + fixed-height Mute button (aligned with mixer strips)
+                    .child(
+                        div()
+                            .w_full()
+                            .flex_shrink_0()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .font_family(typography::FONT_MONO)
+                                    .text_size(px(typography::XXS))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if self.ui.master_bus.muted {
+                                        theme.text_dim
+                                    } else {
+                                        theme.text_primary
+                                    })
+                                    .child(master_pct),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .p(px(2.0))
+                                    .rounded(px(radius::LG))
+                                    .bg(theme.segmented_track)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(2.0))
+                                    .child(
+                                        Button::new("master-route-local", "本地")
+                                            .aria_label("本地输出总控开关")
+                                            .variant(if local_out_on {
+                                                ButtonVariant::Primary
+                                            } else {
+                                                ButtonVariant::Ghost
+                                            })
+                                            .size(ButtonSize::Xs)
+                                            .full_width(true)
+                                            .tooltip(Tooltip::state(
+                                                "总输出 · 本地总控",
+                                                if local_out_on { "放行" } else { "已静音" },
+                                                if local_out_on {
+                                                    TooltipTone::Success
+                                                } else {
+                                                    TooltipTone::Warning
+                                                },
+                                            ))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.ui.master_bus.local_enabled =
+                                                    !this.ui.master_bus.local_enabled;
+                                                cx.notify();
+                                            }))
+                                            .render(theme),
+                                    )
+                                    .child(
+                                        Button::new("master-route-remote", "远端")
+                                            .aria_label("远端推流总控开关")
+                                            .variant(if remote_out_on {
+                                                ButtonVariant::Primary
+                                            } else {
+                                                ButtonVariant::Ghost
+                                            })
+                                            .size(ButtonSize::Xs)
+                                            .full_width(true)
+                                            .tooltip(Tooltip::state(
+                                                "总输出 · 远端总控",
+                                                if remote_out_on { "放行" } else { "已静音" },
+                                                if remote_out_on {
+                                                    TooltipTone::Success
+                                                } else {
+                                                    TooltipTone::Warning
+                                                },
+                                            ))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.ui.master_bus.remote_enabled =
+                                                    !this.ui.master_bus.remote_enabled;
+                                                cx.notify();
+                                            }))
+                                            .render(theme),
+                                    ),
+                            )
+                            .child(
+                                div().w_full().flex().child(
+                                    Button::new(
+                                        "master-mute-btn",
+                                        if self.ui.master_bus.muted {
+                                            "已静音"
+                                        } else {
+                                            "静音"
+                                        },
+                                    )
+                                    .variant(if self.ui.master_bus.muted {
+                                        ButtonVariant::Danger
+                                    } else {
+                                        ButtonVariant::Secondary
+                                    })
+                                    .size(ButtonSize::Xs)
+                                    .full_width(true)
+                                    .tooltip(Tooltip::state(
+                                        "主总线输出",
+                                        if self.ui.master_bus.muted {
+                                            "总静音"
+                                        } else if self.ui.vmic_enabled {
+                                            "推流中"
+                                        } else {
+                                            "已关闭"
+                                        },
+                                        if self.ui.master_bus.muted {
+                                            TooltipTone::Danger
+                                        } else if self.ui.vmic_enabled {
+                                            TooltipTone::Success
+                                        } else {
+                                            TooltipTone::Neutral
+                                        },
+                                    ))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.ui.master_bus.muted = !this.ui.master_bus.muted;
+                                        cx.notify();
+                                    }))
+                                    .render(theme),
+                                ),
+                            ),
                     ),
             )
     }
@@ -2251,6 +3101,274 @@ fn scroll_delta_gain(event: &ScrollEvent) -> i16 {
     } else {
         0
     }
+}
+
+fn is_headphone_device(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("headphone")
+        || lower.contains("headset")
+        || lower.contains("earphone")
+        || lower.contains("airpods")
+        || lower.contains("buds")
+        || name.contains("耳机")
+        || name.contains("耳麦")
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "stateless output route item card builder"
+)]
+fn output_route_item_card(
+    id: String,
+    name: String,
+    sublabel: String,
+    icon: Icon,
+    active: bool,
+    disabled: bool,
+    active_fg: Rgba,
+    active_tint_bg: Rgba,
+    theme: Theme,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let card_bg = if active {
+        theme.emerald_tint_bg
+    } else {
+        theme.surface_raised
+    };
+    let icon_bg = if active {
+        active_tint_bg
+    } else {
+        theme.surface_control
+    };
+    let icon_color = if active {
+        active_fg
+    } else if disabled {
+        theme.text_dim
+    } else {
+        theme.text_secondary
+    };
+
+    div()
+        .id(id)
+        .role(Role::Button)
+        .w_full()
+        .px(px(8.0))
+        .py(px(7.0))
+        .rounded(px(radius::LG))
+        .bg(card_bg)
+        .when(!disabled, |el| {
+            el.cursor_pointer()
+                .hover(move |style| style.bg(theme.surface_hover))
+                .on_click(on_click)
+        })
+        .flex()
+        .items_center()
+        .gap_2()
+        // Left: Distinct per-type Phosphor icon tile
+        .child(
+            div()
+                .size(px(28.0))
+                .flex_shrink_0()
+                .rounded(px(radius::MD))
+                .bg(icon_bg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icons::render(icon, 15.0, icon_color)),
+        )
+        // Middle: Device name + concise type subtitle
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .child(
+                    div()
+                        .w_full()
+                        .truncate()
+                        .text_size(px(typography::XS))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if disabled {
+                            theme.text_muted
+                        } else {
+                            theme.text_white
+                        })
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .truncate()
+                        .text_size(px(typography::MICRO))
+                        .text_color(if active { active_fg } else { theme.text_dim })
+                        .child(sublabel),
+                ),
+        )
+        // Right: Icon-only Pause / Play status control
+        .child(
+            div()
+                .size(px(24.0))
+                .flex_shrink_0()
+                .rounded(px(radius::FULL))
+                .bg(if active {
+                    active_tint_bg
+                } else {
+                    theme.surface_control
+                })
+                .when(active, |el| el.shadow(theme.glow(active_fg, 6.0, 0.35)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(active, |el| {
+                    el.child(icons::render(Icon::PauseFill, 11.0, active_fg))
+                })
+                .when(!active && !disabled, |el| {
+                    el.child(icons::render(Icon::PlayFill, 11.0, theme.text_muted))
+                })
+                .when(disabled, |el| {
+                    el.child(
+                        div()
+                            .size(px(5.0))
+                            .rounded(px(radius::FULL))
+                            .bg(theme.text_dim),
+                    )
+                }),
+        )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "stateless segmented filter button builder"
+)]
+fn route_filter_segment(
+    id: &'static str,
+    tooltip_label: &'static str,
+    icon: Option<Icon>,
+    text_label: Option<&'static str>,
+    selected: bool,
+    has_active: bool,
+    accent: Rgba,
+    theme: Theme,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .role(Role::Tab)
+        .aria_label(tooltip_label)
+        .flex_1()
+        .h(px(26.0))
+        .rounded(px(radius::MD))
+        .bg(if selected {
+            theme.surface_raised
+        } else {
+            theme.segmented_track
+        })
+        .when(selected, |el| el.shadow(theme.shadow_control()))
+        .hover(move |style| {
+            if selected {
+                style.bg(theme.surface_raised)
+            } else {
+                style.bg(theme.surface_hover)
+            }
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(4.0))
+        .cursor_pointer()
+        .tooltip(Tooltip::text(tooltip_label).build(theme))
+        .on_click(on_click)
+        .when_some(icon, |btn, ic| {
+            btn.child(icons::render(
+                ic,
+                13.0,
+                if selected || has_active {
+                    accent
+                } else {
+                    theme.text_muted
+                },
+            ))
+        })
+        .when_some(text_label, |btn, txt| {
+            btn.child(
+                div()
+                    .text_size(px(typography::MICRO))
+                    .font_weight(if selected {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if selected {
+                        theme.text_white
+                    } else {
+                        theme.text_muted
+                    })
+                    .child(txt),
+            )
+        })
+        .when(has_active && text_label.is_none(), |btn| {
+            btn.child(div().size(px(4.0)).rounded(px(radius::FULL)).bg(accent))
+        })
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "stateless quick audio output port icon builder"
+)]
+fn quick_output_port_icon(
+    id: &'static str,
+    aria_label: &'static str,
+    icon: Icon,
+    active: bool,
+    active_count: usize,
+    active_fg: Rgba,
+    active_bg: Rgba,
+    tooltip: Tooltip,
+    theme: Theme,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    on_right_click: impl Fn(&MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let icon_color = if active { active_fg } else { theme.text_muted };
+    let bg_color = if active { active_bg } else { theme.chrome };
+    let hover_bg = if active {
+        active_bg
+    } else {
+        theme.surface_hover
+    };
+
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(aria_label)
+        .focusable()
+        .tab_stop(true)
+        .h(px(26.0))
+        .px(px(if active_count > 1 { 7.0 } else { 6.0 }))
+        .rounded(px(radius::MD))
+        .bg(bg_color)
+        .hover(move |style| style.bg(hover_bg))
+        .focus_visible(move |style| style.bg(theme.focus_surface))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(3.0))
+        .cursor_pointer()
+        .tooltip(tooltip.build(theme))
+        .on_click(on_click)
+        .on_mouse_down(MouseButton::Right, on_right_click)
+        .child(icons::render(icon, 14.0, icon_color))
+        .when(active_count > 1, |btn| {
+            btn.child(
+                div()
+                    .font_family(typography::FONT_MONO)
+                    .text_size(px(typography::MICRO))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(active_fg)
+                    .child(active_count.to_string()),
+            )
+        })
 }
 
 fn key_delta_gain(event: &KeyDownEvent) -> Option<i16> {

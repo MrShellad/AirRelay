@@ -10,6 +10,15 @@ use crate::PROTOCOL_MAJOR;
 /// Two-byte magic prefix for AirRelay LAN UDP video chunk packets.
 pub const VIDEO_MAGIC: [u8; 2] = *b"AV";
 
+/// Four-byte magic prefix for reliable length-prefixed LAN TCP video stream frames.
+pub const VIDEO_STREAM_MAGIC: [u8; 4] = *b"AVS1";
+
+/// Fixed 32-byte big-endian header preceding `device_id` and Annex-B payload on TCP video streams.
+pub const VIDEO_STREAM_HEADER_LEN: usize = 32;
+
+/// Upper bound for a single encoded H.264 access unit over TCP (8 MiB).
+pub const MAX_VIDEO_STREAM_PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
+
 /// Port offset separating LAN UDP video reception from the primary QUIC/TCP service port.
 pub const VIDEO_PORT_OFFSET: u16 = 2_000;
 
@@ -156,6 +165,107 @@ impl VideoChunkPacket {
             flags,
             device_id,
             payload,
+        })
+    }
+}
+
+/// Complete length-prefixed video access unit carried over reliable LAN TCP (`b"AVS1"`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VideoStreamFrame {
+    pub protocol_major: u16,
+    pub frame_id: u32,
+    pub timestamp_us: u64,
+    pub width: u16,
+    pub height: u16,
+    pub codec: VideoCodec,
+    pub flags: u8,
+    pub device_id: String,
+    pub payload: Vec<u8>,
+}
+
+/// Decoded 32-byte TCP video stream frame header describing the trailing `device_id` and payload.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VideoStreamHeader {
+    pub protocol_major: u16,
+    pub frame_id: u32,
+    pub timestamp_us: u64,
+    pub width: u16,
+    pub height: u16,
+    pub codec: VideoCodec,
+    pub flags: u8,
+    pub device_id_len: usize,
+    pub payload_len: usize,
+}
+
+impl VideoStreamFrame {
+    pub const fn is_keyframe(&self) -> bool {
+        (self.flags & VIDEO_FLAG_KEYFRAME) != 0
+    }
+
+    pub const fn is_screen_broadcast(&self) -> bool {
+        (self.flags & VIDEO_FLAG_SCREEN_BROADCAST) != 0
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let id_bytes = self.device_id.as_bytes();
+        let id_len = id_bytes.len().min(MAX_VIDEO_DEVICE_ID_LEN);
+        let payload_len = self.payload.len().min(MAX_VIDEO_STREAM_PAYLOAD_BYTES);
+        let mut buf = Vec::with_capacity(VIDEO_STREAM_HEADER_LEN + id_len + payload_len);
+        buf.extend_from_slice(&VIDEO_STREAM_MAGIC);
+        buf.extend_from_slice(&self.protocol_major.to_be_bytes());
+        buf.extend_from_slice(&self.frame_id.to_be_bytes());
+        buf.extend_from_slice(&self.timestamp_us.to_be_bytes());
+        buf.extend_from_slice(&self.width.to_be_bytes());
+        buf.extend_from_slice(&self.height.to_be_bytes());
+        buf.push(self.codec.to_wire());
+        buf.push(self.flags);
+        buf.extend_from_slice(&(id_len as u16).to_be_bytes());
+        buf.extend_from_slice(&0u16.to_be_bytes());
+        buf.extend_from_slice(&(payload_len as u32).to_be_bytes());
+        buf.extend_from_slice(&id_bytes[..id_len]);
+        buf.extend_from_slice(&self.payload[..payload_len]);
+        buf
+    }
+
+    pub fn decode_header(
+        header: &[u8; VIDEO_STREAM_HEADER_LEN],
+    ) -> Result<VideoStreamHeader, VideoCodecError> {
+        if header[0..4] != VIDEO_STREAM_MAGIC {
+            return Err(VideoCodecError::InvalidMagic);
+        }
+        let protocol_major = u16::from_be_bytes([header[4], header[5]]);
+        if protocol_major != PROTOCOL_MAJOR {
+            return Err(VideoCodecError::UnsupportedProtocolMajor(protocol_major));
+        }
+        let frame_id = u32::from_be_bytes([header[6], header[7], header[8], header[9]]);
+        let timestamp_us = u64::from_be_bytes([
+            header[10], header[11], header[12], header[13], header[14], header[15], header[16],
+            header[17],
+        ]);
+        let width = u16::from_be_bytes([header[18], header[19]]);
+        let height = u16::from_be_bytes([header[20], header[21]]);
+        let codec = VideoCodec::from_wire(header[22])
+            .ok_or(VideoCodecError::UnsupportedCodec(header[22]))?;
+        let flags = header[23];
+        let device_id_len = usize::from(u16::from_be_bytes([header[24], header[25]]));
+        if device_id_len == 0 || device_id_len > MAX_VIDEO_DEVICE_ID_LEN {
+            return Err(VideoCodecError::InvalidDeviceId);
+        }
+        let payload_len =
+            u32::from_be_bytes([header[28], header[29], header[30], header[31]]) as usize;
+        if payload_len == 0 || payload_len > MAX_VIDEO_STREAM_PAYLOAD_BYTES {
+            return Err(VideoCodecError::EmptyPayload);
+        }
+        Ok(VideoStreamHeader {
+            protocol_major,
+            frame_id,
+            timestamp_us,
+            width,
+            height,
+            codec,
+            flags,
+            device_id_len,
+            payload_len,
         })
     }
 }

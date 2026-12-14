@@ -142,6 +142,10 @@ pub struct MixerSettings {
     #[serde(default)]
     pub master_muted: bool,
     #[serde(default = "default_true")]
+    pub master_local_enabled: bool,
+    #[serde(default = "default_true")]
+    pub master_remote_enabled: bool,
+    #[serde(default = "default_true")]
     pub master_limiter_enabled: bool,
     #[serde(default = "default_sample_rate_khz")]
     pub master_sample_rate_khz: u16,
@@ -173,6 +177,8 @@ impl Default for MixerSettings {
             active_tab: default_mixer_tab(),
             master_gain: default_gain(),
             master_muted: false,
+            master_local_enabled: true,
+            master_remote_enabled: true,
             master_limiter_enabled: true,
             master_sample_rate_khz: default_sample_rate_khz(),
             master_stream_bitrate_kbps: default_stream_bitrate_kbps(),
@@ -269,6 +275,12 @@ pub struct VideoUserSettings {
     pub fps_index: usize,
     #[serde(default)]
     pub codec_index: usize,
+    #[serde(default = "default_video_decoder_adapter")]
+    pub video_decoder_adapter: String,
+}
+
+fn default_video_decoder_adapter() -> String {
+    "auto".into()
 }
 
 impl Default for VideoUserSettings {
@@ -285,6 +297,7 @@ impl Default for VideoUserSettings {
             resolution_index: 1,
             fps_index: 1,
             codec_index: 0,
+            video_decoder_adapter: default_video_decoder_adapter(),
         }
     }
 }

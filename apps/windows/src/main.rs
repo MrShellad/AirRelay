@@ -119,6 +119,9 @@ pub(crate) struct DesktopView {
     window_height: f32,
     window_maximized: bool,
     pub(crate) hovered_window_control: Option<&'static str>,
+    pub(crate) last_virtual_mic_ids: Vec<String>,
+    pub(crate) last_local_speaker_ids: Vec<String>,
+    pub(crate) last_remote_stream_ids: Vec<String>,
 }
 
 impl DesktopView {
@@ -162,13 +165,19 @@ impl DesktopView {
             pairing.service_port(),
         );
         let audio = AudioBridge::start(pairing.service_port(), device_id, allowed_peers.clone());
-        let video = VideoBridge::start(pairing.service_port(), allowed_peers);
+        let video = VideoBridge::start(
+            pairing.service_port(),
+            allowed_peers,
+            &initial_settings.video.video_decoder_adapter,
+        );
         audio.set_encrypted_transport(initial_settings.general.encrypted_transport);
         let mut ui = MediaUiState {
             active_mixer_tab: initial_settings.mixer.parsed_tab(),
             master_bus: view_model::MasterBusState {
                 gain: initial_settings.mixer.master_gain,
                 muted: initial_settings.mixer.master_muted,
+                local_enabled: initial_settings.mixer.master_local_enabled,
+                remote_enabled: initial_settings.mixer.master_remote_enabled,
                 limiter_enabled: initial_settings.mixer.master_limiter_enabled,
                 sample_rate_khz: initial_settings.mixer.master_sample_rate_khz,
                 stream_bitrate_kbps: initial_settings.mixer.master_stream_bitrate_kbps,
@@ -190,6 +199,7 @@ impl DesktopView {
             resolution_index: initial_settings.video.resolution_index,
             fps_index: initial_settings.video.fps_index,
             codec_index: initial_settings.video.codec_index,
+            video_decoder_adapter: initial_settings.video.video_decoder_adapter.clone(),
             allow_remote_control: initial_settings.general.allow_remote_control,
             encrypted_transport: initial_settings.general.encrypted_transport,
             theme_preset: AppThemePreset::from_str_lossy(&initial_settings.general.theme),
@@ -337,6 +347,9 @@ impl DesktopView {
             window_height,
             window_maximized,
             hovered_window_control: None,
+            last_virtual_mic_ids: Vec::new(),
+            last_local_speaker_ids: Vec::new(),
+            last_remote_stream_ids: Vec::new(),
         };
         for record in &persisted_records {
             view.hydrate_persisted_device(record);
@@ -578,6 +591,8 @@ impl DesktopView {
                 active_tab: MixerSettings::tab_as_str(self.ui.active_mixer_tab),
                 master_gain: self.ui.master_bus.gain,
                 master_muted: self.ui.master_bus.muted,
+                master_local_enabled: self.ui.master_bus.local_enabled,
+                master_remote_enabled: self.ui.master_bus.remote_enabled,
                 master_limiter_enabled: self.ui.master_bus.limiter_enabled,
                 master_sample_rate_khz: self.ui.master_bus.sample_rate_khz,
                 master_stream_bitrate_kbps: self.ui.master_bus.stream_bitrate_kbps,
@@ -603,6 +618,7 @@ impl DesktopView {
                 resolution_index: self.ui.resolution_index,
                 fps_index: self.ui.fps_index,
                 codec_index: self.ui.codec_index,
+                video_decoder_adapter: self.ui.video_decoder_adapter.clone(),
             },
         }
     }

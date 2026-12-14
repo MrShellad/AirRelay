@@ -49,6 +49,9 @@ final class VideoUdpSender {
     private let statsLock = NSLock()
 
     private var connection: NWConnection?
+    private var tcpConnection: NWConnection?
+    private var tcpReady = false
+    private var inFlightTcpFrames: Int = 0
     private var localDeviceIdBytes: Data = Data()
     private var frameCounter: UInt32 = 0
     private var inFlightDatagrams: Int = 0
@@ -90,6 +93,9 @@ final class VideoUdpSender {
         sendQueue.async { [weak self] in
             guard let self else { return }
             self.connection?.cancel()
+            self.tcpConnection?.cancel()
+            self.tcpReady = false
+            self.inFlightTcpFrames = 0
 
             let conn = NWConnection(
                 host: NWEndpoint.Host(targetHost),
@@ -98,6 +104,28 @@ final class VideoUdpSender {
             )
             conn.start(queue: self.sendQueue)
             self.connection = conn
+
+            let tcpOptions = NWProtocolTCP.Options()
+            tcpOptions.noDelay = true
+            let tcpParams = NWParameters(tls: nil, tcp: tcpOptions)
+            let tcp = NWConnection(
+                host: NWEndpoint.Host(targetHost),
+                port: nwPort,
+                using: tcpParams
+            )
+            tcp.stateUpdateHandler = { [weak self] state in
+                guard let self else { return }
+                switch state {
+                case .ready:
+                    self.tcpReady = true
+                case .failed, .cancelled:
+                    self.tcpReady = false
+                default:
+                    break
+                }
+            }
+            tcp.start(queue: self.sendQueue)
+            self.tcpConnection = tcp
             self.localDeviceIdBytes = Data(localDeviceId.utf8.prefix(128))
             self.frameCounter = 0
             self.inFlightDatagrams = 0
@@ -123,6 +151,10 @@ final class VideoUdpSender {
             self.isRunning = false
             self.connection?.cancel()
             self.connection = nil
+            self.tcpConnection?.cancel()
+            self.tcpConnection = nil
+            self.tcpReady = false
+            self.inFlightTcpFrames = 0
             self.inFlightDatagrams = 0
 
             self.statsLock.lock()
@@ -157,6 +189,34 @@ final class VideoUdpSender {
             var flags: UInt8 = 0
             if frame.isKeyframe { flags |= 1 << 0 }
             if frame.isScreenBroadcast { flags |= 1 << 1 }
+
+            // Prefer reliable TCP (`b"AVS1"`) when connected to eliminate Wi-Fi UDP chunk loss.
+            if self.tcpReady, let tcp = self.tcpConnection {
+                if !frame.isKeyframe && self.inFlightTcpFrames >= 6 {
+                    self.statsLock.lock()
+                    self.totalDroppedFrames &+= 1
+                    self.statsLock.unlock()
+                    return
+                }
+                let wire = self.buildTcpStreamFrame(
+                    frameId: frameId,
+                    timestampUs: frame.timestampUs,
+                    width: UInt16(clamping: frame.width),
+                    height: UInt16(clamping: frame.height),
+                    flags: flags,
+                    payload: payload
+                )
+                self.inFlightTcpFrames += 1
+                tcp.send(content: wire, completion: .contentProcessed { [weak self] error in
+                    guard let self else { return }
+                    self.inFlightTcpFrames = max(0, self.inFlightTcpFrames - 1)
+                    if error != nil {
+                        self.tcpReady = false
+                    }
+                })
+                self.recordSentFrame(width: frame.width, height: frame.height, bytes: UInt64(wire.count))
+                return
+            }
 
             var sentBytesThisFrame: UInt64 = 0
             for idx in 0..<chunkCount {
@@ -253,6 +313,41 @@ final class VideoUdpSender {
             droppedFrames: totalDroppedFrames,
             targetEndpoint: target
         )
+    }
+
+    private func buildTcpStreamFrame(
+        frameId: UInt32,
+        timestampUs: UInt64,
+        width: UInt16,
+        height: UInt16,
+        flags: UInt8,
+        payload: Data
+    ) -> Data {
+        let idLen = UInt16(min(localDeviceIdBytes.count, 128))
+        let payloadLen = UInt32(payload.count)
+        var data = Data(capacity: 32 + Int(idLen) + payload.count)
+        data.append(contentsOf: [0x41, 0x56, 0x53, 0x31]) // "AVS1"
+        var majorBE = Self.protocolMajor.bigEndian
+        var frameIdBE = frameId.bigEndian
+        var tsBE = timestampUs.bigEndian
+        var wBE = width.bigEndian
+        var hBE = height.bigEndian
+        var idLenBE = idLen.bigEndian
+        var reservedBE: UInt16 = 0
+        var payloadLenBE = payloadLen.bigEndian
+        withUnsafeBytes(of: &majorBE) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: &frameIdBE) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: &tsBE) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: &wBE) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: &hBE) { data.append(contentsOf: $0) }
+        data.append(1) // VideoCodec::H264AnnexB
+        data.append(flags)
+        withUnsafeBytes(of: &idLenBE) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: &reservedBE) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: &payloadLenBE) { data.append(contentsOf: $0) }
+        data.append(localDeviceIdBytes.prefix(Int(idLen)))
+        data.append(payload)
+        return data
     }
 
     private func buildWirePacket(

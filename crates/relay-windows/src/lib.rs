@@ -3,6 +3,7 @@
 
 pub mod autostart;
 pub mod capture;
+pub mod mf_video;
 pub mod mic_capture;
 pub mod playback;
 pub mod processes;
@@ -10,6 +11,7 @@ pub mod tray;
 
 pub use autostart::{is_launch_at_startup_enabled, set_launch_at_startup};
 pub use capture::{CaptureDebugStats, WasapiLoopbackCapture, WindowsAudioError};
+pub use mf_video::{MfH264Decoder, list_video_decode_adapters};
 pub use mic_capture::{MicPingRecording, record_default_mic_for_ping};
 pub use playback::{PlaybackDebugStats, WasapiAudioPlayback, list_audio_output_devices};
 pub use processes::list_capturable_applications;

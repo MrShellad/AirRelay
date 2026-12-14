@@ -196,7 +196,10 @@ impl RemoteMasterBusControl {
             .store(ui.master_bus.muted, Ordering::Relaxed);
         self.master_limiter
             .store(ui.master_bus.limiter_enabled, Ordering::Relaxed);
-        self.vmic_enabled.store(ui.vmic_enabled, Ordering::Relaxed);
+        self.vmic_enabled.store(
+            ui.vmic_enabled && ui.master_bus.local_enabled,
+            Ordering::Relaxed,
+        );
     }
 
     fn snapshot(&self) -> (f32, bool, bool, bool) {
@@ -665,6 +668,8 @@ struct MasterMixControl {
     muted: AtomicBool,
     limiter_enabled: AtomicBool,
     vmic_enabled: AtomicBool,
+    local_enabled: AtomicBool,
+    remote_enabled: AtomicBool,
 }
 
 impl MasterMixControl {
@@ -674,6 +679,8 @@ impl MasterMixControl {
             muted: AtomicBool::new(false),
             limiter_enabled: AtomicBool::new(true),
             vmic_enabled: AtomicBool::new(true),
+            local_enabled: AtomicBool::new(true),
+            remote_enabled: AtomicBool::new(true),
         };
         ctrl.sync(ui);
         ctrl
@@ -686,14 +693,20 @@ impl MasterMixControl {
         self.limiter_enabled
             .store(ui.master_bus.limiter_enabled, Ordering::Relaxed);
         self.vmic_enabled.store(ui.vmic_enabled, Ordering::Relaxed);
+        self.local_enabled
+            .store(ui.master_bus.local_enabled, Ordering::Relaxed);
+        self.remote_enabled
+            .store(ui.master_bus.remote_enabled, Ordering::Relaxed);
     }
 
-    fn snapshot(&self) -> (f32, bool, bool, bool) {
+    fn snapshot(&self) -> (f32, bool, bool, bool, bool, bool) {
         (
             f32::from_bits(self.gain_bits.load(Ordering::Relaxed)),
             self.muted.load(Ordering::Relaxed),
             self.limiter_enabled.load(Ordering::Relaxed),
             self.vmic_enabled.load(Ordering::Relaxed),
+            self.local_enabled.load(Ordering::Relaxed),
+            self.remote_enabled.load(Ordering::Relaxed),
         )
     }
 }
@@ -1074,10 +1087,16 @@ fn run_multi_app_mixer(
 
             if any_vmic || any_phone {
                 mixer_frames_out.fetch_add(1, Ordering::Relaxed);
-                let (master_gain, master_muted, limiter_enabled, vmic_enabled) =
-                    master_control.snapshot();
+                let (
+                    master_gain,
+                    master_muted,
+                    limiter_enabled,
+                    vmic_enabled,
+                    local_enabled,
+                    remote_enabled,
+                ) = master_control.snapshot();
 
-                if any_vmic && vmic_enabled && !master_muted {
+                if any_vmic && vmic_enabled && local_enabled && !master_muted {
                     apply_master_bus_dsp(&mut mixed_vmic, master_gain, false, limiter_enabled);
                     if let Ok(guard) = master_sinks_slot.try_lock() {
                         for (_, sink) in guard.iter() {
@@ -1086,7 +1105,7 @@ fn run_multi_app_mixer(
                     }
                 }
 
-                if any_phone && !master_muted {
+                if any_phone && remote_enabled && !master_muted {
                     apply_master_bus_dsp(&mut mixed_phone, master_gain, false, limiter_enabled);
                     if let Ok(guard) = quic_tx_slots.try_lock() {
                         for (_, _, tx) in guard.iter() {

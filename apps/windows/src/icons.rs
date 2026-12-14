@@ -35,6 +35,16 @@ pub enum Icon {
     Gear,
     PushPin,
     PushPinFill,
+    Microphone,
+    MicrophoneFill,
+    SpeakerHigh,
+    SpeakerHighFill,
+    Headphones,
+    HeadphonesFill,
+    Broadcast,
+    BroadcastFill,
+    PauseFill,
+    PlayFill,
     HiResBadge,
 }
 
@@ -103,6 +113,16 @@ fn svg_bytes(icon: Icon) -> &'static [u8] {
         Icon::Gear => include_bytes!("../assets/phosphor/regular/gear.svg"),
         Icon::PushPin => include_bytes!("../assets/phosphor/regular/push-pin.svg"),
         Icon::PushPinFill => include_bytes!("../assets/phosphor/fill/push-pin-fill.svg"),
+        Icon::Microphone => include_bytes!("../assets/phosphor/regular/microphone.svg"),
+        Icon::MicrophoneFill => include_bytes!("../assets/phosphor/fill/microphone-fill.svg"),
+        Icon::SpeakerHigh => include_bytes!("../assets/phosphor/regular/speaker-high.svg"),
+        Icon::SpeakerHighFill => include_bytes!("../assets/phosphor/fill/speaker-high-fill.svg"),
+        Icon::Headphones => include_bytes!("../assets/phosphor/regular/headphones.svg"),
+        Icon::HeadphonesFill => include_bytes!("../assets/phosphor/fill/headphones-fill.svg"),
+        Icon::Broadcast => include_bytes!("../assets/phosphor/regular/broadcast.svg"),
+        Icon::BroadcastFill => include_bytes!("../assets/phosphor/fill/broadcast-fill.svg"),
+        Icon::PauseFill => include_bytes!("../assets/phosphor/fill/pause-fill.svg"),
+        Icon::PlayFill => include_bytes!("../assets/phosphor/fill/play-fill.svg"),
         Icon::HiResBadge => include_bytes!("../assets/badges/hires.svg"),
     }
 }

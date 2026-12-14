@@ -20,4 +20,4 @@ pub use pairing::{LanPairingTransport, PairingTransportError, SystemPairingCodeG
 pub use quic_audio::{QuicAudioError, QuinnAudioTransport, RemoteControlInbound, StreamDebugStats};
 pub use storage::{DeviceStoreError, JsonPairedDeviceStore};
 #[cfg(feature = "video-decode")]
-pub use udp_video::{DecodedVideoFrame, UdpVideoError, UdpVideoReceiver};
+pub use udp_video::{DecodedVideoFrame, OpenH264Decoder, UdpVideoError, UdpVideoReceiver};

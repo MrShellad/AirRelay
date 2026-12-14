@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use gpui::{RenderImage, Window};
 use image::{Frame, RgbaImage};
-use relay_core::video::VideoTelemetry;
+use relay_core::video::{VideoDecoder, VideoTelemetry};
 use relay_protocol::{discovery::DeviceId, video::video_port_for};
-use relay_transport::{DecodedVideoFrame, UdpVideoReceiver};
+use relay_transport::{DecodedVideoFrame, OpenH264Decoder, UdpVideoReceiver};
+use relay_windows::MfH264Decoder;
 use smallvec::SmallVec;
 
 use crate::view_model::MediaUiState;
@@ -16,29 +17,64 @@ use crate::view_model::MediaUiState;
 /// Application-layer controller for receiving, transforming, and presenting mobile video streams.
 pub struct VideoBridge {
     receiver: Option<UdpVideoReceiver>,
+    service_port: u16,
     listen_port: u16,
     current_image: Option<Arc<RenderImage>>,
     stale_images: Vec<Arc<RenderImage>>,
 }
 
 impl VideoBridge {
-    /// Starts the LAN UDP video receiver bound to `video_port_for(service_port)`.
-    pub fn start(service_port: u16, allowed_peers: Vec<DeviceId>) -> Self {
+    /// Starts the LAN TCP+UDP video receiver bound to `video_port_for(service_port)`,
+    /// preferring Windows D3D11 Media Foundation hardware decoding on `adapter_pref`
+    /// (`"auto"`, `"dxgi:<idx>"`, or `"software"`) and falling back to OpenH264.
+    pub fn start(service_port: u16, allowed_peers: Vec<DeviceId>, adapter_pref: &str) -> Self {
         let peers: Vec<String> = allowed_peers
             .into_iter()
             .map(|id| id.as_str().to_string())
             .collect();
-        let receiver = UdpVideoReceiver::start(service_port, peers).ok();
+        let receiver = Self::spawn_receiver(service_port, peers, adapter_pref);
         let listen_port = receiver
             .as_ref()
             .map(|r| r.local_addr().port())
             .unwrap_or_else(|| video_port_for(service_port));
         Self {
             receiver,
+            service_port,
             listen_port,
             current_image: None,
             stale_images: Vec::new(),
         }
+    }
+
+    fn spawn_receiver(
+        service_port: u16,
+        peers: Vec<String>,
+        adapter_pref: &str,
+    ) -> Option<UdpVideoReceiver> {
+        let decoder: Option<Box<dyn VideoDecoder>> =
+            match MfH264Decoder::new_with_adapter(adapter_pref) {
+                Ok(mf) => Some(Box::new(mf)),
+                Err(_) => OpenH264Decoder::new()
+                    .ok()
+                    .map(|sw| Box::new(sw) as Box<dyn VideoDecoder>),
+            };
+        decoder.and_then(|dec| UdpVideoReceiver::start_with_decoder(service_port, peers, dec).ok())
+    }
+
+    /// Hot-restarts the video receiver with a newly selected GPU/software decoder adapter.
+    pub fn restart_with_adapter(&mut self, adapter_pref: &str, paired_ids: &[String]) {
+        if let Some(prev) = self.receiver.take() {
+            prev.stop();
+        }
+        if let Some(prev_img) = self.current_image.take() {
+            self.stale_images.push(prev_img);
+        }
+        self.receiver = Self::spawn_receiver(self.service_port, paired_ids.to_vec(), adapter_pref);
+        self.listen_port = self
+            .receiver
+            .as_ref()
+            .map(|r| r.local_addr().port())
+            .unwrap_or_else(|| video_port_for(self.service_port));
     }
 
     pub fn listen_port(&self) -> u16 {

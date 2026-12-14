@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use relay_protocol::video::{VideoChunkPacket, VideoCodec};
 
-const MAX_INFLIGHT_FRAMES: usize = 4;
+const MAX_INFLIGHT_FRAMES: usize = 8;
 const MAX_CHUNKS_PER_FRAME: usize = 512;
 
 /// Complete reassembled H.264 Annex-B access unit ready for platform/transport decoding.
@@ -26,19 +26,68 @@ pub struct AssembledVideoFrame {
     pub annex_b_data: Vec<u8>,
 }
 
+/// Platform-independent decoded BGRA8 video frame returned by any `VideoDecoder` implementation.
+#[derive(Clone, Debug)]
+pub struct DecodedBgraFrame {
+    pub width: u32,
+    pub height: u32,
+    /// Tightly packed BGRA8 (`width * height * 4` bytes) matching GPU texture upload order.
+    pub bgra_pixels: Vec<u8>,
+}
+
+/// Error returned by a platform or software H.264 decoder backend.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VideoDecodeError(pub String);
+
+impl std::fmt::Display for VideoDecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for VideoDecodeError {}
+
+/// Platform-independent descriptor of a hardware/software video decode adapter.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VideoAdapterInfo {
+    /// Stable selector ID persisted in settings (e.g. `"auto"`, `"dxgi:0"`, `"software"`).
+    pub id: String,
+    /// Human-readable adapter label shown in settings (e.g. `"NVIDIA GeForce RTX 4070"`).
+    pub name: String,
+}
+
+/// Platform-agnostic H.264 Annex-B video decoder abstraction.
+///
+/// Implemented by OS hardware adapters (`relay-windows` Media Foundation D3D11, future `relay-macos`
+/// VideoToolbox / `relay-linux` VA-API) and the cross-platform `OpenH264` software fallback.
+pub trait VideoDecoder: Send {
+    /// Human-readable backend identifier shown in diagnostics (e.g. `"D3D11 HW · NVIDIA RTX"` / `"OpenH264 (SW)"`).
+    fn backend_name(&self) -> &str;
+
+    /// Feeds one complete Annex-B access unit (SPS/PPS + IDR or P-frame) and returns a decoded
+    /// BGRA8 frame when one is ready.
+    fn decode(&mut self, annex_b: &[u8]) -> Result<Option<DecodedBgraFrame>, VideoDecodeError>;
+}
+
 /// Real-time video reception telemetry projected into the desktop UI.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct VideoTelemetry {
     pub active: bool,
     pub peer_device_id: Option<String>,
     pub is_screen_broadcast: bool,
+    pub transport_mode: String,
+    pub decoder_backend: String,
     pub width: u16,
     pub height: u16,
     pub fps: u16,
+    pub assembled_fps: u16,
+    pub chunks_per_sec: u32,
     pub bitrate_bps: u64,
     pub frames_received: u64,
     pub frames_dropped: u64,
+    pub queue_dropped: u64,
     pub decode_errors: u64,
+    pub avg_decode_ms: u16,
 }
 
 struct PartialFrame {
