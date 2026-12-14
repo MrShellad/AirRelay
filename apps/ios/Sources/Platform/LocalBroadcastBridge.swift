@@ -27,6 +27,7 @@ final class LocalBroadcastBridge {
     private var forwardSystemAudioFlag = false
     private var audioOnlyModeFlag = false
     private var isStarted = false
+    private var alignedAudioScratch = [Float](repeating: 0, count: 2_048)
 
     var onVideoChunk: ((UInt32, UInt16, UInt16, UInt64, UInt16, UInt16, UInt8, Data) -> Void)?
     var onSystemAudioSamples: ((UnsafePointer<Float>, Int) -> Void)?
@@ -176,16 +177,22 @@ final class LocalBroadcastBridge {
             return
         }
 
-        // 'B''A' — interleaved 48 kHz stereo Float32 system audio samples
-        if b0 == 0x42, b1 == 0x41, data.count >= 6 {
+        // 'B''A' — 4-byte aligned header ('B','A',seqHi,seqLo) + interleaved 48 kHz stereo Float32
+        if b0 == 0x42, b1 == 0x41, data.count >= 12 {
             guard shouldForwardAudio else { return }
-            let audioBytes = data.count - 2
+            let audioBytes = (data.count - 4) & ~7
             let sampleCount = audioBytes / MemoryLayout<Float>.size
             guard sampleCount > 0 else { return }
-            data.withUnsafeBytes { rawBuf in
-                guard let base = rawBuf.baseAddress else { return }
-                let floatPtr = base.advanced(by: 2).assumingMemoryBound(to: Float.self)
-                onSystemAudioSamples?(floatPtr, sampleCount)
+            if alignedAudioScratch.count < sampleCount {
+                alignedAudioScratch = [Float](repeating: 0, count: sampleCount)
+            }
+            alignedAudioScratch.withUnsafeMutableBytes { dstRaw in
+                data.copyBytes(to: dstRaw, from: (data.startIndex + 4)..<(data.startIndex + 4 + audioBytes))
+            }
+            alignedAudioScratch.withUnsafeBufferPointer { buf in
+                if let ptr = buf.baseAddress {
+                    onSystemAudioSamples?(ptr, sampleCount)
+                }
             }
         }
     }

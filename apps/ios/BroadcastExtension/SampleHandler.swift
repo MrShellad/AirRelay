@@ -57,6 +57,9 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private var encodedWidth: Int = 0
     private var encodedHeight: Int = 0
     private var frameCounter: UInt32 = 0
+    private var audioPacketSeq: UInt16 = 0
+    private var audioConverter: AVAudioConverter?
+    private var audioConverterSourceRate: Double = 0
     private var audioOnlyMode = false
     private var isStopping = false
 
@@ -93,6 +96,8 @@ final class SampleHandler: RPBroadcastSampleHandler {
         workQueue.sync {
             heartbeatTimer?.cancel()
             heartbeatTimer = nil
+            audioConverter = nil
+            audioConverterSourceRate = 0
             teardownEncoderLocked()
             connection?.cancel()
             connection = nil
@@ -142,9 +147,9 @@ final class SampleHandler: RPBroadcastSampleHandler {
                 self.encodeVideoFrameLocked(pixelBuffer: pixelBuffer, pts: pts)
             }
         case .audioApp:
-            if let pcmData = Self.extractStereoFloat32(from: sampleBuffer) {
-                workQueue.async { [weak self] in
-                    guard let self, !self.isStopping else { return }
+            workQueue.async { [weak self] in
+                guard let self, !self.isStopping else { return }
+                if let pcmData = self.extractResampled48kStereoFloat32Locked(from: sampleBuffer) {
                     self.sendSystemAudioLocked(pcmData)
                 }
             }
@@ -339,16 +344,25 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
     private func sendSystemAudioLocked(_ stereoFloatData: Data) {
         guard let conn = connection, !stereoFloatData.isEmpty else { return }
-        let maxBytesPerPacket = 960
+        // 480 stereo Float32 frames = 3,840 bytes (10 ms at 48 kHz), well within localhost UDP MTU.
+        // 4-byte header ('B', 'A', seqHi, seqLo) guarantees 4-byte Float32 alignment.
+        let maxBytesPerPacket = 3_840
         var offset = 0
         while offset < stereoFloatData.count {
-            let end = min(offset + maxBytesPerPacket, stereoFloatData.count)
-            var packet = Data(capacity: 2 + (end - offset))
+            let remaining = stereoFloatData.count - offset
+            let chunkLen = min(remaining, maxBytesPerPacket) & ~7 // whole stereo Float32 frames (8 B)
+            guard chunkLen > 0 else { break }
+            let seq = audioPacketSeq
+            audioPacketSeq &+= 1
+
+            var packet = Data(capacity: 4 + chunkLen)
             packet.append(0x42) // 'B'
             packet.append(0x41) // 'A'
-            packet.append(stereoFloatData[offset..<end])
+            packet.append(UInt8((seq >> 8) & 0xFF))
+            packet.append(UInt8(seq & 0xFF))
+            packet.append(stereoFloatData[offset..<(offset + chunkLen)])
             conn.send(content: packet, completion: .idempotent)
-            offset = end
+            offset += chunkLen
         }
     }
 
@@ -364,29 +378,58 @@ final class SampleHandler: RPBroadcastSampleHandler {
         return (w, h)
     }
 
-    private static func extractStereoFloat32(from sampleBuffer: CMSampleBuffer) -> Data? {
+    /// Safely extracts `.audioApp` PCM using `CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer`
+    /// (handling non-contiguous CMBlockBuffers, big/little endian, interleaved/non-interleaved,
+    /// mono/stereo) and continuously resamples to 48 kHz stereo interleaved Float32 via `AVAudioConverter`.
+    private func extractResampled48kStereoFloat32Locked(from sampleBuffer: CMSampleBuffer) -> Data? {
         guard let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
               let asbdPtr = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc) else {
             return nil
         }
         let asbd = asbdPtr.pointee
-        guard asbd.mFormatID == kAudioFormatLinearPCM,
-              let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else {
+        guard asbd.mFormatID == kAudioFormatLinearPCM, asbd.mSampleRate > 0 else {
             return nil
         }
+        let frameCount = CMSampleBufferGetNumSamples(sampleBuffer)
+        guard frameCount > 0 else { return nil }
 
-        var totalLength: Int = 0
-        var dataPointer: UnsafeMutablePointer<Int8>?
-        let status = CMBlockBufferGetDataPointer(
-            blockBuffer,
-            atOffset: 0,
-            lengthAtOffsetOut: nil,
-            totalLengthOut: &totalLength,
-            dataPointerOut: &dataPointer
+        // Query exact AudioBufferList byte size first (handles multi-buffer non-interleaved layouts).
+        var bufferListSizeNeeded = 0
+        CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer,
+            bufferListSizeNeededOut: &bufferListSizeNeeded,
+            bufferListOut: nil,
+            bufferListSize: 0,
+            blockBufferAllocator: nil,
+            blockBufferMemoryAllocator: nil,
+            flags: 0,
+            blockBufferOut: nil
         )
-        guard status == kCMBlockBufferNoErr, let dataPointer, totalLength > 0 else {
-            return nil
-        }
+        guard bufferListSizeNeeded > 0 else { return nil }
+
+        let rawABL = UnsafeMutableRawPointer.allocate(
+            byteCount: bufferListSizeNeeded,
+            alignment: MemoryLayout<AudioBufferList>.alignment
+        )
+        defer { rawABL.deallocate() }
+        let ablPtr = rawABL.bindMemory(to: AudioBufferList.self, capacity: 1)
+
+        var retainedBlockBuffer: CMBlockBuffer?
+        let status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer,
+            bufferListSizeNeededOut: nil,
+            bufferListOut: ablPtr,
+            bufferListSize: bufferListSizeNeeded,
+            blockBufferAllocator: kCFAllocatorDefault,
+            blockBufferMemoryAllocator: kCFAllocatorDefault,
+            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
+            blockBufferOut: &retainedBlockBuffer
+        )
+        guard status == noErr else { return nil }
+        _ = retainedBlockBuffer // Keep backing CMBlockBuffer alive until copy finishes.
+
+        let buffers = UnsafeMutableAudioBufferListPointer(ablPtr)
+        guard !buffers.isEmpty else { return nil }
 
         let channels = max(1, Int(asbd.mChannelsPerFrame))
         let isFloat = (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0
@@ -394,47 +437,142 @@ final class SampleHandler: RPBroadcastSampleHandler {
         let isNonInterleaved = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
         let bits = Int(asbd.mBitsPerChannel)
 
-        if !isFloat && bits == 16 && !isNonInterleaved {
-            let sampleCount = totalLength / 2
-            let frameCount = sampleCount / channels
-            guard frameCount > 0 else { return nil }
-            let raw16 = UnsafeRawPointer(dataPointer).assumingMemoryBound(to: UInt16.self)
-            var out = [Float](repeating: 0, count: frameCount * 2)
+        var stereoSource = [Float](repeating: 0, count: frameCount * 2)
+
+        if !isFloat && bits == 16 {
             let inv: Float = 1.0 / 32767.0
-            for f in 0..<frameCount {
-                let rawL = raw16[f * channels]
-                let i16L = Int16(bitPattern: isBigEndian ? UInt16(bigEndian: rawL) : UInt16(littleEndian: rawL))
-                let l = max(-1.0, min(1.0, Float(i16L) * inv))
-                let r: Float
-                if channels >= 2 {
-                    let rawR = raw16[f * channels + 1]
+            if isNonInterleaved {
+                guard let ptrL = buffers[0].mData?.assumingMemoryBound(to: UInt16.self) else { return nil }
+                let countL = Int(buffers[0].mDataByteSize) / 2
+                let ptrR = (buffers.count >= 2) ? buffers[1].mData?.assumingMemoryBound(to: UInt16.self) : ptrL
+                let countR = (buffers.count >= 2) ? Int(buffers[1].mDataByteSize) / 2 : countL
+                let n = min(frameCount, min(countL, countR))
+                guard n > 0 else { return nil }
+                for f in 0..<n {
+                    let rawL = ptrL[f]
+                    let i16L = Int16(bitPattern: isBigEndian ? UInt16(bigEndian: rawL) : UInt16(littleEndian: rawL))
+                    let rawR = ptrR?[f] ?? rawL
                     let i16R = Int16(bitPattern: isBigEndian ? UInt16(bigEndian: rawR) : UInt16(littleEndian: rawR))
-                    r = max(-1.0, min(1.0, Float(i16R) * inv))
-                } else {
-                    r = l
+                    stereoSource[f * 2] = max(-1.0, min(1.0, Float(i16L) * inv))
+                    stereoSource[f * 2 + 1] = max(-1.0, min(1.0, Float(i16R) * inv))
                 }
-                out[f * 2] = l
-                out[f * 2 + 1] = r
+            } else {
+                guard let ptr = buffers[0].mData?.assumingMemoryBound(to: UInt16.self) else { return nil }
+                let availFrames = Int(buffers[0].mDataByteSize) / (2 * channels)
+                let n = min(frameCount, availFrames)
+                guard n > 0 else { return nil }
+                for f in 0..<n {
+                    let rawL = ptr[f * channels]
+                    let i16L = Int16(bitPattern: isBigEndian ? UInt16(bigEndian: rawL) : UInt16(littleEndian: rawL))
+                    let l = max(-1.0, min(1.0, Float(i16L) * inv))
+                    let r: Float
+                    if channels >= 2 {
+                        let rawR = ptr[f * channels + 1]
+                        let i16R = Int16(bitPattern: isBigEndian ? UInt16(bigEndian: rawR) : UInt16(littleEndian: rawR))
+                        r = max(-1.0, min(1.0, Float(i16R) * inv))
+                    } else {
+                        r = l
+                    }
+                    stereoSource[f * 2] = l
+                    stereoSource[f * 2 + 1] = r
+                }
             }
-            return out.withUnsafeBufferPointer { Data(buffer: $0) }
+        } else if isFloat && bits == 32 {
+            if isNonInterleaved {
+                guard let ptrL = buffers[0].mData?.assumingMemoryBound(to: Float.self) else { return nil }
+                let countL = Int(buffers[0].mDataByteSize) / 4
+                let ptrR = (buffers.count >= 2) ? buffers[1].mData?.assumingMemoryBound(to: Float.self) : ptrL
+                let countR = (buffers.count >= 2) ? Int(buffers[1].mDataByteSize) / 4 : countL
+                let n = min(frameCount, min(countL, countR))
+                guard n > 0 else { return nil }
+                for f in 0..<n {
+                    stereoSource[f * 2] = max(-1.0, min(1.0, ptrL[f]))
+                    stereoSource[f * 2 + 1] = max(-1.0, min(1.0, ptrR?[f] ?? ptrL[f]))
+                }
+            } else {
+                guard let ptr = buffers[0].mData?.assumingMemoryBound(to: Float.self) else { return nil }
+                let availFrames = Int(buffers[0].mDataByteSize) / (4 * channels)
+                let n = min(frameCount, availFrames)
+                guard n > 0 else { return nil }
+                for f in 0..<n {
+                    let l = max(-1.0, min(1.0, ptr[f * channels]))
+                    let r = channels >= 2 ? max(-1.0, min(1.0, ptr[f * channels + 1])) : l
+                    stereoSource[f * 2] = l
+                    stereoSource[f * 2 + 1] = r
+                }
+            }
+        } else {
+            return nil
         }
 
-        if isFloat && bits == 32 && !isNonInterleaved {
-            let sampleCount = totalLength / 4
-            let frameCount = sampleCount / channels
-            guard frameCount > 0 else { return nil }
-            let rawF = UnsafeRawPointer(dataPointer).assumingMemoryBound(to: Float.self)
-            var out = [Float](repeating: 0, count: frameCount * 2)
-            for f in 0..<frameCount {
-                let l = max(-1.0, min(1.0, rawF[f * channels]))
-                let r = channels >= 2 ? max(-1.0, min(1.0, rawF[f * channels + 1])) : l
-                out[f * 2] = l
-                out[f * 2 + 1] = r
-            }
-            return out.withUnsafeBufferPointer { Data(buffer: $0) }
+        // Fast path: already 48 kHz!
+        if abs(asbd.mSampleRate - 48_000.0) <= 1.0 {
+            return stereoSource.withUnsafeBufferPointer { Data(buffer: $0) }
         }
 
-        return nil
+        // Continuous CoreAudio resampling (e.g. 44.1 kHz -> 48.0 kHz) preserving filter state across buffers.
+        guard let srcFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: asbd.mSampleRate,
+            channels: 2,
+            interleaved: true
+        ),
+        let dstFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: 48_000.0,
+            channels: 2,
+            interleaved: true
+        ) else {
+            return stereoSource.withUnsafeBufferPointer { Data(buffer: $0) }
+        }
+
+        if audioConverter == nil || abs(audioConverterSourceRate - asbd.mSampleRate) > 1.0 {
+            audioConverter = AVAudioConverter(from: srcFormat, to: dstFormat)
+            audioConverter?.sampleRateConverterQuality = AVAudioQuality.high.rawValue
+            audioConverterSourceRate = asbd.mSampleRate
+        }
+        guard let converter = audioConverter,
+              let inBuffer = AVAudioPCMBuffer(
+                pcmFormat: srcFormat,
+                frameCapacity: AVAudioFrameCount(frameCount)
+              ) else {
+            return nil
+        }
+        inBuffer.frameLength = AVAudioFrameCount(frameCount)
+        if let inPtr = inBuffer.audioBufferList.pointee.mBuffers.mData?.assumingMemoryBound(to: Float.self) {
+            stereoSource.withUnsafeBufferPointer { src in
+                if let base = src.baseAddress {
+                    inPtr.update(from: base, count: frameCount * 2)
+                }
+            }
+        }
+
+        let ratio = 48_000.0 / asbd.mSampleRate
+        let outCapacity = AVAudioFrameCount(ceil(Double(frameCount) * ratio)) + 32
+        guard let outBuffer = AVAudioPCMBuffer(pcmFormat: dstFormat, frameCapacity: outCapacity) else {
+            return nil
+        }
+
+        var consumed = false
+        var convertError: NSError?
+        let convertStatus = converter.convert(to: outBuffer, error: &convertError) { _, outStatus in
+            if consumed {
+                outStatus.pointee = .noDataNow
+                return nil
+            }
+            consumed = true
+            outStatus.pointee = .haveData
+            return inBuffer
+        }
+
+        guard convertError == nil,
+              convertStatus == .haveData || convertStatus == .inputRanDry,
+              outBuffer.frameLength > 0,
+              let outPtr = outBuffer.audioBufferList.pointee.mBuffers.mData?.assumingMemoryBound(to: Float.self) else {
+            return nil
+        }
+        let outSamples = Int(outBuffer.frameLength) * 2
+        return Data(bytes: outPtr, count: outSamples * MemoryLayout<Float>.size)
     }
 
     private func appendBE<T: FixedWidthInteger>(_ data: inout Data, _ value: T) {
