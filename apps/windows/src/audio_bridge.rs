@@ -10,7 +10,7 @@ use std::{
     net::SocketAddr,
     sync::{
         Arc, Mutex, RwLock,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
     thread::{self, JoinHandle},
@@ -18,18 +18,23 @@ use std::{
 };
 
 use gpui::{Image, ImageFormat};
-use relay_core::audio::{
-    AudioCaptureTarget, AudioConnectionStatus, AudioOutputDeviceEntry, AudioPlaybackSink,
-    AudioProcessEntry, AudioTelemetryUpdate, apply_master_bus_dsp, compute_stereo_levels,
-    detect_acoustic_ping_latency, generate_acoustic_ping_chirp,
+use relay_core::{
+    audio::{
+        AudioCaptureTarget, AudioConnectionStatus, AudioOutputDeviceEntry, AudioPlaybackSink,
+        AudioProcessEntry, AudioTelemetryUpdate, apply_master_bus_dsp, compute_stereo_levels,
+        detect_acoustic_ping_latency, generate_acoustic_ping_chirp,
+    },
+    denoise::{DenoiseMode, VoiceDenoiser},
 };
 use relay_protocol::{
     control::{
-        PeerAudioRole, PeerAudioStateSnapshot, RemoteAppSource, RemoteControlPacket,
-        RemoteOutputDevice,
+        MetadataFrame, PeerAudioRole, PeerAudioStateSnapshot, RemoteAppSource, RemoteControlPacket,
+        RemoteOutputDevice, TallyState,
     },
     discovery::DeviceId,
-    media::{DEFAULT_CHANNELS, PCM_FRAME_DURATION_MS, PCM_SAMPLES_PER_CHANNEL},
+    media::{
+        DEFAULT_CHANNELS, DEFAULT_SAMPLE_RATE_HZ, PCM_FRAME_DURATION_MS, PCM_SAMPLES_PER_CHANNEL,
+    },
 };
 use relay_transport::{QuinnAudioTransport, RemoteControlInbound};
 use relay_windows::{WasapiAudioPlayback, WasapiLoopbackCapture, record_default_mic_for_ping};
@@ -278,6 +283,12 @@ impl RemotePeerMixer {
                 entry
                     .control
                     .set(gain, eff_muted, mono_sum, monitor_on, master_on);
+                let local_denoise = if ui.force_controller_denoise {
+                    track.denoise.as_u8()
+                } else {
+                    0
+                };
+                entry.channel.set_local_denoise_level(local_denoise);
             }
         }
 
@@ -285,6 +296,7 @@ impl RemotePeerMixer {
             for (peer_id, entry) in read.iter() {
                 if !seen_peers.contains(peer_id) {
                     entry.control.set(1.0, true, false, false, false);
+                    entry.channel.set_local_denoise_level(0);
                 }
             }
         }
@@ -342,6 +354,11 @@ impl RemotePeerMixer {
             if !entry.channel.mix_next_frame(&mut peer_buf, state) {
                 continue;
             }
+            let local_denoise = DenoiseMode::from_u8(entry.channel.local_denoise_level());
+            if local_denoise != DenoiseMode::Off {
+                state.denoiser.set_mode(local_denoise);
+                state.denoiser.process_interleaved(&mut peer_buf);
+            }
             if master_muted {
                 continue;
             }
@@ -384,6 +401,7 @@ struct RemoteMixConsumerState {
     fade_in_pos: usize,
     crossfade_tail: Vec<f32>,
     crossfade_pos: usize,
+    denoiser: VoiceDenoiser,
 }
 
 impl Default for RemoteMixConsumerState {
@@ -396,6 +414,7 @@ impl Default for RemoteMixConsumerState {
             fade_in_pos: 0,
             crossfade_tail: Vec::with_capacity(REMOTE_MIX_CROSSFADE_SAMPLES),
             crossfade_pos: 0,
+            denoiser: VoiceDenoiser::new(DEFAULT_SAMPLE_RATE_HZ, DEFAULT_CHANNELS),
         }
     }
 }
@@ -410,6 +429,7 @@ struct RemoteMixChannel {
     underruns: AtomicU64,
     trims: AtomicU64,
     overflows: AtomicU64,
+    local_denoise_level: AtomicU8,
 }
 
 impl RemoteMixChannel {
@@ -422,7 +442,17 @@ impl RemoteMixChannel {
             underruns: AtomicU64::new(0),
             trims: AtomicU64::new(0),
             overflows: AtomicU64::new(0),
+            local_denoise_level: AtomicU8::new(0),
         }
+    }
+
+    fn set_local_denoise_level(&self, level: u8) {
+        self.local_denoise_level
+            .store(DenoiseMode::from_u8(level).as_u8(), Ordering::Relaxed);
+    }
+
+    fn local_denoise_level(&self) -> u8 {
+        self.local_denoise_level.load(Ordering::Relaxed)
     }
 
     fn push(&self, samples: &[f32]) -> bool {
@@ -734,6 +764,7 @@ impl ActiveMultiAppMixer {
         remote_peer_mixer: Arc<RemotePeerMixer>,
         test_tone_enabled: Arc<AtomicBool>,
         ping_trigger: Arc<AtomicBool>,
+        outbound_denoise_level: Arc<AtomicU8>,
     ) -> Result<Self, String> {
         let mut captures = Vec::with_capacity(targets.len());
         let mut channel_controls = Vec::with_capacity(targets.len());
@@ -805,6 +836,7 @@ impl ActiveMultiAppMixer {
                     remote_peer_mixer,
                     test_tone_enabled,
                     ping_trigger,
+                    outbound_denoise_level,
                     frames_out_for_worker,
                     stop_for_worker,
                 );
@@ -889,6 +921,7 @@ fn run_multi_app_mixer(
     remote_peer_mixer: Arc<RemotePeerMixer>,
     test_tone_enabled: Arc<AtomicBool>,
     ping_trigger: Arc<AtomicBool>,
+    outbound_denoise_level: Arc<AtomicU8>,
     mixer_frames_out: Arc<AtomicU64>,
     stop_flag: Arc<AtomicBool>,
 ) {
@@ -899,6 +932,7 @@ fn run_multi_app_mixer(
     let mut channel_primed = vec![false; channel_count];
     let mut channel_last_sample = vec![[0.0f32; 2]; channel_count];
     let mut remote_mix_states: HashMap<String, RemoteMixConsumerState> = HashMap::new();
+    let mut outbound_denoiser = VoiceDenoiser::new(DEFAULT_SAMPLE_RATE_HZ, DEFAULT_CHANNELS);
     let ping_chirp = generate_acoustic_ping_chirp();
     let mut ping_cursor: Option<usize> = None;
     let mut burst_peaks = vec![0.0f32; channel_count];
@@ -1106,6 +1140,10 @@ fn run_multi_app_mixer(
                 }
 
                 if any_phone && remote_enabled && !master_muted {
+                    let outbound_mode =
+                        DenoiseMode::from_u8(outbound_denoise_level.load(Ordering::Relaxed));
+                    outbound_denoiser.set_mode(outbound_mode);
+                    outbound_denoiser.process_interleaved(&mut mixed_phone);
                     apply_master_bus_dsp(&mut mixed_phone, master_gain, false, limiter_enabled);
                     if let Ok(guard) = quic_tx_slots.try_lock() {
                         for (_, _, tx) in guard.iter() {
@@ -1151,6 +1189,7 @@ pub struct AudioBridge {
     mixer_active: Arc<AtomicBool>,
     test_tone_enabled: Arc<AtomicBool>,
     ping_trigger: Arc<AtomicBool>,
+    outbound_denoise_level: Arc<AtomicU8>,
     ping_result_slot: Arc<Mutex<Option<LatencyPingStatus>>>,
     standalone_tone_stop: Option<Arc<AtomicBool>>,
     selected_apps: Vec<AudioCaptureTarget>,
@@ -1162,6 +1201,8 @@ pub struct AudioBridge {
     last_telemetry_at: Option<Instant>,
     incoming_peer_last_seen: HashMap<String, Instant>,
     auto_added_incoming_peers: HashSet<String>,
+    /// Tracks outbound static-IP unicast probe timestamps keyed by peer IP for RTT measurement.
+    probe_sent_at: HashMap<std::net::IpAddr, Instant>,
 }
 
 impl AudioBridge {
@@ -1225,6 +1266,7 @@ impl AudioBridge {
             mixer_active,
             test_tone_enabled: Arc::new(AtomicBool::new(false)),
             ping_trigger: Arc::new(AtomicBool::new(false)),
+            outbound_denoise_level: Arc::new(AtomicU8::new(0)),
             ping_result_slot: Arc::new(Mutex::new(None)),
             standalone_tone_stop: None,
             selected_apps: Vec::new(),
@@ -1236,6 +1278,7 @@ impl AudioBridge {
             last_telemetry_at: None,
             incoming_peer_last_seen: HashMap::new(),
             auto_added_incoming_peers: HashSet::new(),
+            probe_sent_at: HashMap::new(),
         }
     }
 
@@ -1509,6 +1552,7 @@ impl AudioBridge {
             Arc::clone(&self.remote_peer_mixer),
             Arc::clone(&self.test_tone_enabled),
             Arc::clone(&self.ping_trigger),
+            Arc::clone(&self.outbound_denoise_level),
         ) {
             Ok(mixer) => {
                 self.active_mixer = Some(mixer);
@@ -1763,6 +1807,59 @@ impl AudioBridge {
         }
     }
 
+    /// Sends a non-blocking unicast `QueryState` probe to a persisted static-IP peer and records
+    /// the send timestamp so the reply updates liveness and measured RTT even without mDNS.
+    pub fn probe_static_peer(&mut self, target_addr: SocketAddr) {
+        let port = self.local_listen_port();
+        if port == 0 {
+            return;
+        }
+        self.probe_sent_at.insert(target_addr.ip(), Instant::now());
+        if let Some(transport) = self.transport.as_ref() {
+            let _ = transport.send_control(
+                target_addr,
+                RemoteControlPacket::QueryState {
+                    requester_listen_port: port,
+                },
+            );
+        }
+    }
+
+    /// Pushes NDI-inspired tally state (`on_program` / `on_preview`) to a paired source peer.
+    pub fn send_tally(&self, target_addr: SocketAddr, tally: TallyState) {
+        if let Some(transport) = self.transport.as_ref() {
+            let _ = transport.send_control(target_addr, RemoteControlPacket::SetTally { tally });
+        }
+    }
+
+    /// Sends a unified `MetadataFrame` over the authenticated QUIC control channel.
+    #[allow(
+        dead_code,
+        reason = "desktop outbound metadata sender for PC-to-PC telemetry"
+    )]
+    pub fn send_metadata(&self, target_addr: SocketAddr, frame: MetadataFrame) {
+        if let Some(transport) = self.transport.as_ref() {
+            let _ = transport.send_control(target_addr, RemoteControlPacket::Metadata(frame));
+        }
+    }
+
+    /// Sends NDI Zero-Idle video subscription status (`true` = resume encoding, `false` = pause).
+    pub fn send_video_subscription(&self, target_addr: SocketAddr, active: bool) {
+        if let Some(transport) = self.transport.as_ref() {
+            let _ = transport.send_control(
+                target_addr,
+                RemoteControlPacket::SetVideoSubscription { active },
+            );
+        }
+    }
+
+    /// Requests an immediate H.264 IDR keyframe (PLI) from the video sender over QUIC control.
+    pub fn request_video_keyframe(&self, target_addr: SocketAddr) {
+        if let Some(transport) = self.transport.as_ref() {
+            let _ = transport.send_control(target_addr, RemoteControlPacket::RequestKeyframe);
+        }
+    }
+
     /// Switches a paired remote peer's role (`Standby` / `InputSource` / `OutputSpeaker` / `Duplex`)
     /// from this device, updating both local send/receive routing and notifying the peer over QUIC.
     pub fn apply_remote_peer_role(
@@ -1974,6 +2071,23 @@ impl AudioBridge {
         }
     }
 
+    /// Requests a remote sender peer to set its outbound voice denoise level (`0` = Off, `1` = Standard, `2` = Strong).
+    pub fn set_remote_denoise_level(&self, target_addr: SocketAddr, level: u8) {
+        let port = self.local_listen_port();
+        if port == 0 {
+            return;
+        }
+        if let Some(transport) = self.transport.as_ref() {
+            let _ = transport.send_control(
+                target_addr,
+                RemoteControlPacket::SetDenoiseLevel {
+                    requester_listen_port: port,
+                    level: DenoiseMode::from_u8(level).as_u8(),
+                },
+            );
+        }
+    }
+
     /// Builds an authoritative snapshot of this device's audio state for paired controllers.
     pub fn build_local_state_snapshot(&self, ui: &MediaUiState) -> PeerAudioStateSnapshot {
         let output_devices = ui
@@ -2021,6 +2135,7 @@ impl AudioBridge {
             selected_input_device_id: None,
             input_devices: Vec::new(),
             sending_to_device_ids: sending_ids,
+            denoise_level: self.outbound_denoise_level.load(Ordering::Relaxed),
         }
     }
 
@@ -2063,12 +2178,29 @@ impl AudioBridge {
             return false;
         }
 
+        let now = Instant::now();
         let events: Vec<RemoteControlInbound> = self.pending_control.drain(..).collect();
         for inbound in events {
+            ui.peer_last_pong
+                .insert(inbound.peer_device_id.clone(), now);
             match inbound.packet {
                 RemoteControlPacket::StateSnapshot(snapshot) => {
+                    if let Some(sent_at) = self.probe_sent_at.remove(&inbound.peer_addr.ip()) {
+                        let rtt_ms = sent_at.elapsed().as_millis().min(9999) as u32;
+                        ui.peer_probe_rtt_ms
+                            .insert(inbound.peer_device_id.clone(), rtt_ms);
+                    }
                     if !snapshot.allow_remote_control {
                         ui.desired_remote_roles.remove(&inbound.peer_device_id);
+                    }
+                    // When controller-side forced denoise is OFF, mirror the remote sender's
+                    // authoritative denoise level onto its matching mixer track.
+                    if !ui.force_controller_denoise {
+                        let source_id = format!("dev-{}", inbound.peer_device_id);
+                        if let Some(track) = ui.track_mut(&source_id) {
+                            track.denoise =
+                                crate::view_model::DenoiseLevel::from_u8(snapshot.denoise_level);
+                        }
                     }
                     ui.remote_peer_states
                         .insert(inbound.peer_device_id.clone(), snapshot);
@@ -2221,6 +2353,32 @@ impl AudioBridge {
                             .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
                     }
                 }
+                RemoteControlPacket::SetDenoiseLevel {
+                    requester_listen_port,
+                    level,
+                } => {
+                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
+                    if ui.allow_remote_control {
+                        self.outbound_denoise_level
+                            .store(DenoiseMode::from_u8(level).as_u8(), Ordering::Relaxed);
+                    }
+                    let snap = self.build_local_state_snapshot(ui);
+                    if let Some(transport) = self.transport.as_ref() {
+                        let _ = transport
+                            .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
+                    }
+                }
+                RemoteControlPacket::SetTally { tally } => {
+                    ui.inbound_tally = tally;
+                }
+                RemoteControlPacket::Metadata(frame) => {
+                    ui.peer_metadata
+                        .entry(inbound.peer_device_id.clone())
+                        .or_default()
+                        .apply(frame);
+                }
+                RemoteControlPacket::SetVideoSubscription { .. }
+                | RemoteControlPacket::RequestKeyframe => {}
                 RemoteControlPacket::SetMicEnabled {
                     requester_listen_port,
                     ..

@@ -33,7 +33,7 @@ use gpui::{
 };
 use pairing_bridge::PairingBridge;
 use relay_core::{SessionSnapshot, pairing::PairingTarget};
-use relay_protocol::discovery::DeviceId;
+use relay_protocol::{control::TallyState, discovery::DeviceId};
 use relay_transport::JsonPairedDeviceStore;
 use settings::{
     AppSettings, GeneralSettings, JsonSettingsStore, MixerSettings, SavedCaptureApp,
@@ -59,6 +59,7 @@ actions!(
 pub(crate) enum ResizeTarget {
     Sidebar,
     Inspector,
+    #[allow(dead_code, reason = "reserved for vertical split layouts")]
     MixerHeight,
 }
 
@@ -105,6 +106,11 @@ pub(crate) struct DesktopView {
     pub(crate) mixer_scroll_handle: gpui::ScrollHandle,
     pub(crate) active_resize: Option<ActiveResize>,
     pub(crate) active_fader_drag: Option<ActiveFaderDrag>,
+    last_static_probe_at: Option<Instant>,
+    last_sent_tally: std::collections::HashMap<String, TallyState>,
+    last_sent_video_sub: std::collections::HashMap<String, bool>,
+    last_video_dropped_frames: u64,
+    last_pli_sent_at: Option<Instant>,
     capture_drawer_anim_gen: u64,
     last_breakpoint: LayoutBreakpoint,
     settings_store: JsonSettingsStore,
@@ -200,8 +206,12 @@ impl DesktopView {
             fps_index: initial_settings.video.fps_index,
             codec_index: initial_settings.video.codec_index,
             video_decoder_adapter: initial_settings.video.video_decoder_adapter.clone(),
+            video_pip_position: view_model::VideoPipPosition::from_str_lossy(
+                &initial_settings.video.video_pip_position,
+            ),
             allow_remote_control: initial_settings.general.allow_remote_control,
             encrypted_transport: initial_settings.general.encrypted_transport,
+            force_controller_denoise: initial_settings.general.force_controller_denoise,
             theme_preset: AppThemePreset::from_str_lossy(&initial_settings.general.theme),
             font_family: initial_settings.general.font_family.clone(),
             ui_scale_pct: initial_settings.general.ui_scale_pct,
@@ -250,14 +260,21 @@ impl DesktopView {
                         view.video.sync_allowed_peers(&paired_ids);
                     }
                     view.audio.sync_playback_controls(&view.ui);
+                    let probed = view.maybe_probe_static_peers();
                     let audio_changed = view.audio.poll_and_project(&mut view.ui);
                     let video_changed = view.video.poll_and_project(&mut view.ui);
-                    let online_changed =
-                        if discovery_changed || poll.changed || audio_changed || video_changed {
-                            view.sync_device_online_states()
-                        } else {
-                            false
-                        };
+                    let online_changed = if discovery_changed
+                        || poll.changed
+                        || audio_changed
+                        || video_changed
+                        || probed
+                    {
+                        view.sync_device_online_states()
+                    } else {
+                        false
+                    };
+                    view.sync_peer_tally_states();
+                    view.sync_video_subscription_and_pli();
                     fast_video_tick = view.ui.video_telemetry.active && view.ui.vcam_enabled;
                     view.maybe_schedule_settings_save(cx);
                     let wave_animating = view.ui.active_sidebar_tab
@@ -333,6 +350,11 @@ impl DesktopView {
             mixer_scroll_handle: gpui::ScrollHandle::new(),
             active_resize: None,
             active_fader_drag: None,
+            last_static_probe_at: None,
+            last_sent_tally: std::collections::HashMap::new(),
+            last_sent_video_sub: std::collections::HashMap::new(),
+            last_video_dropped_frames: 0,
+            last_pli_sent_at: None,
             capture_drawer_anim_gen: 0,
             last_breakpoint: initial_breakpoint,
             settings_store,
@@ -573,6 +595,7 @@ impl DesktopView {
                 ui_scale_pct: self.ui.ui_scale_pct,
                 close_to_tray: self.ui.close_to_tray,
                 encrypted_transport: self.ui.encrypted_transport,
+                force_controller_denoise: self.ui.force_controller_denoise,
             },
             window: WindowLayoutSettings {
                 x: self.window_x,
@@ -619,6 +642,7 @@ impl DesktopView {
                 fps_index: self.ui.fps_index,
                 codec_index: self.ui.codec_index,
                 video_decoder_adapter: self.ui.video_decoder_adapter.clone(),
+                video_pip_position: self.ui.video_pip_position.as_str().to_string(),
             },
         }
     }
@@ -694,14 +718,152 @@ impl DesktopView {
         .detach();
     }
 
+    /// Periodically probes persisted paired devices not currently seen via mDNS using
+    /// non-blocking unicast QUIC `QueryState` (NDI Access Manager-style static peer liveness).
+    /// Returns `true` when a probe cycle was triggered so TTL-based offline transitions refresh.
+    pub(crate) fn maybe_probe_static_peers(&mut self) -> bool {
+        const STATIC_PROBE_INTERVAL: Duration = Duration::from_secs(5);
+        if self
+            .last_static_probe_at
+            .is_some_and(|t| t.elapsed() < STATIC_PROBE_INTERVAL)
+        {
+            return false;
+        }
+        self.last_static_probe_at = Some(Instant::now());
+
+        let mdns_ids: std::collections::HashSet<&str> = self
+            .discovery
+            .live_peers()
+            .iter()
+            .map(|p| p.device_id.as_str())
+            .collect();
+        let probe_addrs: Vec<std::net::SocketAddr> = self
+            .devices
+            .iter()
+            .filter(|d| !mdns_ids.contains(d.id.as_str()))
+            .filter_map(|d| d.address.parse().ok())
+            .collect();
+        for addr in probe_addrs {
+            self.audio.probe_static_peer(addr);
+        }
+        true
+    }
+
+    /// Computes and pushes NDI-inspired `TallyState` (`on_program` / `on_preview`) to each
+    /// online paired peer whenever its state changes.
+    pub(crate) fn sync_peer_tally_states(&mut self) {
+        let any_solo = self.ui.any_solo();
+        let video_live = self.ui.vcam_enabled && self.ui.video_telemetry.active;
+        let video_peer_id = self.ui.video_telemetry.peer_device_id.as_deref();
+        let selected_dev = self.selected_device_id.as_deref();
+
+        let mut updates: Vec<(String, std::net::SocketAddr, TallyState)> = Vec::new();
+        for dev in &self.devices {
+            if !dev.is_online {
+                self.last_sent_tally.remove(&dev.id);
+                continue;
+            }
+            let track = self.ui.track(&dev.audio_source_id);
+            let track_on_air = track.is_some_and(|t| {
+                !t.muted
+                    && (!any_solo || t.solo)
+                    && (t.route.virtual_mic || t.route.phone_output)
+                    && !self.ui.master_bus.muted
+            });
+            let video_on_air = video_live && video_peer_id == Some(dev.id.as_str());
+            let audio_pushing = self.ui.is_streaming_to(&dev.id);
+
+            let on_program = track_on_air || video_on_air || audio_pushing;
+            let on_preview = !on_program
+                && (track.is_some_and(|t| t.monitoring)
+                    || (self.ui.show_video_stage
+                        && dev.has_camera
+                        && selected_dev == Some(dev.id.as_str())));
+
+            let desired = TallyState {
+                on_program,
+                on_preview,
+            };
+            if self.last_sent_tally.get(&dev.id).copied() != Some(desired)
+                && let Ok(addr) = dev.address.parse()
+            {
+                updates.push((dev.id.clone(), addr, desired));
+            }
+        }
+
+        for (dev_id, addr, tally) in updates {
+            self.last_sent_tally.insert(dev_id, tally);
+            self.audio.send_tally(addr, tally);
+        }
+    }
+
+    /// Drives NDI Zero-Idle video subscription (`SetVideoSubscription`) and rate-limited
+    /// PLI keyframe recovery (`RequestKeyframe`) when preview opens or UDP frames drop.
+    pub(crate) fn sync_video_subscription_and_pli(&mut self) {
+        const PLI_MIN_INTERVAL: Duration = Duration::from_millis(500);
+
+        let stage_consuming = self.ui.vcam_enabled && self.ui.show_video_stage;
+        let active_video_peer = self.ui.video_telemetry.peer_device_id.as_deref();
+        let preferred_peer = self.selected_device_id.as_deref().or(active_video_peer);
+
+        let mut sub_updates: Vec<(String, std::net::SocketAddr, bool)> = Vec::new();
+        for dev in &self.devices {
+            if !dev.is_online {
+                self.last_sent_video_sub.remove(&dev.id);
+                continue;
+            }
+            let is_video_source = dev.has_camera || active_video_peer == Some(dev.id.as_str());
+            if !is_video_source {
+                continue;
+            }
+            let want_active = stage_consuming
+                && (preferred_peer.is_none() || preferred_peer == Some(dev.id.as_str()));
+            if self.last_sent_video_sub.get(&dev.id).copied() != Some(want_active)
+                && let Ok(addr) = dev.address.parse()
+            {
+                sub_updates.push((dev.id.clone(), addr, want_active));
+            }
+        }
+        for (dev_id, addr, active) in sub_updates {
+            self.last_sent_video_sub.insert(dev_id, active);
+            self.audio.send_video_subscription(addr, active);
+            if active {
+                self.audio.request_video_keyframe(addr);
+                self.last_pli_sent_at = Some(Instant::now());
+            }
+        }
+
+        // Automatic PLI on UDP packet/frame drops while actively viewing video.
+        let current_dropped = self.ui.video_telemetry.frames_dropped;
+        if current_dropped < self.last_video_dropped_frames {
+            self.last_video_dropped_frames = current_dropped;
+        } else if stage_consuming
+            && self.ui.video_telemetry.active
+            && current_dropped > self.last_video_dropped_frames
+        {
+            self.last_video_dropped_frames = current_dropped;
+            let cooldown_ok = self
+                .last_pli_sent_at
+                .is_none_or(|t| t.elapsed() >= PLI_MIN_INTERVAL);
+            if cooldown_ok
+                && let Some(peer_id) = active_video_peer
+                && let Some(dev) = self.devices.iter().find(|d| d.id == peer_id && d.is_online)
+                && let Ok(addr) = dev.address.parse()
+            {
+                self.audio.request_video_keyframe(addr);
+                self.last_pli_sent_at = Some(Instant::now());
+            }
+        }
+    }
+
     pub(crate) fn effective_sidebar_visible(&self) -> bool {
         self.sidebar_override
-            .unwrap_or(self.last_breakpoint != LayoutBreakpoint::Compact)
+            .unwrap_or(self.last_breakpoint == LayoutBreakpoint::Wide)
     }
 
     pub(crate) fn effective_inspector_visible(&self) -> bool {
         self.inspector_override
-            .unwrap_or(self.last_breakpoint == LayoutBreakpoint::Wide)
+            .unwrap_or(self.last_breakpoint != LayoutBreakpoint::Compact)
     }
 
     fn dismiss_overlays(&mut self) {
@@ -839,7 +1001,9 @@ impl Drop for DesktopView {
 impl Render for DesktopView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.capture_window_bounds(window.window_bounds());
-        let viewport_width = f32::from(window.viewport_size().width);
+        let ui_scale = (f32::from(self.ui.ui_scale_pct) / 100.0).clamp(0.9, 1.5);
+        window.set_rem_size(px(16.0 * ui_scale));
+        let viewport_width = f32::from(window.viewport_size().width) / ui_scale;
         let breakpoint = LayoutBreakpoint::from_width(viewport_width);
         if breakpoint != self.last_breakpoint {
             self.last_breakpoint = breakpoint;
@@ -853,8 +1017,6 @@ impl Render for DesktopView {
             sidebar_visible = false;
         }
 
-        let ui_scale = (f32::from(self.ui.ui_scale_pct) / 100.0).clamp(0.9, 1.5);
-        window.set_rem_size(px(16.0 * ui_scale));
         let theme = Theme::for_preset(self.ui.theme_preset);
 
         let sidebar_dragging = self
@@ -864,11 +1026,11 @@ impl Render for DesktopView {
             .active_resize
             .is_some_and(|r| r.target == ResizeTarget::Inspector);
 
-        let sidebar_docked = breakpoint != LayoutBreakpoint::Compact && sidebar_visible;
-        let sidebar_drawer = breakpoint == LayoutBreakpoint::Compact && sidebar_visible;
+        let sidebar_docked = breakpoint == LayoutBreakpoint::Wide && sidebar_visible;
+        let sidebar_drawer = breakpoint != LayoutBreakpoint::Wide && sidebar_visible;
         self.video.drain_stale_images(window);
-        let inspector_docked = breakpoint == LayoutBreakpoint::Wide && inspector_visible;
-        let inspector_drawer = breakpoint != LayoutBreakpoint::Wide && inspector_visible;
+        let inspector_docked = breakpoint != LayoutBreakpoint::Compact && inspector_visible;
+        let inspector_drawer = breakpoint == LayoutBreakpoint::Compact && inspector_visible;
         let any_drawer_open = sidebar_drawer || inspector_drawer;
 
         div()
@@ -1003,10 +1165,10 @@ impl Render for DesktopView {
                                 .absolute()
                                 .inset_0()
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.last_breakpoint == LayoutBreakpoint::Compact {
+                                    if this.last_breakpoint != LayoutBreakpoint::Wide {
                                         this.sidebar_override = Some(false);
                                     }
-                                    if this.last_breakpoint != LayoutBreakpoint::Wide {
+                                    if this.last_breakpoint == LayoutBreakpoint::Compact {
                                         this.inspector_override = Some(false);
                                     }
                                     cx.notify();

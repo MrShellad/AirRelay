@@ -104,6 +104,15 @@ int32_t airrelay_ios_set_input_devices(
 );
 
 /**
+ * Broadcasts a JSON-encoded `MetadataPayload` (`device_health`, `camera_telemetry`, or `custom`)
+ * over the authenticated QUIC metadata channel to all paired peers.
+ */
+int32_t airrelay_ios_push_metadata_json(
+    AirRelayIosHandle *handle,
+    const char *payload_json
+);
+
+/**
  * Hot-path non-blocking pull for incoming 48 kHz interleaved stereo `float` PC audio.
  * Writes up to `max_samples` floats into `out_samples` (zero-filling any shortfall) and returns
  * the number of live samples written. Never blocks CoreAudio's output render thread.

@@ -277,7 +277,8 @@ impl DesktopView {
                     ),
             )
             // 1. Network & Transport
-            .child(
+            .child({
+                let diag = self.ui.effective_diagnostics_counters();
                 diag_section("网络与传输", theme)
                     .child(diag_row("链路状态", status_label, theme))
                     .child(diag_row(
@@ -310,30 +311,29 @@ impl DesktopView {
                         "发 / 收 / 丢包计数",
                         format!(
                             "{} / {} / {}",
-                            self.ui.live_packets_sent,
-                            self.ui.live_packets_received,
-                            self.ui.live_packets_dropped
+                            diag.packets_sent, diag.packets_received, diag.packets_dropped
                         ),
                         theme,
-                    )),
-            )
+                    ))
+            })
             // 2. Audio Engine & Buffers
-            .child(
+            .child({
+                let diag = self.ui.effective_diagnostics_counters();
                 diag_section("音频引擎与缓冲", theme)
                     .child(diag_row("主总线输出设备", output_name, theme))
                     .child(diag_row(
                         "采集 帧/断流/丢帧",
                         format!(
                             "{} / {} / {}",
-                            self.ui.pipeline_debug.capture_frames,
-                            self.ui.pipeline_debug.capture_discontinuities,
-                            self.ui.pipeline_debug.capture_dropped
+                            diag.capture_frames,
+                            diag.capture_discontinuities,
+                            diag.capture_dropped
                         ),
                         theme,
                     ))
                     .child(diag_row(
                         "混音输出帧",
-                        self.ui.pipeline_debug.mixer_frames_out.to_string(),
+                        diag.mixer_frames_out.to_string(),
                         theme,
                     ))
                     .child(diag_row(
@@ -341,8 +341,8 @@ impl DesktopView {
                         format!(
                             "{} ms / {} / {}",
                             self.ui.pipeline_debug.remote_mix_fill_ms,
-                            self.ui.pipeline_debug.remote_mix_underruns,
-                            self.ui.pipeline_debug.remote_mix_trims
+                            diag.remote_mix_underruns,
+                            diag.remote_mix_trims
                         ),
                         theme,
                     ))
@@ -351,36 +351,31 @@ impl DesktopView {
                         format!(
                             "{} ms / {} / {}",
                             self.ui.pipeline_debug.playback_ring_fill_ms,
-                            self.ui.pipeline_debug.playback_rebuffer_count,
-                            self.ui.pipeline_debug.playback_overflow_count
+                            diag.playback_rebuffer_count,
+                            diag.playback_overflow_count
                         ),
                         theme,
                     ))
                     .child(diag_row(
                         "播放欠载采样",
-                        self.ui.pipeline_debug.playback_underrun_samples.to_string(),
+                        diag.playback_underrun_samples.to_string(),
                         theme,
-                    )),
-            )
+                    ))
+            })
             // 3. Quality & Acoustic Calibration
-            .child(
+            .child({
+                let diag = self.ui.effective_diagnostics_counters();
                 diag_section("质量与延迟校对", theme)
                     .child(diag_row(
                         "削波采样 (发/收)",
-                        format!(
-                            "{} / {}",
-                            self.ui.pipeline_debug.tx_clipped_samples,
-                            self.ui.pipeline_debug.rx_clipped_samples
-                        ),
+                        format!("{} / {}", diag.tx_clipped_samples, diag.rx_clipped_samples),
                         theme,
                     ))
                     .child(diag_row(
                         "解码异常 / PLC / 乱序",
                         format!(
                             "{} / {} / {}",
-                            self.ui.pipeline_debug.decode_errors,
-                            self.ui.pipeline_debug.plc_frames,
-                            self.ui.pipeline_debug.out_of_order_drops
+                            diag.decode_errors, diag.plc_frames, diag.out_of_order_drops
                         ),
                         theme,
                     ))
@@ -398,10 +393,11 @@ impl DesktopView {
                             crate::view_model::LatencyPingStatus::Failed(msg) => msg.clone(),
                         },
                         theme,
-                    )),
-            )
+                    ))
+            })
             // 4. Video Pipeline Debug Telemetry
             .child({
+                let diag = self.ui.effective_diagnostics_counters();
                 let vt = &self.ui.video_telemetry;
                 let video_src = if vt.active {
                     format!(
@@ -421,7 +417,11 @@ impl DesktopView {
                     format!("{} · {}", vt.transport_mode, vt.decoder_backend)
                 };
                 diag_section("视频管线诊断", theme)
-                    .child(diag_row("解码后端 / 视频源", format!("{backend_label} · {video_src}"), theme))
+                    .child(diag_row(
+                        "解码后端 / 视频源",
+                        format!("{backend_label} · {video_src}"),
+                        theme,
+                    ))
                     .child(diag_row(
                         "收片 / 重组→解码",
                         format!(
@@ -434,7 +434,10 @@ impl DesktopView {
                         "丢帧 / 队列 / 错 / 耗时",
                         format!(
                             "{} / {} / {} · {} ms",
-                            vt.frames_dropped, vt.queue_dropped, vt.decode_errors, vt.avg_decode_ms
+                            diag.video_frames_dropped,
+                            diag.video_queue_dropped,
+                            diag.video_decode_errors,
+                            vt.avg_decode_ms
                         ),
                         theme,
                     ))
@@ -519,10 +522,27 @@ impl DesktopView {
                             ),
                     )
                     .child(
-                        Button::new("export-diagnostics-btn", "导出诊断报告")
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Button::new("reset-diagnostics-btn", "重置")
+                                    .icon(Icon::Refresh)
+                                    .variant(ButtonVariant::Secondary)
+                                    .size(ButtonSize::Xs)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.ui.reset_diagnostics_counters();
+                                        cx.notify();
+                                    }))
+                                    .render(theme),
+                            )
+                            .child(
+                                Button::new("export-diagnostics-btn", "导出诊断报告")
                                     .variant(ButtonVariant::Tinted)
                                     .size(ButtonSize::Xs)
                                     .on_click(cx.listener(|this, _, _, cx| {
+                                        let diag = this.ui.effective_diagnostics_counters();
                                         let payload = serde_json::json!({
                                             "app": "AirRelay Desktop",
                                             "version": env!("CARGO_PKG_VERSION"),
@@ -535,21 +555,24 @@ impl DesktopView {
                                             "bitrate_bps": this.ui.live_bitrate_bps,
                                             "packet_loss_ratio": this.ui.live_packet_loss_ratio,
                                             "buffer_depth_ms": this.ui.live_buffer_depth_ms,
-                                            "packets_sent": this.ui.live_packets_sent,
-                                            "packets_received": this.ui.live_packets_received,
-                                            "packets_dropped": this.ui.live_packets_dropped,
+                                            "packets_sent": diag.packets_sent,
+                                            "packets_received": diag.packets_received,
+                                            "packets_dropped": diag.packets_dropped,
                                             "master_limiter_enabled": this.ui.master_bus.limiter_enabled,
                                             "master_sample_rate_khz": this.ui.master_bus.sample_rate_khz,
                                             "master_output_buffer_ms": this.ui.master_bus.output_buffer_ms,
                                             "pipeline_debug": {
-                                                "capture_frames": this.ui.pipeline_debug.capture_frames,
-                                                "capture_discontinuities": this.ui.pipeline_debug.capture_discontinuities,
-                                                "capture_dropped": this.ui.pipeline_debug.capture_dropped,
-                                                "mixer_frames_out": this.ui.pipeline_debug.mixer_frames_out,
+                                                "capture_frames": diag.capture_frames,
+                                                "capture_discontinuities": diag.capture_discontinuities,
+                                                "capture_dropped": diag.capture_dropped,
+                                                "mixer_frames_out": diag.mixer_frames_out,
+                                                "remote_mix_fill_ms": this.ui.pipeline_debug.remote_mix_fill_ms,
+                                                "remote_mix_underruns": diag.remote_mix_underruns,
+                                                "remote_mix_trims": diag.remote_mix_trims,
                                                 "playback_ring_fill_ms": this.ui.pipeline_debug.playback_ring_fill_ms,
-                                                "playback_underrun_samples": this.ui.pipeline_debug.playback_underrun_samples,
-                                                "playback_rebuffer_count": this.ui.pipeline_debug.playback_rebuffer_count,
-                                                "playback_overflow_count": this.ui.pipeline_debug.playback_overflow_count,
+                                                "playback_underrun_samples": diag.playback_underrun_samples,
+                                                "playback_rebuffer_count": diag.playback_rebuffer_count,
+                                                "playback_overflow_count": diag.playback_overflow_count,
                                             },
                                         });
                                         match settings::export_diagnostics_json(&payload) {
@@ -569,6 +592,7 @@ impl DesktopView {
                                         cx.notify();
                                     }))
                                     .render(theme),
+                            ),
                     ),
             )
     }

@@ -513,6 +513,34 @@ pub unsafe extern "C" fn airrelay_ios_set_input_devices(
     STATUS_OK
 }
 
+/// Pushes a JSON-encoded `MetadataPayload` over the unified QUIC metadata channel to paired peers.
+///
+/// # Safety
+/// `handle` must be live and `payload_json` must be a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn airrelay_ios_push_metadata_json(
+    handle: *mut AirRelayIosHandle,
+    payload_json: *const c_char,
+) -> i32 {
+    if handle.is_null() || payload_json.is_null() {
+        return STATUS_ERR_INVALID_ARG;
+    }
+    // SAFETY: Caller guarantees `payload_json` is a valid NUL-terminated UTF-8 C string.
+    let Ok(raw) = unsafe { CStr::from_ptr(payload_json) }.to_str() else {
+        return STATUS_ERR_INVALID_ARG;
+    };
+    let Ok(payload) = serde_json::from_str::<relay_protocol::control::MetadataPayload>(raw) else {
+        return STATUS_ERR_INVALID_ARG;
+    };
+    // SAFETY: Caller guarantees `handle` is live for the duration of this call.
+    let handle_ref = unsafe { &*handle };
+    let Ok(engine) = handle_ref.engine.lock() else {
+        return STATUS_ERR_LOCK_POISONED;
+    };
+    engine.push_metadata_to_paired_peers(payload);
+    STATUS_OK
+}
+
 /// # Safety
 /// `handle` must be live and `out_samples` must point to at least `max_samples` writable `f32` values.
 #[unsafe(no_mangle)]

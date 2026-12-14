@@ -1,6 +1,7 @@
 //! Application-neutral session state and ports.
 
 pub mod audio;
+pub mod denoise;
 pub mod discovery;
 pub mod pairing;
 pub mod video;

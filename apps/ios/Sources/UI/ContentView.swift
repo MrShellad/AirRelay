@@ -10,6 +10,14 @@ struct ContentView: View {
 
     var body: some View {
         rootTabView
+            .overlay(alignment: .top) {
+                if let tally = coordinator.snapshot?.inboundTally, tally.isActive {
+                    tallyBanner(tally)
+                        .padding(.top, 6)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: coordinator.snapshot?.inboundTally)
             .background(
                 SystemBroadcastTriggerHost(controller: coordinator.broadcastTriggerController)
                     .frame(width: 1, height: 1)
@@ -301,5 +309,27 @@ struct ContentView: View {
             return "串流待命"
         }
         return "串流就绪"
+    }
+
+    @ViewBuilder
+    private func tallyBanner(_ tally: IosTallyState) -> some View {
+        let isProgram = tally.onProgram
+        let accent: Color = isProgram ? .red : .green
+        let label = isProgram ? "ON AIR · 正在被远端混音" : "PREVIEW · 正在被远端预览"
+
+        HStack(spacing: 6) {
+            Circle()
+                .fill(accent)
+                .frame(width: 7, height: 7)
+                .shadow(color: accent.opacity(0.65), radius: 4)
+            Text(label)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.primary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.ultraThinMaterial, in: Capsule())
+        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+        .allowsHitTesting(false)
     }
 }

@@ -14,7 +14,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
         mpsc::{self, SyncSender, TrySendError},
     },
     thread::{self, JoinHandle},
@@ -25,6 +25,7 @@ use relay_core::{
     audio::{
         AudioConnectionStatus, AudioPlaybackSink, AudioTelemetryUpdate, compute_stereo_levels,
     },
+    denoise::{DenoiseMode, VoiceDenoiser},
     pairing::{
         PairedDeviceRecord, PairedDeviceStore, PairingCodeGenerator, PairingOutcome,
         PairingStateMachine, PairingTarget, PairingTransportEvent, PairingTransportPort,
@@ -32,7 +33,10 @@ use relay_core::{
 };
 use relay_protocol::{
     ProtocolVersion,
-    control::{PeerAudioStateSnapshot, RemoteControlPacket, RemoteInputDevice, RemoteOutputDevice},
+    control::{
+        MetadataFrame, MetadataPayload, PeerAudioStateSnapshot, RemoteControlPacket,
+        RemoteInputDevice, RemoteOutputDevice, TallyState,
+    },
     discovery::{
         DEFAULT_SERVICE_PORT, DeviceId, DeviceKind, DiscoveryAnnouncement, PeerCapabilities,
         TransportHint,
@@ -95,6 +99,7 @@ pub enum AudioPushOutcome {
 struct AudioIngestInner {
     tx: Option<SyncSender<Vec<f32>>>,
     pending: Vec<f32>,
+    denoiser: VoiceDenoiser,
 }
 
 /// Lock-avoiding microphone frame ingest boundary shared between Swift's audio thread and `IosAudioEngine`.
@@ -104,6 +109,7 @@ pub struct AudioIngestSlot {
     dropped_frames: AtomicU64,
     level_l_bits: AtomicU32,
     level_r_bits: AtomicU32,
+    denoise_level: AtomicU8,
 }
 
 impl AudioIngestSlot {
@@ -112,12 +118,26 @@ impl AudioIngestSlot {
             inner: Mutex::new(AudioIngestInner {
                 tx: None,
                 pending: Vec::with_capacity(MAX_PENDING_SAMPLES),
+                denoiser: VoiceDenoiser::new(
+                    relay_protocol::media::DEFAULT_SAMPLE_RATE_HZ,
+                    DEFAULT_CHANNELS,
+                ),
             }),
             pushed_frames: AtomicU64::new(0),
             dropped_frames: AtomicU64::new(0),
             level_l_bits: AtomicU32::new(0.0f32.to_bits()),
             level_r_bits: AtomicU32::new(0.0f32.to_bits()),
+            denoise_level: AtomicU8::new(DenoiseMode::Off.as_u8()),
         }
+    }
+
+    pub fn set_denoise_level(&self, level: u8) {
+        self.denoise_level
+            .store(DenoiseMode::from_u8(level).as_u8(), Ordering::Relaxed);
+    }
+
+    pub fn denoise_level(&self) -> u8 {
+        self.denoise_level.load(Ordering::Relaxed)
     }
 
     pub fn install_sender(&self, tx: SyncSender<Vec<f32>>) {
@@ -176,8 +196,12 @@ impl AudioIngestSlot {
         };
         guard.pending.extend_from_slice(tail);
 
+        let denoise_mode = DenoiseMode::from_u8(self.denoise_level.load(Ordering::Relaxed));
+        guard.denoiser.set_mode(denoise_mode);
+
         while guard.pending.len() >= FRAME_SAMPLES_INTERLEAVED {
-            let frame: Vec<f32> = guard.pending.drain(..FRAME_SAMPLES_INTERLEAVED).collect();
+            let mut frame: Vec<f32> = guard.pending.drain(..FRAME_SAMPLES_INTERLEAVED).collect();
+            guard.denoiser.process_interleaved(&mut frame);
             let Some(tx) = guard.tx.as_ref() else {
                 break;
             };
@@ -521,11 +545,12 @@ pub struct IosCoreSnapshot {
     pub receiving: IosReceivingStatusView,
     pub remote_mic_control: IosRemoteMicControlView,
     pub remote_video_control: IosRemoteVideoControlView,
+    pub inbound_tally: TallyState,
     pub last_error: Option<String>,
 }
 
 /// Remote video camera ISP & hardware H.264 encoder settings pushed from PC remote control.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct IosRemoteVideoControlView {
     pub video_request_seq: u64,
     pub width: u16,
@@ -536,6 +561,31 @@ pub struct IosRemoteVideoControlView {
     pub mirrored: Option<bool>,
     pub zoom_tenths: Option<u16>,
     pub stabilization: Option<bool>,
+    /// Incremented on each NDI Zero-Idle `SetVideoSubscription` signal from a paired receiver.
+    pub subscription_seq: u64,
+    /// Whether the remote receiver is actively consuming video (`false` = pause encoding).
+    pub video_subscribed: bool,
+    /// Incremented on each PLI `RequestKeyframe` (or subscription resume) to force an IDR frame.
+    pub keyframe_request_seq: u64,
+}
+
+impl Default for IosRemoteVideoControlView {
+    fn default() -> Self {
+        Self {
+            video_request_seq: 0,
+            width: 0,
+            height: 0,
+            fps: 0,
+            bitrate_kbps: 0,
+            lens_index: None,
+            mirrored: None,
+            zoom_tenths: None,
+            stabilization: None,
+            subscription_seq: 0,
+            video_subscribed: true,
+            keyframe_request_seq: 0,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -579,6 +629,7 @@ pub struct IosAudioEngine {
     selected_input_device_id: Option<String>,
     remote_mic_control: IosRemoteMicControlView,
     remote_video_control: IosRemoteVideoControlView,
+    inbound_tally: TallyState,
     last_error: Option<String>,
     pending_pairing_events: Vec<PairingTransportEvent>,
     pending_telemetry: Vec<AudioTelemetryUpdate>,
@@ -688,6 +739,7 @@ impl IosAudioEngine {
             selected_input_device_id: None,
             remote_mic_control: IosRemoteMicControlView::default(),
             remote_video_control: IosRemoteVideoControlView::default(),
+            inbound_tally: TallyState::default(),
             last_error: None,
             pending_pairing_events: Vec::with_capacity(16),
             pending_telemetry: Vec::with_capacity(16),
@@ -1180,6 +1232,7 @@ impl IosAudioEngine {
             selected_input_device_id: self.selected_input_device_id.clone(),
             input_devices: self.local_input_devices.clone(),
             sending_to_device_ids: sending_ids,
+            denoise_level: self.ingest_slot.denoise_level(),
         }
     }
 
@@ -1384,7 +1437,38 @@ impl IosAudioEngine {
                         .audio_transport
                         .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
                 }
-                RemoteControlPacket::StateSnapshot(_) => {}
+                RemoteControlPacket::SetDenoiseLevel {
+                    requester_listen_port,
+                    level,
+                } => {
+                    self.ingest_slot.set_denoise_level(level);
+                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
+                    let snap = self.build_local_control_snapshot();
+                    let _ = self
+                        .audio_transport
+                        .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
+                }
+                RemoteControlPacket::SetTally { tally } => {
+                    self.inbound_tally = tally;
+                }
+                RemoteControlPacket::SetVideoSubscription { active } => {
+                    self.remote_video_control.subscription_seq =
+                        self.remote_video_control.subscription_seq.wrapping_add(1);
+                    self.remote_video_control.video_subscribed = active;
+                    if active {
+                        self.remote_video_control.keyframe_request_seq = self
+                            .remote_video_control
+                            .keyframe_request_seq
+                            .wrapping_add(1);
+                    }
+                }
+                RemoteControlPacket::RequestKeyframe => {
+                    self.remote_video_control.keyframe_request_seq = self
+                        .remote_video_control
+                        .keyframe_request_seq
+                        .wrapping_add(1);
+                }
+                RemoteControlPacket::Metadata(_) | RemoteControlPacket::StateSnapshot(_) => {}
             }
         }
 
@@ -1646,12 +1730,35 @@ impl IosAudioEngine {
             receiving,
             remote_mic_control: self.remote_mic_control.clone(),
             remote_video_control: self.remote_video_control.clone(),
+            inbound_tally: self.inbound_tally,
             last_error: self.last_error.clone(),
         }
     }
 
     pub fn paired_records(&self) -> &[PairedDeviceRecord] {
         self.pairing_state.paired_devices()
+    }
+
+    /// Broadcasts a low-frequency `MetadataFrame` over the authenticated QUIC control channel
+    /// to all paired peers with a known reachable socket address.
+    pub fn push_metadata_to_paired_peers(&self, payload: MetadataPayload) {
+        let timestamp_us = self.epoch.elapsed().as_micros() as u64;
+        let frame = MetadataFrame {
+            timestamp_us,
+            payload,
+        };
+        for record in self.pairing_state.paired_devices() {
+            let addr = self
+                .discovered
+                .get(record.device_id.as_str())
+                .map(|p| p.address)
+                .or_else(|| record.address.parse().ok());
+            if let Some(target_addr) = addr {
+                let _ = self
+                    .audio_transport
+                    .send_control(target_addr, RemoteControlPacket::Metadata(frame.clone()));
+            }
+        }
     }
 }
 

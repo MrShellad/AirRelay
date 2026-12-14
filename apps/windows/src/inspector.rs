@@ -46,7 +46,7 @@ impl DesktopView {
             .flex_col()
             // Pinned top segmented control separating Track Settings from Mixer Output
             .child(
-                div().w_full().flex_shrink_0().px_4().pt_4().pb_3().child(
+                div().w_full().flex_shrink_0().px_4().pt_4().pb_1p5().child(
                     ButtonGroup::new("inspector-top-tabs", "右侧栏功能切换")
                         .item(
                             ButtonGroupItem::new("inspector-tab-settings", "音轨设置")
@@ -98,6 +98,7 @@ impl DesktopView {
                     .min_h_0()
                     .w_full()
                     .px_4()
+                    .pt(px(10.0))
                     .pb_4()
                     .overflow_y_scroll()
                     .child(match active_tab {
@@ -613,7 +614,7 @@ impl DesktopView {
                                     .variant(ButtonVariant::Secondary)
                                     .size(ButtonSize::Xs)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_settings_modal(Some(SettingsTab::Audio), cx);
+                                        this.open_settings_modal(Some(SettingsTab::Streaming), cx);
                                     }))
                                     .render(theme),
                             ),
@@ -807,10 +808,27 @@ impl DesktopView {
                                                     .text_size(px(typography::MICRO))
                                                     .text_color(theme.text_muted)
                                                     .truncate()
-                                                    .child(if dev_online {
-                                                        dev_addr_str.clone()
-                                                    } else {
-                                                        format!("{dev_addr_str} · 离线")
+                                                    .child({
+                                                        let health_suffix = self
+                                                            .ui
+                                                            .peer_metadata
+                                                            .get(&dev_id)
+                                                            .and_then(|m| m.health)
+                                                            .and_then(|h| {
+                                                                h.battery_percent.map(|pct| {
+                                                                    if h.is_charging {
+                                                                        format!(" · 充电 {pct}%")
+                                                                    } else {
+                                                                        format!(" · 电量 {pct}%")
+                                                                    }
+                                                                })
+                                                            })
+                                                            .unwrap_or_default();
+                                                        if dev_online {
+                                                            format!("{dev_addr_str}{health_suffix}")
+                                                        } else {
+                                                            format!("{dev_addr_str} · 离线")
+                                                        }
                                                     }),
                                             ),
                                     ),
@@ -1389,6 +1407,84 @@ impl DesktopView {
                             ),
                     ),
             );
+            // Remote Sender-Side Voice Denoise Control (executes on the controlled sender peer)
+            let remote_denoise_level =
+                DenoiseLevel::from_u8(snapshot.map(|s| s.denoise_level).unwrap_or(0));
+            panel = panel.child(
+                div()
+                    .w_full()
+                    .p_3()
+                    .rounded(px(radius::XL))
+                    .bg(theme.surface_raised)
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(section_header(
+                                Icon::SlidersHorizontal,
+                                "远端语音降噪",
+                                theme,
+                            ))
+                            .child(
+                                div()
+                                    .text_size(px(typography::MICRO))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if remote_denoise_level == DenoiseLevel::Off {
+                                        theme.text_muted
+                                    } else {
+                                        theme.cyan_400
+                                    })
+                                    .child(format!(
+                                        "{} · 被控端执行",
+                                        remote_denoise_level.label()
+                                    )),
+                            ),
+                    )
+                    .child(
+                        ButtonGroup::new("remote-denoise-group", "远端语音降噪等级")
+                            .items(DenoiseLevel::ALL.into_iter().map(|level| {
+                                let denoise_addr_s = dev_addr_str.clone();
+                                let denoise_dev_id = dev_id.clone();
+                                ButtonGroupItem::new(
+                                    format!("remote-denoise-{}", level.as_u8()),
+                                    level.label(),
+                                )
+                                .active(remote_denoise_level == level)
+                                .disabled(!dev_online || !remote_allowed)
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        if let Some(snap) =
+                                            this.ui.remote_peer_states.get_mut(&denoise_dev_id)
+                                        {
+                                            snap.denoise_level = level.as_u8();
+                                        }
+                                        if !this.ui.force_controller_denoise {
+                                            let track_id = format!("dev-{denoise_dev_id}");
+                                            if let Some(t) = this.ui.track_mut(&track_id) {
+                                                t.denoise = level;
+                                            }
+                                        }
+                                        if let Ok(addr) = denoise_addr_s.parse() {
+                                            this.audio
+                                                .set_remote_denoise_level(addr, level.as_u8());
+                                        }
+                                        cx.notify();
+                                    },
+                                ))
+                            }))
+                            .render(theme),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(typography::MICRO))
+                            .text_color(theme.text_muted)
+                            .child("降噪计算保留在推流被控端，本机仅作远程遥控以降低负载"),
+                    ),
+            );
             if !is_mobile_peer || !apps.is_empty() {
                 panel = panel.child(
                     div()
@@ -1557,51 +1653,108 @@ impl DesktopView {
                             .child(format!("输出路由：{}", track.route.label())),
                     ),
             )
-            // AI Neural Voice Denoise ButtonGroup
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
+            // Voice Denoise ButtonGroup:
+            // - For remote device tracks, defaults to remote-controlling the sender peer (zero local load).
+            // - When "控制端强制启用本地降噪" is enabled in Settings, runs locally on this controller.
+            .when(
+                source_id.starts_with("dev-") || self.ui.force_controller_denoise,
+                |col| {
+                    let remote_peer_id = source_id.strip_prefix("dev-").map(str::to_string);
+                    let force_local = self.ui.force_controller_denoise;
+                    let title = if force_local {
+                        "语音降噪（控制端强制）"
+                    } else {
+                        "远端语音降噪"
+                    };
+                    let mode_badge = if force_local {
+                        format!("{} · 本机执行", track.denoise.label())
+                    } else {
+                        format!("{} · 被控端执行", track.denoise.label())
+                    };
+                    let hint = if force_local {
+                        "已在设置中开启控制端强制降噪，本机将对本轨执行实时降噪"
+                    } else {
+                        "本机仅作远程遥控开关，降噪由推流被控端执行（可在设置中强制本机开启）"
+                    };
+                    col.child(
                         div()
                             .flex()
-                            .items_center()
-                            .justify_between()
+                            .flex_col()
+                            .gap_1()
                             .child(
                                 div()
-                                    .text_size(px(typography::XXS))
-                                    .text_color(theme.text_muted)
-                                    .child("AI 神经网络语音降噪"),
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(typography::XXS))
+                                            .text_color(theme.text_muted)
+                                            .child(title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(typography::MICRO))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(if track.denoise == DenoiseLevel::Off {
+                                                theme.text_muted
+                                            } else {
+                                                theme.cyan_400
+                                            })
+                                            .child(mode_badge),
+                                    ),
+                            )
+                            .child(
+                                ButtonGroup::new("track-denoise-group", "语音降噪等级")
+                                    .items(DenoiseLevel::ALL.into_iter().map(|level| {
+                                        let id_clone = source_id.clone();
+                                        let peer_id_clone = remote_peer_id.clone();
+                                        ButtonGroupItem::new(
+                                            format!("denoise-{}", level.as_u8()),
+                                            level.label(),
+                                        )
+                                        .active(track.denoise == level)
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if let Some(t) = this.ui.track_mut(&id_clone) {
+                                                    t.denoise = level;
+                                                }
+                                                if this.ui.force_controller_denoise {
+                                                    this.audio.sync_playback_controls(&this.ui);
+                                                } else if let Some(peer_id) =
+                                                    peer_id_clone.as_deref()
+                                                {
+                                                    if let Some(snap) =
+                                                        this.ui.remote_peer_states.get_mut(peer_id)
+                                                    {
+                                                        snap.denoise_level = level.as_u8();
+                                                    }
+                                                    if let Some(dev) = this
+                                                        .devices
+                                                        .iter()
+                                                        .find(|d| d.id == peer_id)
+                                                        && let Ok(addr) = dev.address.parse()
+                                                    {
+                                                        this.audio.set_remote_denoise_level(
+                                                            addr,
+                                                            level.as_u8(),
+                                                        );
+                                                    }
+                                                }
+                                                cx.notify();
+                                            }),
+                                        )
+                                    }))
+                                    .render(theme),
                             )
                             .child(
                                 div()
                                     .text_size(px(typography::MICRO))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.cyan_400)
-                                    .child(track.denoise.badge()),
+                                    .text_color(theme.text_muted)
+                                    .child(hint),
                             ),
                     )
-                    .child(
-                        ButtonGroup::new("track-denoise-group", "AI 语音降噪等级")
-                            .items(DenoiseLevel::ALL.into_iter().map(|level| {
-                                let id_clone = source_id.clone();
-                                ButtonGroupItem::new(
-                                    format!("denoise-{}", level.label()),
-                                    level.label(),
-                                )
-                                .active(track.denoise == level)
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        if let Some(t) = this.ui.track_mut(&id_clone) {
-                                            t.denoise = level;
-                                        }
-                                        cx.notify();
-                                    },
-                                ))
-                            }))
-                            .render(theme),
-                    ),
+                },
             )
             // Channel Mode & Sync Offset Select dropdowns
             .child(

@@ -128,10 +128,109 @@ pub struct PeerAudioStateSnapshot {
     /// All device IDs this peer is currently streaming audio to (multi-target fan-out).
     #[serde(default)]
     pub sending_to_device_ids: Vec<String>,
+    /// Outbound voice denoise level executed on this sender peer (`0` = Off, `1` = Standard, `2` = Strong).
+    #[serde(default)]
+    pub denoise_level: u8,
 }
 
 fn default_stream_bitrate_kbps() -> u16 {
     128
+}
+
+/// NDI-inspired tally state pushed by a receiver/mixer back to a source device
+/// so the source knows when it is being previewed or actively mixed on air.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TallyState {
+    /// Source is actively on air (mixed into master output or live stream).
+    #[serde(default)]
+    pub on_program: bool,
+    /// Source is currently previewed (selected in video stage or locally monitored).
+    #[serde(default)]
+    pub on_preview: bool,
+}
+
+impl TallyState {
+    pub const fn is_active(self) -> bool {
+        self.on_program || self.on_preview
+    }
+
+    pub const fn label(self) -> &'static str {
+        if self.on_program {
+            "播出中"
+        } else if self.on_preview {
+            "预览中"
+        } else {
+            "待机"
+        }
+    }
+}
+
+/// Device thermal pressure reported over the unified metadata channel.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThermalState {
+    #[default]
+    Nominal,
+    Fair,
+    Serious,
+    Critical,
+}
+
+impl ThermalState {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Nominal => "正常",
+            Self::Fair => "微热",
+            Self::Serious => "偏热",
+            Self::Critical => "过热",
+        }
+    }
+
+    pub const fn is_elevated(self) -> bool {
+        matches!(self, Self::Serious | Self::Critical)
+    }
+}
+
+/// Real-time device health telemetry (battery & thermal state) carried over `MetadataFrame`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct DeviceHealthMetadata {
+    /// Battery charge percentage (`0..=100`), `None` for desktops without a battery.
+    pub battery_percent: Option<u8>,
+    pub is_charging: bool,
+    pub thermal_state: ThermalState,
+}
+
+/// Real-time camera & optical metadata pushed by a video sender over `MetadataFrame`.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CameraTelemetryMetadata {
+    /// Human-readable active lens label (e.g. `"广角"`, `"超广角"`, `"前置"`).
+    pub lens_label: String,
+    /// Capture orientation angle in degrees (`0`, `90`, `180`, `270`).
+    pub orientation_deg: u16,
+    /// Optical/digital zoom factor in tenths (`10` = `1.0x`, `20` = `2.0x`).
+    pub zoom_tenths: u16,
+    pub torch_on: bool,
+    pub ae_af_locked: bool,
+}
+
+/// Extensible low-frequency metadata payload decoupled from real-time media packet headers.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MetadataPayload {
+    DeviceHealth(DeviceHealthMetadata),
+    CameraTelemetry(CameraTelemetryMetadata),
+    Custom {
+        namespace: String,
+        entries: Vec<(String, String)>,
+    },
+}
+
+/// Unified NDI-style metadata frame exchanged over the authenticated QUIC control channel.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct MetadataFrame {
+    /// Monotonic capture/emission timestamp in microseconds on the sender's session clock.
+    pub timestamp_us: u64,
+    pub payload: MetadataPayload,
 }
 
 /// Control packets exchanged over authenticated QUIC bidirectional streams.
@@ -176,11 +275,26 @@ pub enum RemoteControlPacket {
         requester_listen_port: u16,
         device_id: Option<String>,
     },
+    /// Remotely configures the sender peer's outbound voice denoise level (`0` = Off, `1` = Standard, `2` = Strong).
+    SetDenoiseLevel {
+        requester_listen_port: u16,
+        level: u8,
+    },
     /// Remotely configures the mobile peer's camera ISP & hardware H.264 encoder parameters.
     SetVideoConfig {
         requester_listen_port: u16,
         config: RemoteVideoConfig,
     },
+    /// NDI-inspired tally feedback pushed from a receiver/mixer to a source device.
+    SetTally { tally: TallyState },
+    /// NDI Zero-Idle video subscription control: when `active` is `false`, the video sender
+    /// pauses hardware encoding and transmission until a receiver subscribes again.
+    SetVideoSubscription { active: bool },
+    /// NDI / PLI instant IDR keyframe request sent over the reliable control channel when a
+    /// receiver opens/switches preview or observes packet loss.
+    RequestKeyframe,
+    /// Unified low-frequency metadata frame decoupled from real-time media headers.
+    Metadata(MetadataFrame),
     /// Authoritative state snapshot sent back by the peer.
     StateSnapshot(PeerAudioStateSnapshot),
 }
@@ -216,7 +330,10 @@ pub struct RemoteVideoConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::PeerAudioRole;
+    use super::{
+        CameraTelemetryMetadata, DeviceHealthMetadata, MetadataFrame, MetadataPayload,
+        PeerAudioRole, RemoteControlPacket, TallyState, ThermalState,
+    };
 
     #[test]
     fn peer_audio_role_maps_directions_consistently() {
@@ -240,5 +357,71 @@ mod tests {
         assert!(!PeerAudioRole::OutputSpeaker.wants_peer_send());
         assert!(PeerAudioRole::InputSource.wants_peer_send());
         assert!(!PeerAudioRole::InputSource.wants_peer_play());
+    }
+
+    #[test]
+    fn tally_state_labels_and_active_flags_match_ndi_semantics() {
+        let on_air = TallyState {
+            on_program: true,
+            on_preview: true,
+        };
+        assert!(on_air.is_active());
+        assert_eq!(on_air.label(), "播出中");
+
+        let preview = TallyState {
+            on_program: false,
+            on_preview: true,
+        };
+        assert!(preview.is_active());
+        assert_eq!(preview.label(), "预览中");
+
+        let idle = TallyState::default();
+        assert!(!idle.is_active());
+        assert_eq!(idle.label(), "待机");
+
+        let pkt = RemoteControlPacket::SetTally { tally: on_air };
+        assert_eq!(pkt, RemoteControlPacket::SetTally { tally: on_air });
+    }
+
+    #[test]
+    fn metadata_frame_carries_health_camera_and_custom_payloads() {
+        let health = MetadataFrame {
+            timestamp_us: 12_345,
+            payload: MetadataPayload::DeviceHealth(DeviceHealthMetadata {
+                battery_percent: Some(78),
+                is_charging: true,
+                thermal_state: ThermalState::Serious,
+            }),
+        };
+        assert!(ThermalState::Serious.is_elevated());
+        assert!(!ThermalState::Nominal.is_elevated());
+        assert_eq!(ThermalState::Critical.label(), "过热");
+
+        let cam = MetadataFrame {
+            timestamp_us: 23_456,
+            payload: MetadataPayload::CameraTelemetry(CameraTelemetryMetadata {
+                lens_label: "广角".into(),
+                orientation_deg: 90,
+                zoom_tenths: 15,
+                torch_on: false,
+                ae_af_locked: true,
+            }),
+        };
+        assert_eq!(
+            RemoteControlPacket::Metadata(health.clone()),
+            RemoteControlPacket::Metadata(health)
+        );
+        assert_eq!(
+            RemoteControlPacket::Metadata(cam.clone()),
+            RemoteControlPacket::Metadata(cam)
+        );
+        assert_eq!(
+            RemoteControlPacket::SetVideoSubscription { active: false },
+            RemoteControlPacket::SetVideoSubscription { active: false }
+        );
+        assert_eq!(
+            RemoteControlPacket::RequestKeyframe,
+            RemoteControlPacket::RequestKeyframe
+        );
     }
 }

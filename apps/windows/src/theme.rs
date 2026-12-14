@@ -275,55 +275,56 @@ impl Theme {
         }
     }
 
-    /// Apple HIG-inspired light palette: soft cool-gray background layers with pure-white
-    /// elevated foreground cards (`surface_raised` strictly brighter than `surface_base`/`popover_bg`)
-    /// and cleanly separated hover/disabled states so nested controls never blend into cards.
+    /// Glacial blue-grey light palette anchored to four stepped surfaces:
+    /// `canvas` (`#DFE8ED`), `surface_base` (`#E7ECF0`), `surface_raised` (`#FDFDFD`),
+    /// and recessed `segmented_track`/`surface_hover` (`#D2DBE0`), paired with Brand
+    /// `#01AAFB` and abyssal teal-navy inks (`#012233` / `#375462`).
     pub fn studio_light() -> Self {
         Self {
             is_light: true,
-            canvas: rgba(0xdce3edf2),
-            chrome: rgba(0xf8fafdff),
-            surface_base: rgba(0xedf1f7fa),
-            surface_raised: rgba(0xffffffff),
-            surface_card_hover: rgba(0xf6f9fdff),
-            surface_control: rgba(0xe5ecf6ff),
-            surface_hover: rgba(0xd0dcebff),
-            surface_muted: rgba(0xe1e7f0ff),
-            surface_disabled: rgba(0xf1f4f9ff),
-            segmented_track: rgba(0xd6dfecff),
-            input_bg: rgba(0xf2f5faff),
-            fader_track: rgba(0xc2cde0ff),
-            surface_selected: rgba(0xe4effeff),
-            popover_bg: rgb(0xf4f7fc),
-            focus_surface: rgb(0x2563eb),
-            preview_bg: rgba(0xd8e0edf5),
-            preview_silhouette: rgba(0xc2cde0f0),
-            text_white: rgb(0x0f172a),
+            canvas: rgba(0xdfe8edf5),
+            chrome: rgba(0xf3f7faff),
+            surface_base: rgba(0xe7ecf0fa),
+            surface_raised: rgba(0xfdfdfdff),
+            surface_card_hover: rgba(0xf4f8fbff),
+            surface_control: rgba(0xe7ecf0ff),
+            surface_hover: rgba(0xd2dbe0ff),
+            surface_muted: rgba(0xdbe3e8ff),
+            surface_disabled: rgba(0xedf2f5ff),
+            segmented_track: rgba(0xd2dbe0ff),
+            input_bg: rgba(0xedf2f5ff),
+            fader_track: rgba(0xc1cdd4ff),
+            surface_selected: rgba(0xe0f3feff),
+            popover_bg: rgb(0xf4f7fa),
+            focus_surface: rgb(0x01aafb),
+            preview_bg: rgba(0xd2dbe0f5),
+            preview_silhouette: rgba(0xc1cdd4f0),
+            text_white: rgb(0x012233),
             text_on_accent: rgb(0xffffff),
-            text_primary: rgb(0x1e293b),
-            text_secondary: rgb(0x334155),
-            text_muted: rgb(0x526075),
-            text_dim: rgb(0x8a97ab),
-            blue_600: rgb(0x2563eb),
-            blue_500: rgb(0x1d4ed8),
-            blue_400: rgb(0x1d4ed8),
-            blue_300: rgb(0x1d4ed8),
-            cyan_600: rgb(0x0891b2),
-            cyan_400: rgb(0x0e7490),
-            cyan_300: rgb(0x0891b2),
+            text_primary: rgb(0x012233),
+            text_secondary: rgb(0x375462),
+            text_muted: rgb(0x526f7d),
+            text_dim: rgb(0x7c95a3),
+            blue_600: rgb(0x01aafb),
+            blue_500: rgb(0x0095e0),
+            blue_400: rgb(0x0084c7),
+            blue_300: rgb(0x0072ad),
+            cyan_600: rgb(0x0099cc),
+            cyan_400: rgb(0x007fa8),
+            cyan_300: rgb(0x007299),
             emerald_600: rgb(0x059669),
             emerald_500: rgb(0x059669),
             emerald_400: rgb(0x047857),
             amber_400: rgb(0xb45309),
             rose_500: rgb(0xe11d48),
             rose_400: rgb(0xbe123c),
-            blue_tint_bg: rgba(0x2563eb1f),
-            cyan_tint_bg: rgba(0x0891b21f),
+            blue_tint_bg: rgba(0x01aafb21),
+            cyan_tint_bg: rgba(0x01aafb1a),
             emerald_tint_bg: rgba(0x0596691f),
             rose_tint_bg: rgba(0xe11d481f),
-            overlay_bg: rgba(0xf8fafceb),
-            modal_backdrop: rgba(0x0f172a73),
-            grid_line: rgba(0x0f172a18),
+            overlay_bg: rgba(0xfdfdfdeb),
+            modal_backdrop: rgba(0x01223366),
+            grid_line: rgba(0x01223318),
         }
     }
 
@@ -340,7 +341,7 @@ impl Theme {
     /// Soft two-layer elevation shadow for floating surfaces (Popovers, Modals, Menus).
     pub fn shadow_floating(&self) -> Vec<BoxShadow> {
         let (key_alpha, ambient_alpha, tint) = if self.is_light {
-            (0.14, 0.06, (0.61, 0.45, 0.11))
+            (0.14, 0.06, (0.556, 0.55, 0.12))
         } else {
             (0.46, 0.24, (0.0, 0.0, 0.0))
         };
@@ -364,13 +365,13 @@ impl Theme {
 
     /// Subtle grounding shadow for elevated borderless cards (device cards, mixer strips).
     pub fn shadow_card(&self) -> Vec<BoxShadow> {
-        let (alpha, blur, y) = if self.is_light {
-            (0.07, 10.0, 3.0)
+        let (color, blur, y) = if self.is_light {
+            (hsla(0.556, 0.45, 0.14, 0.08), 12.0, 4.0)
         } else {
-            (0.24, 14.0, 4.0)
+            (hsla(0.0, 0.0, 0.0, 0.24), 14.0, 4.0)
         };
         vec![BoxShadow {
-            color: hsla(0.0, 0.0, 0.0, alpha),
+            color,
             offset: point(gpui_px(0.0), gpui_px(y)),
             blur_radius: gpui_px(blur),
             spread_radius: gpui_px(0.0),
@@ -482,8 +483,8 @@ pub mod layout {
     pub const WINDOW_DEFAULT_HEIGHT: f32 = 860.0;
     pub const ICON_BUTTON_SIZE: f32 = 32.0;
 
-    pub const BREAKPOINT_COMPACT: f32 = 1120.0;
-    pub const BREAKPOINT_WIDE: f32 = 1440.0;
+    pub const BREAKPOINT_COMPACT: f32 = 1240.0;
+    pub const BREAKPOINT_WIDE: f32 = 1580.0;
 }
 
 #[allow(dead_code, reason = "complete corner radius token scale")]

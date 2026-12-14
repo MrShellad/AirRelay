@@ -123,6 +123,18 @@ impl VideoBridge {
             return changed;
         }
 
+        // When the temporary floating video preview overlay is hidden, do NOT build or upload
+        // any UI RenderImage textures (zero UI render cost & zero VRAM); still drain the latest
+        // decoded frame so the virtual camera driver forwarding path stays live and unblocked.
+        if !ui.show_video_stage {
+            if let Some(prev) = self.current_image.take() {
+                self.stale_images.push(prev);
+                changed = true;
+            }
+            let _frame_for_virtual_camera = rx.take_latest_frame();
+            return changed;
+        }
+
         if let Some(decoded) = rx.take_latest_frame() {
             if !ui.vcam_enabled {
                 return changed;

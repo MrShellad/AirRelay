@@ -9,19 +9,18 @@ use gpui::{
 };
 
 use crate::{
-    ActiveFaderDrag, ActiveResize, DesktopView, FaderTarget, ResizeTarget,
+    ActiveFaderDrag, DesktopView, FaderTarget,
     components::{
         button::{Button, ButtonSize, ButtonVariant},
         button_group::{ButtonGroup, ButtonGroupItem},
         popover::{Popover, PopoverPlacement},
-        resizable::{ResizableHandle, ResizableOrientation},
         tooltip::{TOOLTIP_SHOW_DELAY, Tooltip, TooltipTone},
     },
     icons::{self, Icon},
     theme::{Theme, radius, sp as px, typography},
     view_model::{
         AudioSourceKind, InspectorPanelTab, InspectorTarget, MixerTab, MixerTrack,
-        OutputRoutesFilter,
+        OutputRoutesFilter, VideoPipPosition,
     },
 };
 
@@ -31,6 +30,107 @@ impl DesktopView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        div()
+            .id("central-workspace")
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(theme.surface_base)
+            .flex()
+            .gap_0()
+            // Left: Full-height OBS-style Multi-Track Audio Mixer
+            .child(self.render_mixer_tracks_panel(theme, cx))
+            // Right: Parallel full-height Output Routes + Master Bus Console (unified background)
+            .child(
+                div()
+                    .id("stage-output-console-group")
+                    .flex_shrink_0()
+                    .h_full()
+                    .min_h_0()
+                    .bg(theme.surface_base)
+                    .flex()
+                    .gap_0()
+                    .child(self.render_output_routes_panel(theme, cx))
+                    .child(self.render_master_bus_panel(theme, cx)),
+            )
+            // Temporary floating video inspection overlay (completely unmounted when hidden)
+            .when(self.ui.show_video_stage, |ws| {
+                ws.child(self.render_floating_video_overlay(theme, cx))
+            })
+    }
+
+    /// Temporary Picture-in-Picture (PiP) floating video preview supporting 9 placements
+    /// (center, 4 corners, left/right vertical docks, top/bottom horizontal docks) without
+    /// blocking interaction on the surrounding mixer console.
+    fn render_floating_video_overlay(
+        &self,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let pip_pos = self.ui.video_pip_position;
+        let pip_grid_popover = div()
+            .id("pip-position-grid-popover")
+            .occlude()
+            .absolute()
+            .top(px(34.0))
+            .right_0()
+            .p_2()
+            .rounded(px(radius::XL))
+            .bg(theme.popover_bg)
+            .shadow(theme.shadow_floating())
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .px(px(2.0))
+                    .text_size(px(typography::MICRO))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text_muted)
+                    .whitespace_nowrap()
+                    .child(format!("画中画 · {}", pip_pos.label())),
+            )
+            .children(VideoPipPosition::GRID_3X3.into_iter().map(|row| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .children(row.into_iter().map(|pos| {
+                        let active = pos == pip_pos;
+                        div()
+                            .id(format!("pip-pos-{}", pos.as_str()))
+                            .role(Role::Button)
+                            .aria_label(pos.label())
+                            .w(px(30.0))
+                            .h(px(22.0))
+                            .rounded(px(radius::MD))
+                            .bg(if active {
+                                theme.blue_600
+                            } else {
+                                theme.surface_control
+                            })
+                            .hover(move |s| {
+                                if active {
+                                    s.bg(theme.blue_500)
+                                } else {
+                                    s.bg(theme.surface_hover)
+                                }
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .tooltip(Tooltip::text(pos.label()).build(theme))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ui.video_pip_position = pos;
+                                this.ui.show_pip_position_picker = false;
+                                cx.notify();
+                            }))
+                            .child(pip_position_mini_glyph(pos, active, theme))
+                    }))
+            }));
         let video_telemetry = &self.ui.video_telemetry;
         let live_video_frame = if self.ui.vcam_enabled {
             self.video.current_image()
@@ -39,28 +139,15 @@ impl DesktopView {
         };
         let video_active = video_telemetry.active && live_video_frame.is_some();
 
-        let active_device_name = video_telemetry
-            .peer_device_id
-            .as_deref()
-            .and_then(|id| self.devices.iter().find(|d| d.id == id))
-            .or_else(|| {
-                self.selected_device_id
-                    .as_deref()
-                    .and_then(|id| self.devices.iter().find(|d| d.id == id))
-            })
-            .map(|d| d.name.as_str())
-            .unwrap_or("未选择设备");
-
-        let live_text = if !self.ui.vcam_enabled {
-            "画面已暂停"
+        let status_label = if !self.ui.vcam_enabled {
+            "已暂停".to_string()
         } else if video_active {
-            if video_telemetry.is_screen_broadcast {
-                "手机录屏接收中"
-            } else {
-                "摄像头画面接收中"
-            }
+            format!(
+                "{}×{} · {} FPS",
+                video_telemetry.width, video_telemetry.height, video_telemetry.fps
+            )
         } else {
-            "等待视频推流"
+            "等待画面".to_string()
         };
         let live_dot_color = if !self.ui.vcam_enabled {
             theme.text_dim
@@ -69,52 +156,28 @@ impl DesktopView {
         } else {
             theme.amber_400
         };
-        let res_fps_badge = if video_active {
-            format!(
-                "{}×{} · {} FPS",
-                video_telemetry.width, video_telemetry.height, video_telemetry.fps
-            )
+
+        let active_camera_meta = if video_active {
+            video_telemetry
+                .peer_device_id
+                .as_deref()
+                .and_then(|id| self.ui.peer_metadata.get(id))
+                .and_then(|meta| meta.camera.clone())
         } else {
-            format!("UDP {}", self.ui.video_listen_port)
+            None
         };
-        let codec_bitrate_badge = if video_active {
-            format!(
-                "H.264 · {}",
-                crate::video_bridge::format_video_bitrate(video_telemetry.bitrate_bps)
-            )
-        } else {
-            "H.264 Annex-B".to_string()
-        };
-        let source_badge = if video_active {
-            format!(
-                "{active_device_name} · {}",
-                crate::video_bridge::video_source_label(video_telemetry)
-            )
-        } else {
-            format!("{active_device_name} · 待机")
-        };
-        let bottom_meta_text = if video_active {
-            let proto = if video_telemetry.transport_mode.is_empty() {
-                "UDP"
+        let camera_lens_badge = active_camera_meta.as_ref().map(|cam| {
+            let zoom = f32::from(cam.zoom_tenths.max(10)) / 10.0;
+            if cam.lens_label.is_empty() {
+                format!("{zoom:.1}x")
             } else {
-                video_telemetry.transport_mode.as_str()
-            };
-            format!(
-                "{proto} · {} · 重组 {} → 解码 {} FPS · 丢 {}/队 {}/错 {} · {}ms",
-                video_telemetry.decoder_backend,
-                video_telemetry.assembled_fps,
-                video_telemetry.fps,
-                video_telemetry.frames_dropped,
-                video_telemetry.queue_dropped,
-                video_telemetry.decode_errors,
-                video_telemetry.avg_decode_ms,
-            )
-        } else {
-            format!(
-                "监听端口 UDP {} · 仅接收已配对设备",
-                self.ui.video_listen_port
-            )
-        };
+                format!("{} · {zoom:.1}x", cam.lens_label)
+            }
+        });
+        let camera_locked_badge = active_camera_meta
+            .as_ref()
+            .filter(|cam| cam.ae_af_locked)
+            .map(|_| "AE/AF 锁定".to_string());
 
         // In-viewport collapsible camera control drawer
         let camera_drawer = div()
@@ -350,34 +413,20 @@ impl DesktopView {
                         .gap_2()
                         .child(
                             div()
-                                .size(px(48.0))
+                                .size(px(40.0))
                                 .rounded(px(radius::XL))
                                 .bg(theme.surface_raised)
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(icons::render(Icon::MonitorPlay, 22.0, theme.cyan_400)),
+                                .child(icons::render(Icon::MonitorPlay, 20.0, theme.cyan_400)),
                         )
                         .child(
                             div()
-                                .text_size(px(typography::SM))
+                                .text_size(px(typography::XS))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text_secondary)
-                                .child("等待移动端摄像头或屏幕录制推流"),
-                        )
-                        .child(
-                            div()
-                                .px_2p5()
-                                .py_1()
-                                .rounded(px(radius::MD))
-                                .bg(theme.overlay_bg)
-                                .font_family(typography::FONT_MONO)
-                                .text_size(px(typography::MICRO))
                                 .text_color(theme.text_muted)
-                                .child(format!(
-                                    "已就绪 · UDP {} · H.264 实时解码",
-                                    self.ui.video_listen_port
-                                )),
+                                .child("等待移动端视频推流"),
                         ),
                 )
             })
@@ -394,17 +443,17 @@ impl DesktopView {
                         .gap_2()
                         .child(
                             div()
-                                .size(px(44.0))
+                                .size(px(40.0))
                                 .rounded(px(radius::FULL))
                                 .bg(theme.surface_raised)
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(icons::render(Icon::DeviceMobile, 20.0, theme.text_dim)),
+                                .child(icons::render(Icon::DeviceMobile, 18.0, theme.text_dim)),
                         )
                         .child(
                             div()
-                                .text_size(px(typography::SM))
+                                .text_size(px(typography::XS))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.text_secondary)
                                 .child("视频流输出已暂停"),
@@ -413,105 +462,147 @@ impl DesktopView {
             })
             .child(
                 div()
-                    .p_3()
+                    .p_2()
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .flex_wrap()
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .flex_wrap()
-                            .child(
-                                div()
-                                    .px(px(10.0))
-                                    .py_1()
-                                    .rounded(px(radius::MD))
-                                    .bg(if video_selected {
-                                        theme.surface_selected
-                                    } else {
-                                        theme.overlay_bg
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .text_size(px(typography::XXS))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text_white)
-                                    .child(
-                                        div()
-                                            .size(px(8.0))
-                                            .rounded(px(radius::FULL))
-                                            .bg(live_dot_color)
-                                            .when(video_active, |dot| {
-                                                dot.shadow(theme.glow(live_dot_color, 8.0, 0.55))
-                                            }),
-                                    )
-                                    .child(live_text),
-                            )
-                            .child(hud_mono_badge(res_fps_badge, theme.cyan_300, theme))
-                            .child(hud_mono_badge(
-                                codec_bitrate_badge,
-                                theme.emerald_400,
-                                theme,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .px(px(10.0))
-                            .py_1()
-                            .rounded(px(radius::MD))
-                            .bg(theme.overlay_bg)
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(radius::FULL))
+                            .bg(if video_selected {
+                                theme.surface_selected
+                            } else {
+                                theme.overlay_bg
+                            })
                             .flex()
                             .items_center()
                             .gap(px(6.0))
-                            .text_size(px(typography::XXS))
-                            .text_color(theme.text_primary)
-                            .child(icons::render(Icon::DeviceMobile, 13.0, theme.cyan_400))
-                            .child(source_badge),
+                            .font_family(typography::FONT_MONO)
+                            .text_size(px(typography::MICRO))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text_white)
+                            .whitespace_nowrap()
+                            .child(
+                                div()
+                                    .size(px(7.0))
+                                    .rounded(px(radius::FULL))
+                                    .bg(live_dot_color)
+                                    .when(video_active, |dot| {
+                                        dot.shadow(theme.glow(live_dot_color, 8.0, 0.55))
+                                    }),
+                            )
+                            .child(status_label)
+                            .when_some(camera_lens_badge, |row, badge| {
+                                row.child(
+                                    div()
+                                        .ml_1()
+                                        .px(px(5.0))
+                                        .py(px(1.0))
+                                        .rounded(px(4.0))
+                                        .bg(theme.surface_control)
+                                        .font_family(typography::FONT_MONO)
+                                        .text_size(px(typography::MICRO))
+                                        .text_color(theme.text_secondary)
+                                        .child(badge),
+                                )
+                            })
+                            .when_some(camera_locked_badge, |row, badge| {
+                                row.child(
+                                    div()
+                                        .px(px(5.0))
+                                        .py(px(1.0))
+                                        .rounded(px(4.0))
+                                        .bg(theme.surface_control)
+                                        .font_family(typography::FONT_MONO)
+                                        .text_size(px(typography::MICRO))
+                                        .text_color(theme.amber_400)
+                                        .child(badge),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .relative()
+                                    .child(
+                                        Button::icon_only(
+                                            "pip-position-picker-btn",
+                                            Icon::SquaresFour,
+                                            "切换画中画停靠位置（居中 / 四角 / 两侧）",
+                                        )
+                                        .variant(if self.ui.show_pip_position_picker {
+                                            ButtonVariant::Selected
+                                        } else {
+                                            ButtonVariant::Secondary
+                                        })
+                                        .size(ButtonSize::Xs)
+                                        .tooltip(Tooltip::state(
+                                            "画中画停靠位置",
+                                            pip_pos.label(),
+                                            TooltipTone::Info,
+                                        ))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.ui.show_pip_position_picker =
+                                                !this.ui.show_pip_position_picker;
+                                            cx.notify();
+                                        }))
+                                        .render(theme),
+                                    )
+                                    .when(self.ui.show_pip_position_picker, |anchor| {
+                                        anchor.child(pip_grid_popover)
+                                    }),
+                            )
+                            .child(
+                                Button::icon_only(
+                                    "close-floating-video-preview",
+                                    Icon::Close,
+                                    "关闭临时画面预览（虚拟摄像头保持后台转发）",
+                                )
+                                .variant(ButtonVariant::Secondary)
+                                .size(ButtonSize::Xs)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.ui.show_video_stage = false;
+                                    this.ui.show_pip_position_picker = false;
+                                    cx.notify();
+                                }))
+                                .render(theme),
+                            ),
                     ),
             )
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .px_3()
-                            .py_2()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .font_family(typography::FONT_MONO)
-                            .text_size(px(typography::XXS))
-                            .text_color(theme.text_secondary)
-                            .child(
-                                div()
-                                    .px_2()
-                                    .py(px(3.0))
-                                    .rounded(px(radius::MD))
-                                    .bg(theme.overlay_bg)
-                                    .child(bottom_meta_text),
-                            )
-                            .when(self.ui.vcam_enabled, |row| {
-                                let label = if self.ui.show_camera_drawer {
-                                    "收起画面调节"
-                                } else {
-                                    "画面调节"
-                                };
-                                row.child(
+                    .when(self.ui.vcam_enabled, |col| {
+                        let label = if self.ui.show_camera_drawer {
+                            "收起调节"
+                        } else {
+                            "画面调节"
+                        };
+                        col.child(
+                            div()
+                                .px_2()
+                                .py_1p5()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
                                     div()
                                         .id("camera-drawer-toggle")
                                         .focusable()
                                         .tab_stop(true)
                                         .role(Role::Button)
                                         .aria_label(label)
-                                        .px_3()
-                                        .py(px(4.0))
+                                        .px_2p5()
+                                        .py(px(3.0))
                                         .rounded(px(radius::FULL))
                                         .bg(if self.ui.show_camera_drawer {
                                             theme.surface_selected
@@ -530,9 +621,9 @@ impl DesktopView {
                                         })
                                         .flex()
                                         .items_center()
-                                        .gap_2()
+                                        .gap_1p5()
                                         .font_family(typography::FONT_SANS)
-                                        .text_size(px(typography::XXS))
+                                        .text_size(px(typography::MICRO))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(if self.ui.show_camera_drawer {
                                             theme.blue_300
@@ -547,8 +638,8 @@ impl DesktopView {
                                         }))
                                         .child(
                                             div()
-                                                .w(px(20.0))
-                                                .h(px(3.0))
+                                                .w(px(16.0))
+                                                .h(px(2.5))
                                                 .rounded(px(radius::FULL))
                                                 .bg(if self.ui.show_camera_drawer {
                                                     theme.cyan_400
@@ -557,100 +648,96 @@ impl DesktopView {
                                                 }),
                                         )
                                         .child(label),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .px_2()
-                                    .py(px(3.0))
-                                    .rounded(px(radius::MD))
-                                    .bg(theme.overlay_bg)
-                                    .child(format!(
-                                        "旋转: {}° | 缩放: {}",
-                                        self.ui.rotation_deg,
-                                        self.ui.zoom_text()
-                                    )),
-                            ),
-                    )
+                                ),
+                        )
+                    })
                     .when(self.ui.vcam_enabled && self.ui.show_camera_drawer, |col| {
                         col.child(camera_drawer)
                     }),
             );
 
-        let mixer_dragging = self
-            .active_resize
-            .is_some_and(|r| r.target == ResizeTarget::MixerHeight);
-
-        let mixer_resize_handle = ResizableHandle::new(
-            "resize-mixer-height",
-            "拖动调整混音台高度（双击重置）",
-            ResizableOrientation::Vertical,
-        )
-        .active(mixer_dragging)
-        .on_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-            if event.click_count == 2 {
-                this.mixer_height.reset();
-                this.active_resize = None;
-            } else {
-                this.active_resize = Some(ActiveResize {
-                    target: ResizeTarget::MixerHeight,
-                    start_pos: f32::from(event.position.y),
-                    start_size: this.mixer_height.size_dp,
-                });
-            }
-            cx.notify();
-        }))
-        .render(theme);
-
-        // 2. Lower Edge-to-Edge Vertical Console Mixer (+ Pinned Master Bus fallback when video is hidden)
-        let show_video = self.ui.show_video_stage;
-        let mixer_section = div()
-            .id("audio-mixer-workspace")
-            .when(show_video, |el| el.h(px(self.mixer_height.size_dp)))
-            .when(!show_video, |el| el.flex_1().min_h_0())
-            .w_full()
-            .flex()
-            .gap_0()
-            .child(self.render_mixer_tracks_panel(theme, cx))
-            .when(!show_video, |row| {
-                row.child(self.render_master_bus_panel(theme, cx))
-            });
-
-        let upper_stage_row = div()
-            .id("upper-stage-row")
-            .flex_1()
-            .min_h(px(200.0))
-            .w_full()
+        let pip_card = div()
+            .id("floating-video-preview-card")
+            .occlude()
+            .rounded(px(radius::XXL))
+            .bg(theme.preview_bg)
+            .shadow(theme.shadow_floating())
             .overflow_hidden()
             .flex()
-            .gap_0()
-            .child(preview_stage)
-            .child(
-                div()
-                    .id("stage-output-console-group")
-                    .flex_shrink_0()
-                    .h_full()
-                    .min_h_0()
-                    .bg(theme.surface_base)
-                    .flex()
-                    .gap_0()
-                    .child(self.render_output_routes_panel(theme, cx))
-                    .child(self.render_master_bus_panel(theme, cx)),
-            );
-
-        div()
-            .id("central-workspace")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .bg(theme.canvas)
-            .flex()
             .flex_col()
-            .gap_0()
-            .when(show_video, |col| {
-                col.child(upper_stage_row).child(mixer_resize_handle)
-            })
-            .child(mixer_section)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(preview_stage);
+
+        match pip_pos {
+            VideoPipPosition::Center => div()
+                .id("floating-video-pip-host")
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(pip_card.w(px(640.0)).h(px(360.0))),
+            VideoPipPosition::TopLeft => pip_card
+                .absolute()
+                .top(px(14.0))
+                .left(px(14.0))
+                .w(px(384.0))
+                .h(px(216.0)),
+            VideoPipPosition::TopRight => pip_card
+                .absolute()
+                .top(px(14.0))
+                .right(px(14.0))
+                .w(px(384.0))
+                .h(px(216.0)),
+            VideoPipPosition::BottomLeft => pip_card
+                .absolute()
+                .bottom(px(14.0))
+                .left(px(14.0))
+                .w(px(384.0))
+                .h(px(216.0)),
+            VideoPipPosition::BottomRight => pip_card
+                .absolute()
+                .bottom(px(14.0))
+                .right(px(14.0))
+                .w(px(384.0))
+                .h(px(216.0)),
+            VideoPipPosition::DockLeft => div()
+                .id("floating-video-pip-host")
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(14.0))
+                .flex()
+                .items_center()
+                .child(pip_card.w(px(270.0)).h(px(480.0))),
+            VideoPipPosition::DockRight => div()
+                .id("floating-video-pip-host")
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right(px(14.0))
+                .flex()
+                .items_center()
+                .child(pip_card.w(px(270.0)).h(px(480.0))),
+            VideoPipPosition::DockTop => div()
+                .id("floating-video-pip-host")
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(14.0))
+                .flex()
+                .justify_center()
+                .child(pip_card.w(px(480.0)).h(px(270.0))),
+            VideoPipPosition::DockBottom => div()
+                .id("floating-video-pip-host")
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(14.0))
+                .flex()
+                .justify_center()
+                .child(pip_card.w(px(480.0)).h(px(270.0))),
+        }
     }
 
     /// Dedicated Output Routes side panel beside the video preview stage.
@@ -699,10 +786,13 @@ impl DesktopView {
         // 1. Virtual Microphones
         if matches!(
             active_filter,
-            OutputRoutesFilter::All | OutputRoutesFilter::VirtualMic
+            OutputRoutesFilter::Selected | OutputRoutesFilter::VirtualMic
         ) {
             for (idx, dev) in virtual_devices.into_iter().enumerate() {
                 let active = self.ui.master_output_device_ids.contains(&dev.id);
+                if active_filter == OutputRoutesFilter::Selected && !active {
+                    continue;
+                }
                 let dev_id = dev.id.clone();
                 items.push(output_route_item_card(
                     format!("stage-route-vmic-{idx}"),
@@ -730,10 +820,13 @@ impl DesktopView {
         // 2. Local Headphones & Speakers
         if matches!(
             active_filter,
-            OutputRoutesFilter::All | OutputRoutesFilter::LocalAudio
+            OutputRoutesFilter::Selected | OutputRoutesFilter::LocalAudio
         ) {
             for (idx, dev) in physical_devices.into_iter().enumerate() {
                 let active = self.ui.master_output_device_ids.contains(&dev.id);
+                if active_filter == OutputRoutesFilter::Selected && !active {
+                    continue;
+                }
                 let dev_id = dev.id.clone();
                 let is_hp = is_headphone_device(&dev.name);
                 let kind_label = if is_hp {
@@ -770,10 +863,13 @@ impl DesktopView {
         // 3. Paired Remote Devices (distinct icon per device OS/kind)
         if matches!(
             active_filter,
-            OutputRoutesFilter::All | OutputRoutesFilter::PairedDevices
+            OutputRoutesFilter::Selected | OutputRoutesFilter::PairedDevices
         ) {
             for (idx, dev) in paired_devices.into_iter().enumerate() {
                 let active = self.ui.is_streaming_to(&dev.id);
+                if active_filter == OutputRoutesFilter::Selected && !active {
+                    continue;
+                }
                 let offline = !dev.is_online && !active;
                 let dev_id = dev.id.clone();
                 let dev_addr = dev.address.clone();
@@ -1017,16 +1113,16 @@ impl DesktopView {
                         .items_center()
                         .gap(px(2.0))
                         .child(route_filter_segment(
-                            "route-filter-all",
-                            "全部输出路径",
+                            "route-filter-selected",
+                            "已选择的输出路径",
                             None,
-                            Some("全部"),
-                            active_filter == OutputRoutesFilter::All,
+                            Some("已选择"),
+                            active_filter == OutputRoutesFilter::Selected,
                             active_total > 0,
-                            theme.text_white,
+                            theme.emerald_400,
                             theme,
                             cx.listener(|this, _, _, cx| {
-                                this.ui.output_routes_filter = OutputRoutesFilter::All;
+                                this.ui.output_routes_filter = OutputRoutesFilter::Selected;
                                 cx.notify();
                             }),
                         ))
@@ -1087,6 +1183,8 @@ impl DesktopView {
                     .child(
                         div()
                             .w_full()
+                            .pt(px(6.0))
+                            .pb(px(8.0))
                             .flex()
                             .flex_col()
                             .gap_1p5()
@@ -1099,7 +1197,11 @@ impl DesktopView {
                                         .text_size(px(typography::XXS))
                                         .text_color(theme.text_muted)
                                         .text_center()
-                                        .child("暂未检测到音频输出设备或已配对设备"),
+                                        .child(if active_filter == OutputRoutesFilter::Selected {
+                                            "暂无已启用的输出路径，可切换到右侧分类一键启用"
+                                        } else {
+                                            "暂未检测到该分类下的可用输出设备"
+                                        }),
                                 )
                             })
                             .children(items),
@@ -1107,8 +1209,8 @@ impl DesktopView {
             )
     }
 
-    /// Compact quick-toggle audio output port icons (Virtual Mic / Local Speakers / Paired Devices)
-    /// placed beside the Video Stage toggle for one-click enable/disable.
+    /// Compact quick-toggle audio output port icons (reserved for compact toolbar modes).
+    #[allow(dead_code, reason = "retained for optional compact toolbar layout")]
     fn render_quick_output_port_dock(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
         let active_vmic_names: Vec<&str> = self
             .ui
@@ -1556,33 +1658,36 @@ impl DesktopView {
                                         }),
                                 )
                             })
-                            .when(!self.ui.show_video_stage, |row| {
-                                row.child(self.render_quick_output_port_dock(theme, cx))
-                            })
-                            .child(
+                            .child({
+                                let video_live = self.ui.video_telemetry.active;
                                 Button::new(
                                     "toggle-video-stage-btn",
                                     if self.ui.show_video_stage {
-                                        "隐藏视频"
+                                        "关闭画面"
                                     } else {
-                                        "显示视频"
+                                        "检查画面"
                                     },
                                 )
+                                .icon(Icon::MonitorPlay)
                                 .variant(if self.ui.show_video_stage {
-                                    ButtonVariant::Secondary
+                                    ButtonVariant::Selected
+                                } else if video_live {
+                                    ButtonVariant::SuccessTinted
                                 } else {
-                                    ButtonVariant::Tinted
+                                    ButtonVariant::Secondary
                                 })
                                 .size(ButtonSize::Xs)
                                 .tooltip(Tooltip::state(
-                                    "视频预览舞台",
+                                    "悬浮视频画面检查",
                                     if self.ui.show_video_stage {
-                                        "已显示"
+                                        "预览中（点击关闭释放渲染）"
+                                    } else if video_live {
+                                        "虚拟摄像头后台转发中（零 UI 渲染）"
                                     } else {
-                                        "已隐藏"
+                                        "未显示（零渲染开销）"
                                     },
-                                    if self.ui.show_video_stage {
-                                        TooltipTone::Info
+                                    if self.ui.show_video_stage || video_live {
+                                        TooltipTone::Success
                                     } else {
                                         TooltipTone::Neutral
                                     },
@@ -1591,8 +1696,8 @@ impl DesktopView {
                                     this.ui.show_video_stage = !this.ui.show_video_stage;
                                     cx.notify();
                                 }))
-                                .render(theme),
-                            ),
+                                .render(theme)
+                            }),
                     ),
             )
             .child(
@@ -1602,7 +1707,7 @@ impl DesktopView {
                     .min_h_0()
                     .w_full()
                     .px_4()
-                    .pt(px(4.0))
+                    .pt(px(12.0))
                     .pb_4()
                     .overflow_x_scroll()
                     .track_scroll(&self.mixer_scroll_handle)
@@ -2828,19 +2933,6 @@ impl DesktopView {
     }
 }
 
-fn hud_mono_badge(text: String, color: Rgba, theme: Theme) -> gpui::Div {
-    div()
-        .px_2()
-        .py_1()
-        .rounded(px(radius::MD))
-        .bg(theme.overlay_bg)
-        .font_family(typography::FONT_MONO)
-        .text_size(px(typography::XXS))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(color)
-        .child(text)
-}
-
 fn slider_control(
     id: &'static str,
     label: &'static str,
@@ -3317,6 +3409,7 @@ fn route_filter_segment(
 }
 
 #[allow(
+    dead_code,
     clippy::too_many_arguments,
     reason = "stateless quick audio output port icon builder"
 )]
@@ -3372,6 +3465,58 @@ fn quick_output_port_icon(
                     .child(active_count.to_string()),
             )
         })
+}
+
+/// Tiny spatial layout glyph inside the 3x3 PiP dock picker showing where the preview snaps.
+fn pip_position_mini_glyph(pos: VideoPipPosition, active: bool, theme: Theme) -> gpui::Div {
+    let dot_color = if active {
+        theme.text_on_accent
+    } else {
+        theme.text_secondary
+    };
+    let mut cell = div()
+        .w(px(18.0))
+        .h(px(12.0))
+        .p(px(1.5))
+        .rounded(px(3.0))
+        .flex();
+    cell = match pos {
+        VideoPipPosition::TopLeft => cell
+            .items_start()
+            .justify_start()
+            .child(div().w(px(7.0)).h(px(5.0)).rounded(px(1.5)).bg(dot_color)),
+        VideoPipPosition::TopRight => cell
+            .items_start()
+            .justify_end()
+            .child(div().w(px(7.0)).h(px(5.0)).rounded(px(1.5)).bg(dot_color)),
+        VideoPipPosition::BottomLeft => cell
+            .items_end()
+            .justify_start()
+            .child(div().w(px(7.0)).h(px(5.0)).rounded(px(1.5)).bg(dot_color)),
+        VideoPipPosition::BottomRight => cell
+            .items_end()
+            .justify_end()
+            .child(div().w(px(7.0)).h(px(5.0)).rounded(px(1.5)).bg(dot_color)),
+        VideoPipPosition::Center => cell
+            .items_center()
+            .justify_center()
+            .child(div().w(px(9.0)).h(px(6.0)).rounded(px(1.5)).bg(dot_color)),
+        VideoPipPosition::DockLeft => cell
+            .items_stretch()
+            .justify_start()
+            .child(div().w(px(6.0)).h_full().rounded(px(1.5)).bg(dot_color)),
+        VideoPipPosition::DockRight => cell
+            .items_stretch()
+            .justify_end()
+            .child(div().w(px(6.0)).h_full().rounded(px(1.5)).bg(dot_color)),
+        VideoPipPosition::DockTop => cell
+            .items_start()
+            .child(div().w_full().h(px(4.5)).rounded(px(1.5)).bg(dot_color)),
+        VideoPipPosition::DockBottom => cell
+            .items_end()
+            .child(div().w_full().h(px(4.5)).rounded(px(1.5)).bg(dot_color)),
+    };
+    cell
 }
 
 fn key_delta_gain(event: &KeyDownEvent) -> Option<i16> {

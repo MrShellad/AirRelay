@@ -71,6 +71,10 @@ pub struct GeneralSettings {
     /// Optional QUIC TLS 1.3 encryption for outbound LAN audio (`false` = fast plain LAN UDP).
     #[serde(default)]
     pub encrypted_transport: bool,
+    /// When `false` (default), denoise executes strictly on the controlled sender peer and this
+    /// host only acts as a remote switch. When `true`, this controller also runs local denoise DSP.
+    #[serde(default)]
+    pub force_controller_denoise: bool,
 }
 
 impl Default for GeneralSettings {
@@ -85,6 +89,7 @@ impl Default for GeneralSettings {
             ui_scale_pct: default_ui_scale_pct(),
             close_to_tray: true,
             encrypted_transport: false,
+            force_controller_denoise: false,
         }
     }
 }
@@ -111,7 +116,7 @@ pub struct WindowLayoutSettings {
     pub sidebar_override: Option<bool>,
     #[serde(default)]
     pub inspector_override: Option<bool>,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub show_video_stage: bool,
 }
 
@@ -128,7 +133,7 @@ impl Default for WindowLayoutSettings {
             mixer_height: default_mixer_height(),
             sidebar_override: None,
             inspector_override: None,
-            show_video_stage: true,
+            show_video_stage: false,
         }
     }
 }
@@ -277,10 +282,16 @@ pub struct VideoUserSettings {
     pub codec_index: usize,
     #[serde(default = "default_video_decoder_adapter")]
     pub video_decoder_adapter: String,
+    #[serde(default = "default_video_pip_position")]
+    pub video_pip_position: String,
 }
 
 fn default_video_decoder_adapter() -> String {
     "auto".into()
+}
+
+fn default_video_pip_position() -> String {
+    "bottom-right".into()
 }
 
 impl Default for VideoUserSettings {
@@ -298,6 +309,7 @@ impl Default for VideoUserSettings {
             fps_index: 1,
             codec_index: 0,
             video_decoder_adapter: default_video_decoder_adapter(),
+            video_pip_position: default_video_pip_position(),
         }
     }
 }

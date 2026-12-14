@@ -180,6 +180,8 @@ final class AirRelayCoordinator: ObservableObject {
     private var lastRemoteMicRequestSeq: UInt64 = 0
     private var lastRemoteInputRequestSeq: UInt64 = 0
     private var lastRemoteVideoRequestSeq: UInt64 = 0
+    private var lastRemoteSubscriptionSeq: UInt64 = 0
+    private var lastRemoteKeyframeRequestSeq: UInt64 = 0
 
     deinit {
         pendingResumeTask?.cancel()
@@ -825,6 +827,27 @@ final class AirRelayCoordinator: ObservableObject {
             }
             applyCameraAndEncoderConfig()
             appendLog("远端 PC 已更新摄像头采集与硬件编码参数")
+        }
+
+        if let remoteVideo = next.remoteVideoControl {
+            if remoteVideo.subscriptionSeq != lastRemoteSubscriptionSeq {
+                lastRemoteSubscriptionSeq = remoteVideo.subscriptionSeq
+                if isVideoStreaming && videoSourceMode == .camera {
+                    cameraCapture.setStreamingFrames(remoteVideo.videoSubscribed)
+                    if remoteVideo.videoSubscribed {
+                        videoEncoder.forceKeyFrame()
+                        appendLog("远端 PC 恢复视频订阅，已即时恢复硬件编码")
+                    } else {
+                        appendLog("远端 PC 暂停视频订阅，已进入零空闲编码节能")
+                    }
+                }
+            }
+            if remoteVideo.keyframeRequestSeq != lastRemoteKeyframeRequestSeq {
+                lastRemoteKeyframeRequestSeq = remoteVideo.keyframeRequestSeq
+                if isVideoStreaming && videoSourceMode == .camera {
+                    videoEncoder.forceKeyFrame()
+                }
+            }
         }
 
         for peer in next.discoveredPeers {

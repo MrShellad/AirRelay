@@ -86,10 +86,11 @@ impl DesktopView {
         let (section_title, section_subtitle) = match active_tab {
             SettingsTab::General => ("常规设置", "设备身份、开机自启与系统托盘行为"),
             SettingsTab::Appearance => ("外观设置", "界面主题、全局缩放比例与显示字体"),
-            SettingsTab::Audio => (
-                "音频与串流",
-                "局域网 Opus 串流码率、播放预缓冲与远程控制权限",
+            SettingsTab::AudioVideo => (
+                "音视频设置",
+                "本机播放预缓冲、控制端降噪策略与视频硬件解码器",
             ),
+            SettingsTab::Streaming => ("串流设置", "局域网音频串流码率、Hi-Res 无损与远程控制权限"),
             SettingsTab::Network => ("网络与端口", "自定义服务监听端口与当前局域网连接状态"),
         };
 
@@ -195,7 +196,8 @@ impl DesktopView {
                                             let icon = match tab {
                                                 SettingsTab::General => Icon::Gear,
                                                 SettingsTab::Appearance => Icon::Desktop,
-                                                SettingsTab::Audio => Icon::SlidersHorizontal,
+                                                SettingsTab::AudioVideo => Icon::SlidersHorizontal,
+                                                SettingsTab::Streaming => Icon::BroadcastFill,
                                                 SettingsTab::Network => Icon::WifiHigh,
                                             };
                                             div()
@@ -338,7 +340,12 @@ impl DesktopView {
                                         SettingsTab::Appearance => {
                                             self.render_appearance_settings(theme, cx)
                                         }
-                                        SettingsTab::Audio => self.render_audio_settings(theme, cx),
+                                        SettingsTab::AudioVideo => {
+                                            self.render_audio_video_settings(theme, cx)
+                                        }
+                                        SettingsTab::Streaming => {
+                                            self.render_streaming_settings(theme, cx)
+                                        }
                                         SettingsTab::Network => {
                                             self.render_network_settings(theme, cx)
                                         }
@@ -746,7 +753,195 @@ impl DesktopView {
             )
     }
 
-    fn render_audio_settings(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_audio_video_settings(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            // Output buffer latency
+            .child(
+                div()
+                    .w_full()
+                    .p_3()
+                    .rounded(px(radius::XL))
+                    .bg(theme.surface_raised)
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(typography::XS))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text_white)
+                                    .child("本机播放预缓冲延迟"),
+                            )
+                            .child(
+                                div()
+                                    .font_family(typography::FONT_MONO)
+                                    .text_size(px(typography::MICRO))
+                                    .text_color(theme.cyan_400)
+                                    .child(format!("{} ms", self.ui.master_bus.output_buffer_ms)),
+                            ),
+                    )
+                    .child(
+                        ButtonGroup::new("settings-output-buffer", "本机播放预缓冲延迟")
+                            .items(OUTPUT_BUFFER_OPTIONS_MS.into_iter().map(|(ms, label)| {
+                                ButtonGroupItem::new(format!("settings-buf-{ms}"), label)
+                                    .active(self.ui.master_bus.output_buffer_ms == ms)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.ui.master_bus.output_buffer_ms = ms;
+                                        cx.notify();
+                                    }))
+                            }))
+                            .render(theme),
+                    ),
+            )
+            // Controller-side forced denoise override (default OFF: denoise executes on controlled sender peer)
+            .child(
+                div()
+                    .p_3()
+                    .rounded(px(radius::XL))
+                    .bg(theme.surface_raised)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(typography::XS))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text_white)
+                                    .child("控制端强制启用本地降噪"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(typography::MICRO))
+                                    .text_color(theme.text_muted)
+                                    .child("默认仅在推流被控端执行降噪，控制端只作远程开关以降低负载；开启后可在本机强制执行降噪"),
+                            ),
+                    )
+                    .child(
+                        Switch::new(
+                            "settings-force-controller-denoise",
+                            "控制端强制启用本地降噪",
+                            self.ui.force_controller_denoise,
+                        )
+                        .show_state_text(true)
+                        .on_toggle(cx.listener(|this, _, _, cx| {
+                            this.ui.force_controller_denoise = !this.ui.force_controller_denoise;
+                            this.audio.sync_playback_controls(&this.ui);
+                            this.ui.settings_notice = Some(if this.ui.force_controller_denoise {
+                                "已开启控制端强制本地降噪".into()
+                            } else {
+                                "已恢复默认：降噪仅在推流被控端执行".into()
+                            });
+                            cx.notify();
+                        }))
+                        .render(theme),
+                    ),
+            )
+            // Video hardware decoder adapter selection (D3D11 GPU / CPU fallback, hot-swapped live)
+            .child({
+                let select_id = "settings-video-decoder-adapter";
+                let select_open = self.ui.open_select_id.as_deref() == Some(select_id);
+                let adapters = self.ui.available_video_adapters.as_deref().unwrap_or(&[]);
+                let trigger_label = adapters
+                    .iter()
+                    .find(|a| a.id == self.ui.video_decoder_adapter)
+                    .map(|a| a.name.clone())
+                    .unwrap_or_else(|| match self.ui.video_decoder_adapter.as_str() {
+                        "software" => "仅 CPU 软解（MediaFoundation SW）".into(),
+                        _ => "自动选择（优先 GPU 硬解）".into(),
+                    });
+                let active_backend = if self.ui.video_telemetry.decoder_backend.is_empty() {
+                    "就绪".to_string()
+                } else {
+                    self.ui.video_telemetry.decoder_backend.clone()
+                };
+                let options: Vec<SelectOption> = adapters
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, adapter)| {
+                        let id_clone = adapter.id.clone();
+                        let name_clone = adapter.name.clone();
+                        let is_selected = self.ui.video_decoder_adapter == adapter.id;
+                        SelectOption::new(format!("video-adapter-{idx}"), adapter.name.clone())
+                            .selected(is_selected)
+                            .on_select(cx.listener(move |this, _, _, cx| {
+                                this.ui.video_decoder_adapter = id_clone.clone();
+                                this.ui.open_select_id = None;
+                                let paired = this.ui.paired_device_ids.clone();
+                                this.video.restart_with_adapter(&id_clone, &paired);
+                                this.ui.settings_notice =
+                                    Some(format!("已切换视频解码器：{name_clone}"));
+                                cx.notify();
+                            }))
+                    })
+                    .collect();
+
+                div()
+                    .w_full()
+                    .p_3()
+                    .rounded(px(radius::XL))
+                    .bg(theme.surface_raised)
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(typography::XS))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text_white)
+                                    .child("视频硬件解码器 (1080p / 4K 加速)"),
+                            )
+                            .child(
+                                div()
+                                    .font_family(typography::FONT_MONO)
+                                    .text_size(px(typography::MICRO))
+                                    .text_color(theme.emerald_400)
+                                    .truncate()
+                                    .child(active_backend),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(typography::MICRO))
+                            .text_color(theme.text_muted)
+                            .child("双显卡主机可指定核显（QuickSync）或独显（NVDEC/AMF）承担 H.264 硬解，切换即时生效"),
+                    )
+                    .child(
+                        Select::new(select_id, trigger_label)
+                            .open(select_open && !options.is_empty())
+                            .on_toggle(cx.listener(move |this, _, _, cx| {
+                                this.ui.toggle_select(select_id);
+                                cx.notify();
+                            }))
+                            .options(options)
+                            .render(theme),
+                    )
+            })
+    }
+
+    fn render_streaming_settings(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
         let kbps = self.ui.master_bus.stream_bitrate_kbps;
         let is_hires = kbps == relay_protocol::media::HIRES_PCM24_BITRATE_KBPS;
         let tier = AUDIO_BITRATE_OPTIONS_KBPS
@@ -922,155 +1117,26 @@ impl DesktopView {
                         )
                         .active_color(theme.amber_400)
                         .on_toggle(cx.listener(|this, _, _, cx| {
-                                let next_hires = this.ui.master_bus.stream_bitrate_kbps
-                                    != relay_protocol::media::HIRES_PCM24_BITRATE_KBPS;
-                                if next_hires {
-                                    this.ui.master_bus.stream_bitrate_kbps =
-                                        relay_protocol::media::HIRES_PCM24_BITRATE_KBPS;
-                                    this.ui.settings_notice = Some(
-                                        "已实时切换为 Hi-Res 24-bit 无损 PCM（48 kHz / 2.30 Mbps，不断流）"
-                                            .into(),
-                                    );
-                                } else {
-                                    this.ui.master_bus.stream_bitrate_kbps = 0;
-                                    this.ui.settings_notice = Some(
-                                        "已切回标准无损 PCM（48 kHz 16-bit / 1.54 Mbps）".into(),
-                                    );
-                                }
-                                cx.notify();
-                            }))
-                            .render(theme),
+                            let next_hires = this.ui.master_bus.stream_bitrate_kbps
+                                != relay_protocol::media::HIRES_PCM24_BITRATE_KBPS;
+                            if next_hires {
+                                this.ui.master_bus.stream_bitrate_kbps =
+                                    relay_protocol::media::HIRES_PCM24_BITRATE_KBPS;
+                                this.ui.settings_notice = Some(
+                                    "已实时切换为 Hi-Res 24-bit 无损 PCM（48 kHz / 2.30 Mbps，不断流）"
+                                        .into(),
+                                );
+                            } else {
+                                this.ui.master_bus.stream_bitrate_kbps = 0;
+                                this.ui.settings_notice = Some(
+                                    "已切回标准无损 PCM（48 kHz 16-bit / 1.54 Mbps）".into(),
+                                );
+                            }
+                            cx.notify();
+                        }))
+                        .render(theme),
                     ),
             )
-            // Output buffer latency
-            .child(
-                div()
-                    .w_full()
-                    .p_3()
-                    .rounded(px(radius::XL))
-                    .bg(theme.surface_raised)
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(typography::XS))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text_white)
-                                    .child("本机播放预缓冲延迟"),
-                            )
-                            .child(
-                                div()
-                                    .font_family(typography::FONT_MONO)
-                                    .text_size(px(typography::MICRO))
-                                    .text_color(theme.cyan_400)
-                                    .child(format!("{} ms", self.ui.master_bus.output_buffer_ms)),
-                            ),
-                    )
-                    .child(
-                        ButtonGroup::new("settings-output-buffer", "本机播放预缓冲延迟")
-                            .items(OUTPUT_BUFFER_OPTIONS_MS.into_iter().map(|(ms, label)| {
-                                ButtonGroupItem::new(format!("settings-buf-{ms}"), label)
-                                    .active(self.ui.master_bus.output_buffer_ms == ms)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.ui.master_bus.output_buffer_ms = ms;
-                                        cx.notify();
-                                    }))
-                            }))
-                            .render(theme),
-                    ),
-            )
-            // Video hardware decoder adapter selection (D3D11 GPU / CPU fallback, hot-swapped live)
-            .child({
-                let select_id = "settings-video-decoder-adapter";
-                let select_open = self.ui.open_select_id.as_deref() == Some(select_id);
-                let adapters = self.ui.available_video_adapters.as_deref().unwrap_or(&[]);
-                let trigger_label = adapters
-                    .iter()
-                    .find(|a| a.id == self.ui.video_decoder_adapter)
-                    .map(|a| a.name.clone())
-                    .unwrap_or_else(|| match self.ui.video_decoder_adapter.as_str() {
-                        "software" => "仅 CPU 软解（MediaFoundation SW）".into(),
-                        _ => "自动选择（优先 GPU 硬解）".into(),
-                    });
-                let active_backend = if self.ui.video_telemetry.decoder_backend.is_empty() {
-                    "就绪".to_string()
-                } else {
-                    self.ui.video_telemetry.decoder_backend.clone()
-                };
-                let options: Vec<SelectOption> = adapters
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, adapter)| {
-                        let id_clone = adapter.id.clone();
-                        let name_clone = adapter.name.clone();
-                        let is_selected = self.ui.video_decoder_adapter == adapter.id;
-                        SelectOption::new(format!("video-adapter-{idx}"), adapter.name.clone())
-                            .selected(is_selected)
-                            .on_select(cx.listener(move |this, _, _, cx| {
-                                this.ui.video_decoder_adapter = id_clone.clone();
-                                this.ui.open_select_id = None;
-                                let paired = this.ui.paired_device_ids.clone();
-                                this.video.restart_with_adapter(&id_clone, &paired);
-                                this.ui.settings_notice =
-                                    Some(format!("已切换视频解码器：{name_clone}"));
-                                cx.notify();
-                            }))
-                    })
-                    .collect();
-
-                div()
-                    .w_full()
-                    .p_3()
-                    .rounded(px(radius::XL))
-                    .bg(theme.surface_raised)
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_size(px(typography::XS))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text_white)
-                                    .child("视频硬件解码器 (1080p / 4K 加速)"),
-                            )
-                            .child(
-                                div()
-                                    .font_family(typography::FONT_MONO)
-                                    .text_size(px(typography::MICRO))
-                                    .text_color(theme.emerald_400)
-                                    .truncate()
-                                    .child(active_backend),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(typography::MICRO))
-                            .text_color(theme.text_muted)
-                            .child("双显卡主机可指定核显（QuickSync）或独显（NVDEC/AMF）承担 H.264 硬解，切换即时生效"),
-                    )
-                    .child(
-                        Select::new(select_id, trigger_label)
-                            .open(select_open && !options.is_empty())
-                            .on_toggle(cx.listener(move |this, _, _, cx| {
-                                this.ui.toggle_select(select_id);
-                                cx.notify();
-                            }))
-                            .options(options)
-                            .render(theme),
-                    )
-            })
             // Remote control permission
             .child(
                 div()

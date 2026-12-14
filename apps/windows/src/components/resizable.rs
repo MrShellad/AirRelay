@@ -10,6 +10,7 @@ pub enum ResizableOrientation {
     /// Vertical handle resizing left/right panel width.
     Horizontal,
     /// Horizontal handle resizing top/bottom panel height.
+    #[allow(dead_code, reason = "reusable resizable handle orientation")]
     Vertical,
 }
 

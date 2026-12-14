@@ -390,6 +390,18 @@ struct IosRemoteMicControl: Decodable, Equatable {
     }
 }
 
+struct IosTallyState: Decodable, Equatable {
+    let onProgram: Bool
+    let onPreview: Bool
+
+    var isActive: Bool { onProgram || onPreview }
+
+    enum CodingKeys: String, CodingKey {
+        case onProgram = "on_program"
+        case onPreview = "on_preview"
+    }
+}
+
 struct IosRemoteVideoControl: Decodable, Equatable {
     let videoRequestSeq: UInt64
     let width: UInt16
@@ -400,6 +412,9 @@ struct IosRemoteVideoControl: Decodable, Equatable {
     let mirrored: Bool?
     let zoomTenths: UInt16?
     let stabilization: Bool?
+    let subscriptionSeq: UInt64
+    let videoSubscribed: Bool
+    let keyframeRequestSeq: UInt64
 
     enum CodingKeys: String, CodingKey {
         case videoRequestSeq = "video_request_seq"
@@ -411,6 +426,9 @@ struct IosRemoteVideoControl: Decodable, Equatable {
         case mirrored
         case zoomTenths = "zoom_tenths"
         case stabilization
+        case subscriptionSeq = "subscription_seq"
+        case videoSubscribed = "video_subscribed"
+        case keyframeRequestSeq = "keyframe_request_seq"
     }
 }
 
@@ -440,6 +458,7 @@ struct IosCoreSnapshot: Decodable, Equatable {
     let receiving: IosReceivingStatus
     let remoteMicControl: IosRemoteMicControl?
     let remoteVideoControl: IosRemoteVideoControl?
+    let inboundTally: IosTallyState?
     let lastError: String?
 
     enum CodingKeys: String, CodingKey {
@@ -456,6 +475,7 @@ struct IosCoreSnapshot: Decodable, Equatable {
         case receiving
         case remoteMicControl = "remote_mic_control"
         case remoteVideoControl = "remote_video_control"
+        case inboundTally = "inbound_tally"
         case lastError = "last_error"
     }
 }

@@ -22,18 +22,18 @@ semantic.color.surface.raised  → component.deviceCard.background
 
 | Token | 深色主题 | 浅色主题 | 用途 |
 | --- | --- | --- | --- |
-| `color.canvas` | `#080A0FA8`（亚克力透底） | `#E5EDF6` | 中央工作区底色、VU 凹槽 |
-| `color.chrome` | `#0D1118C4`（亚克力透底） | `#F4F8FC` | 顶部工具栏、底部遥测栏、控件内嵌凹槽 |
-| `color.surface.base` | `#131924CC`（亚克力透底） | `#FFFFFF` | 左侧来源池、右侧检查器、混音台容器 |
-| `color.surface.raised` | `#1C2536DE`（亚克力透底） | `#CFDEED` | 设备卡、音轨卡、主总线卡、下拉选择 |
-| `color.surface.hover` | `#26334AE8` | `#CBDFF0` | 悬停 |
-| `color.surface.selected` | `#1A3559E6` | `#A9CFED` | 选中设备/音轨/页签 |
-| `color.surface.focus` | `#3B82F6`（不透明实色） | `#245FD0` | 键盘焦点的完整控件填充 |
-| `color.text.primary` | `#F5F7FB` | `#142033` | 主标题、数值 |
-| `color.text.secondary` | `#B7C5D8` | `#45566C` | 描述、辅助信息 |
-| `color.text.tertiary` | `#9AAEC6` | `#586C84` | 非关键提示；须逐场景复核对比度 |
-| `color.action.primary` | `#3578F6` | `#245FD0` | 主按钮、选中切换 |
-| `color.action.secondary` | `#38C9F3` | `#08749B` | 链接、聚焦的实时指标 |
+| `color.canvas` | `#080A0FA8`（亚克力透底） | `#DFE8ED` | 中央工作区底色、VU 凹槽 |
+| `color.chrome` | `#0D1118C4`（亚克力透底） | `#F3F7FA` | 顶部工具栏、底部遥测栏 |
+| `color.surface.base` | `#131924CC`（亚克力透底） | `#E7ECF0` | 左侧来源池、右侧检查器、混音台容器 |
+| `color.surface.raised` | `#1C2536DE`（亚克力透底） | `#FDFDFD` | 设备卡、音轨卡、主总线卡、下拉选择 |
+| `color.surface.hover` | `#26334AE8` | `#D2DBE0` | 悬停、分段轨道与凹槽 |
+| `color.surface.selected` | `#1A3559E6` | `#E0F3FE` | 选中设备/音轨/页签 |
+| `color.surface.focus` | `#3B82F6`（不透明实色） | `#01AAFB` | 键盘焦点的完整控件填充 |
+| `color.text.primary` | `#F5F7FB` | `#012233` | 主标题、数值 |
+| `color.text.secondary` | `#B7C5D8` | `#375462` | 描述、辅助信息 |
+| `color.text.tertiary` | `#9AAEC6` | `#526F7D` | 非关键提示；须逐场景复核对比度 |
+| `color.action.primary` | `#3578F6` | `#01AAFB` | 主按钮、选中切换（品牌主色） |
+| `color.action.secondary` | `#38C9F3` | `#0072AD` | 链接、聚焦的实时指标 |
 | `color.text.onAction` | `#08121F` | `#FFFFFF` | 主按钮文字；按背景值分别验证 |
 | `color.status.success` | `#32D4A2` | `#087B59` | 已连接、正常推流 |
 | `color.status.warning` | `#F7C65B` | `#946000` | 待机、弱网、需注意 |

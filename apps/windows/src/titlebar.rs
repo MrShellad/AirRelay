@@ -114,6 +114,55 @@ impl DesktopView {
                     .render(theme),
                 ),
             )
+            // NDI-style inbound Tally badge when a remote mixer/receiver is actively using this PC
+            .when(self.ui.inbound_tally.is_active(), |bar| {
+                let is_program = self.ui.inbound_tally.on_program;
+                let dot_color = if is_program {
+                    theme.rose_500
+                } else {
+                    theme.emerald_400
+                };
+                let bg = if is_program {
+                    theme.rose_tint_bg
+                } else {
+                    theme.emerald_tint_bg
+                };
+                let fg = if is_program {
+                    theme.rose_400
+                } else {
+                    theme.emerald_400
+                };
+                let text = if is_program {
+                    "ON AIR · 远端混音中"
+                } else {
+                    "PREVIEW · 远端预览中"
+                };
+                bar.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(9.0))
+                        .py(px(4.0))
+                        .rounded(px(radius::FULL))
+                        .bg(bg)
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .size(px(7.0))
+                                .rounded(px(radius::FULL))
+                                .bg(dot_color)
+                                .shadow(theme.glow(dot_color, 8.0, 0.65)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(typography::MICRO))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(fg)
+                                .child(text),
+                        ),
+                )
+            })
             // Flexible drag spacer between left brand and right toolbar actions
             .child(
                 div()
@@ -219,7 +268,7 @@ impl DesktopView {
                         }))
                         .render(theme),
                     )
-                    .when(breakpoint != LayoutBreakpoint::Wide, |view| {
+                    .when(breakpoint == LayoutBreakpoint::Compact, |view| {
                         view.child(
                             Button::new(
                                 "inspector-button",

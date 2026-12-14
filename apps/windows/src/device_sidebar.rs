@@ -60,8 +60,7 @@ impl DesktopView {
     }
 
     pub(crate) fn hydrate_persisted_device(&mut self, record: &PairedDeviceRecord) {
-        let initial_online = record.device_id.as_str().starts_with("manual-");
-        self.upsert_paired_device(record, initial_online);
+        self.upsert_paired_device(record, false);
     }
 
     fn upsert_paired_device(&mut self, record: &PairedDeviceRecord, is_online: bool) {
@@ -131,16 +130,16 @@ impl DesktopView {
             let sending_audio = audio_connected && self.ui.is_streaming_to(&device.id);
             let receiving_video = self.ui.video_telemetry.active
                 && self.ui.video_telemetry.peer_device_id.as_deref() == Some(device.id.as_str());
-            let has_remote_snapshot = self.ui.remote_peer_states.contains_key(&device.id);
-            let is_manual = device.id.starts_with("manual-");
+            let probe_alive = self
+                .ui
+                .is_peer_probe_alive(&device.id, std::time::Duration::from_secs(12));
 
             let next_online = compute_device_online(
                 live_mdns.is_some(),
                 receiving_audio,
                 sending_audio,
                 receiving_video,
-                has_remote_snapshot,
-                is_manual,
+                probe_alive,
             );
 
             if let Some(live) = live_mdns {
@@ -176,11 +175,14 @@ impl DesktopView {
                 self.ui
                     .rename_audio_source_device(&device.audio_source_id, &display_name);
             } else if next_online {
-                if (receiving_audio || sending_audio)
-                    && self.ui.live_latency_ms.is_some()
-                    && device.latency_ms != self.ui.live_latency_ms
-                {
-                    device.latency_ms = self.ui.live_latency_ms;
+                let measured_latency =
+                    if (receiving_audio || sending_audio) && self.ui.live_latency_ms.is_some() {
+                        self.ui.live_latency_ms
+                    } else {
+                        self.ui.peer_probe_rtt_ms.get(&device.id).copied()
+                    };
+                if measured_latency.is_some() && device.latency_ms != measured_latency {
+                    device.latency_ms = measured_latency;
                     changed = true;
                 }
             } else if device.latency_ms.is_some() {
@@ -329,7 +331,7 @@ impl DesktopView {
                 div()
                     .w_full()
                     .px_4()
-                    .pt(px(2.0))
+                    .pt(px(10.0))
                     .pb_4()
                     .flex()
                     .flex_col()
@@ -482,7 +484,7 @@ impl DesktopView {
                 div()
                     .w_full()
                     .px_4()
-                    .pt(px(2.0))
+                    .pt(px(10.0))
                     .pb_4()
                     .flex()
                     .flex_col()
@@ -790,6 +792,32 @@ impl DesktopView {
             (false, false) => "+ 系统混音",
         };
 
+        let device_health = self
+            .ui
+            .peer_metadata
+            .get(&device.id)
+            .and_then(|meta| meta.health);
+        let battery_badge = device_health.and_then(|h| {
+            h.battery_percent.map(|pct| {
+                let text = if h.is_charging {
+                    format!("充电 {pct}%")
+                } else {
+                    format!("电量 {pct}%")
+                };
+                let color = if pct <= 15 {
+                    theme.rose_400
+                } else if pct <= 25 {
+                    theme.amber_400
+                } else {
+                    theme.emerald_400
+                };
+                (text, color)
+            })
+        });
+        let thermal_warning = device_health
+            .filter(|h| h.thermal_state.is_elevated())
+            .map(|h| h.thermal_state.label());
+
         let (latency_text, latency_color) = format_device_latency(device.latency_ms, theme);
         let ctx_device_id = device.id.clone();
         let ctx_device_name = device.name.clone();
@@ -951,7 +979,31 @@ impl DesktopView {
                                                     dot.shadow(theme.glow(dot_color, 7.0, 0.55))
                                                 }),
                                         )
-                                        .child(status_summary),
+                                        .child(status_summary)
+                                        .when_some(battery_badge, |row, (text, color)| {
+                                            row.child(
+                                                div()
+                                                    .ml_1()
+                                                    .font_family(typography::FONT_MONO)
+                                                    .text_size(px(typography::MICRO))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(color)
+                                                    .child(text),
+                                            )
+                                        })
+                                        .when_some(thermal_warning, |row, label| {
+                                            row.child(
+                                                div()
+                                                    .px(px(5.0))
+                                                    .py(px(1.0))
+                                                    .rounded(px(4.0))
+                                                    .bg(theme.rose_tint_bg)
+                                                    .text_size(px(typography::MICRO))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(theme.rose_400)
+                                                    .child(label),
+                                            )
+                                        }),
                                 ),
                         ),
                 ),
@@ -1949,15 +2001,9 @@ const fn compute_device_online(
     receiving_audio: bool,
     sending_audio: bool,
     receiving_video: bool,
-    has_remote_snapshot: bool,
-    is_manual: bool,
+    probe_alive: bool,
 ) -> bool {
-    in_mdns
-        || receiving_audio
-        || sending_audio
-        || receiving_video
-        || has_remote_snapshot
-        || is_manual
+    in_mdns || receiving_audio || sending_audio || receiving_video || probe_alive
 }
 
 /// Renders a subtle fixed-cycle background waveform micro-animation behind an app row
@@ -2002,24 +2048,12 @@ mod tests {
 
     #[test]
     fn device_remains_online_when_streaming_even_without_mdns() {
-        assert!(!compute_device_online(
-            false, false, false, false, false, false
-        ));
-        assert!(compute_device_online(
-            false, true, false, false, false, false
-        ));
-        assert!(compute_device_online(
-            false, false, true, false, false, false
-        ));
-        assert!(compute_device_online(
-            false, false, false, true, false, false
-        ));
-        assert!(compute_device_online(
-            false, false, false, false, true, false
-        ));
-        assert!(compute_device_online(
-            true, false, false, false, false, false
-        ));
+        assert!(!compute_device_online(false, false, false, false, false));
+        assert!(compute_device_online(false, true, false, false, false));
+        assert!(compute_device_online(false, false, true, false, false));
+        assert!(compute_device_online(false, false, false, true, false));
+        assert!(compute_device_online(false, false, false, false, true));
+        assert!(compute_device_online(true, false, false, false, false));
     }
 
     #[test]

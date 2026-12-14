@@ -174,6 +174,13 @@ final class AirRelayCoreBridge: @unchecked Sendable {
         }
     }
 
+    /// Broadcasts a low-frequency JSON `MetadataPayload` over the unified QUIC metadata channel.
+    func pushMetadata(json: String) {
+        json.withCString { ptr in
+            _ = airrelay_ios_push_metadata_json(handle, ptr)
+        }
+    }
+
     /// Hot-path audio sample push. Safe to invoke from the audio capture queue; never blocks.
     func pushInterleavedAudio(samples: UnsafePointer<Float>, sampleCount: Int) {
         _ = airrelay_ios_push_audio_f32(handle, samples, sampleCount)

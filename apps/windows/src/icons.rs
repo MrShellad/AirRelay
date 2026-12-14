@@ -45,6 +45,7 @@ pub enum Icon {
     BroadcastFill,
     PauseFill,
     PlayFill,
+    SquaresFour,
     HiResBadge,
 }
 
@@ -123,6 +124,7 @@ fn svg_bytes(icon: Icon) -> &'static [u8] {
         Icon::BroadcastFill => include_bytes!("../assets/phosphor/fill/broadcast-fill.svg"),
         Icon::PauseFill => include_bytes!("../assets/phosphor/fill/pause-fill.svg"),
         Icon::PlayFill => include_bytes!("../assets/phosphor/fill/play-fill.svg"),
+        Icon::SquaresFour => include_bytes!("../assets/phosphor/regular/squares-four.svg"),
         Icon::HiResBadge => include_bytes!("../assets/badges/hires.svg"),
     }
 }

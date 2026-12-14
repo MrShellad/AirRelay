@@ -4,13 +4,17 @@
 //! Strictly decoupled from `relay-core` and GPUI rendering widgets.
 
 use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
 
 use relay_core::{
     audio::{AudioCaptureTarget, AudioConnectionStatus, AudioOutputDeviceEntry, AudioProcessEntry},
     video::VideoTelemetry,
 };
 use relay_protocol::{
-    control::{PeerAudioRole, PeerAudioStateSnapshot},
+    control::{
+        CameraTelemetryMetadata, DeviceHealthMetadata, MetadataFrame, MetadataPayload,
+        PeerAudioRole, PeerAudioStateSnapshot, TallyState,
+    },
     discovery::DeviceKind,
 };
 
@@ -59,11 +63,19 @@ impl DenoiseLevel {
         }
     }
 
-    pub const fn badge(self) -> &'static str {
+    pub const fn as_u8(self) -> u8 {
         match self {
-            Self::Off => "直通原声",
-            Self::Standard => "RNNoise 标准",
-            Self::Strong => "RNNoise 强效",
+            Self::Off => 0,
+            Self::Standard => 1,
+            Self::Strong => 2,
+        }
+    }
+
+    pub const fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::Standard,
+            2 => Self::Strong,
+            _ => Self::Off,
         }
     }
 }
@@ -188,8 +200,9 @@ impl MixerTrack {
             AudioSourceKind::DesktopLoopback => AudioRouteTarget::BOTH,
         };
         let default_denoise = match source.kind {
-            AudioSourceKind::PhoneMicrophone => DenoiseLevel::Strong,
-            AudioSourceKind::DesktopLoopback => DenoiseLevel::Off,
+            AudioSourceKind::PhoneMicrophone | AudioSourceKind::DesktopLoopback => {
+                DenoiseLevel::Off
+            }
         };
         Self {
             source_id: source.source_id.clone(),
@@ -292,18 +305,26 @@ pub enum SettingsTab {
     #[default]
     General,
     Appearance,
-    Audio,
+    AudioVideo,
+    Streaming,
     Network,
 }
 
 impl SettingsTab {
-    pub const ALL: [Self; 4] = [Self::General, Self::Appearance, Self::Audio, Self::Network];
+    pub const ALL: [Self; 5] = [
+        Self::General,
+        Self::Appearance,
+        Self::AudioVideo,
+        Self::Streaming,
+        Self::Network,
+    ];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::General => "常规",
             Self::Appearance => "外观",
-            Self::Audio => "音频与串流",
+            Self::AudioVideo => "音视频",
+            Self::Streaming => "串流",
             Self::Network => "网络与端口",
         }
     }
@@ -319,14 +340,102 @@ pub enum InspectorPanelTab {
     RemoteDevice,
 }
 
-/// Filter category for the Output Routes panel beside the video stage.
+/// Filter category for the Output Routes panel beside the mixer.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum OutputRoutesFilter {
     #[default]
-    All,
+    Selected,
     VirtualMic,
     LocalAudio,
     PairedDevices,
+}
+
+/// Dockable Picture-in-Picture (PiP) placement for the temporary floating video preview:
+/// center, 4 corners, or vertical/horizontal edges (mapped 1-to-1 onto a 3x3 spatial grid).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum VideoPipPosition {
+    TopLeft,
+    DockTop,
+    TopRight,
+    DockLeft,
+    Center,
+    DockRight,
+    BottomLeft,
+    DockBottom,
+    #[default]
+    BottomRight,
+}
+
+impl VideoPipPosition {
+    pub const GRID_3X3: [[Self; 3]; 3] = [
+        [Self::TopLeft, Self::DockTop, Self::TopRight],
+        [Self::DockLeft, Self::Center, Self::DockRight],
+        [Self::BottomLeft, Self::DockBottom, Self::BottomRight],
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TopLeft => "top-left",
+            Self::DockTop => "dock-top",
+            Self::TopRight => "top-right",
+            Self::DockLeft => "dock-left",
+            Self::Center => "center",
+            Self::DockRight => "dock-right",
+            Self::BottomLeft => "bottom-left",
+            Self::DockBottom => "dock-bottom",
+            Self::BottomRight => "bottom-right",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "top-left" => Self::TopLeft,
+            "dock-top" => Self::DockTop,
+            "top-right" => Self::TopRight,
+            "dock-left" => Self::DockLeft,
+            "center" => Self::Center,
+            "dock-right" => Self::DockRight,
+            "bottom-left" => Self::BottomLeft,
+            "dock-bottom" => Self::DockBottom,
+            _ => Self::BottomRight,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::TopLeft => "左上角",
+            Self::DockTop => "顶部横栏",
+            Self::TopRight => "右上角",
+            Self::DockLeft => "左侧竖栏",
+            Self::Center => "居中预览",
+            Self::DockRight => "右侧竖栏",
+            Self::BottomLeft => "左下角",
+            Self::DockBottom => "底部横栏",
+            Self::BottomRight => "右下角",
+        }
+    }
+}
+
+/// Aggregated latest low-frequency metadata received from a paired peer over the unified channel.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PeerMetadataSnapshot {
+    pub health: Option<DeviceHealthMetadata>,
+    pub camera: Option<CameraTelemetryMetadata>,
+    pub custom: HashMap<String, Vec<(String, String)>>,
+    pub last_timestamp_us: u64,
+}
+
+impl PeerMetadataSnapshot {
+    pub fn apply(&mut self, frame: MetadataFrame) {
+        self.last_timestamp_us = frame.timestamp_us;
+        match frame.payload {
+            MetadataPayload::DeviceHealth(health) => self.health = Some(health),
+            MetadataPayload::CameraTelemetry(cam) => self.camera = Some(cam),
+            MetadataPayload::Custom { namespace, entries } => {
+                self.custom.insert(namespace, entries);
+            }
+        }
+    }
 }
 
 /// Drives the context-sensitive right inspector.
@@ -411,6 +520,40 @@ pub struct AudioPipelineDebug {
     pub out_of_order_drops: u64,
 }
 
+/// Baseline snapshot of cumulative diagnostic counters captured on user reset,
+/// and also returned as the effective delta values for display & JSON export.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DiagnosticsCounters {
+    pub packets_sent: u64,
+    pub packets_received: u64,
+    pub packets_dropped: u64,
+    pub capture_frames: u64,
+    pub capture_discontinuities: u64,
+    pub capture_dropped: u64,
+    pub mixer_frames_out: u64,
+    pub playback_underrun_samples: u64,
+    pub playback_rebuffer_count: u64,
+    pub playback_overflow_count: u64,
+    pub remote_mix_underruns: u64,
+    pub remote_mix_trims: u64,
+    pub remote_mix_overflows: u64,
+    pub tx_clipped_samples: u64,
+    pub rx_clipped_samples: u64,
+    pub decode_errors: u64,
+    pub plc_frames: u64,
+    pub out_of_order_drops: u64,
+    pub video_frames_dropped: u64,
+    pub video_queue_dropped: u64,
+    pub video_decode_errors: u64,
+}
+
+impl DiagnosticsCounters {
+    #[inline]
+    fn delta(raw: u64, baseline: u64) -> u64 {
+        if raw >= baseline { raw - baseline } else { raw }
+    }
+}
+
 /// Local interactive UI state for the multi-device hub & mixer workspace.
 #[derive(Clone, Debug)]
 pub struct MediaUiState {
@@ -447,9 +590,18 @@ pub struct MediaUiState {
     pub incoming_audio_peers: Vec<String>,
     pub allow_remote_control: bool,
     pub encrypted_transport: bool,
+    pub force_controller_denoise: bool,
     pub remote_peer_states: HashMap<String, PeerAudioStateSnapshot>,
     pub desired_remote_roles: HashMap<String, PeerAudioRole>,
     pub remote_control_notice: Option<String>,
+    /// NDI-inspired tally feedback pushed by a remote receiver/mixer to this desktop endpoint.
+    pub inbound_tally: TallyState,
+    /// Last unicast control/probe response instant per paired device ID (used for static IP liveness).
+    pub peer_last_pong: HashMap<String, Instant>,
+    /// Measured unicast control probe RTT (ms) per paired device ID when mDNS is unavailable.
+    pub peer_probe_rtt_ms: HashMap<String, u32>,
+    /// Aggregated unified metadata channel snapshots per paired device ID (battery, thermal, camera).
+    pub peer_metadata: HashMap<String, PeerMetadataSnapshot>,
     pub audio_connection_status: AudioConnectionStatus,
     pub audio_error: Option<String>,
     pub selected_capture_apps: Vec<AudioCaptureTarget>,
@@ -467,6 +619,8 @@ pub struct MediaUiState {
     pub live_packets_received: u64,
     pub live_packets_dropped: u64,
     pub show_video_stage: bool,
+    pub video_pip_position: VideoPipPosition,
+    pub show_pip_position_picker: bool,
     pub output_routes_filter: OutputRoutesFilter,
     pub show_diagnostics_popover: bool,
     pub show_settings_modal: bool,
@@ -484,6 +638,7 @@ pub struct MediaUiState {
     pub port_draft_input: String,
     pub settings_notice: Option<String>,
     pub diagnostics_export_notice: Option<String>,
+    pub diagnostics_baseline: DiagnosticsCounters,
     pub pipeline_debug: AudioPipelineDebug,
     pub video_telemetry: VideoTelemetry,
     pub video_listen_port: u16,
@@ -544,9 +699,14 @@ impl Default for MediaUiState {
             incoming_audio_peers: Vec::new(),
             allow_remote_control: true,
             encrypted_transport: false,
+            force_controller_denoise: false,
             remote_peer_states: HashMap::new(),
             desired_remote_roles: HashMap::new(),
             remote_control_notice: None,
+            inbound_tally: TallyState::default(),
+            peer_last_pong: HashMap::new(),
+            peer_probe_rtt_ms: HashMap::new(),
+            peer_metadata: HashMap::new(),
             audio_connection_status: AudioConnectionStatus::Idle,
             audio_error: None,
             selected_capture_apps: Vec::new(),
@@ -578,6 +738,7 @@ impl Default for MediaUiState {
             port_draft_input: relay_protocol::discovery::DEFAULT_SERVICE_PORT.to_string(),
             settings_notice: None,
             diagnostics_export_notice: None,
+            diagnostics_baseline: DiagnosticsCounters::default(),
             pipeline_debug: AudioPipelineDebug::default(),
             video_telemetry: VideoTelemetry::default(),
             video_listen_port: relay_protocol::video::video_port_for(
@@ -605,7 +766,9 @@ impl Default for MediaUiState {
             master_bus: MasterBusState::default(),
             inspector_panel_tab: InspectorPanelTab::TrackSettings,
             inspector_target: InspectorTarget::MasterBus,
-            output_routes_filter: OutputRoutesFilter::All,
+            video_pip_position: VideoPipPosition::BottomRight,
+            show_pip_position_picker: false,
+            output_routes_filter: OutputRoutesFilter::Selected,
         }
     }
 }
@@ -732,6 +895,13 @@ impl MediaUiState {
     /// Resets the master bus fader volume to the configured default preset gain (`0..=150`).
     pub fn reset_master_gain(&mut self) {
         self.master_bus.gain = self.default_preset_gain.min(150);
+    }
+
+    /// Returns `true` if a paired peer responded to a unicast control probe within `ttl`.
+    pub fn is_peer_probe_alive(&self, device_id: &str, ttl: Duration) -> bool {
+        self.peer_last_pong
+            .get(device_id)
+            .is_some_and(|last| last.elapsed() <= ttl)
     }
 
     pub fn is_receiving_audio_from(&self, device_id: &str) -> bool {
@@ -918,6 +1088,105 @@ impl MediaUiState {
             None => "—".into(),
         }
     }
+
+    /// Captures current cumulative diagnostic counters as the new zero baseline
+    /// without mutating or locking any real-time audio/video threads.
+    pub fn reset_diagnostics_counters(&mut self) {
+        self.diagnostics_baseline = DiagnosticsCounters {
+            packets_sent: self.live_packets_sent,
+            packets_received: self.live_packets_received,
+            packets_dropped: self.live_packets_dropped,
+            capture_frames: self.pipeline_debug.capture_frames,
+            capture_discontinuities: self.pipeline_debug.capture_discontinuities,
+            capture_dropped: self.pipeline_debug.capture_dropped,
+            mixer_frames_out: self.pipeline_debug.mixer_frames_out,
+            playback_underrun_samples: self.pipeline_debug.playback_underrun_samples,
+            playback_rebuffer_count: self.pipeline_debug.playback_rebuffer_count,
+            playback_overflow_count: self.pipeline_debug.playback_overflow_count,
+            remote_mix_underruns: self.pipeline_debug.remote_mix_underruns,
+            remote_mix_trims: self.pipeline_debug.remote_mix_trims,
+            remote_mix_overflows: self.pipeline_debug.remote_mix_overflows,
+            tx_clipped_samples: self.pipeline_debug.tx_clipped_samples,
+            rx_clipped_samples: self.pipeline_debug.rx_clipped_samples,
+            decode_errors: self.pipeline_debug.decode_errors,
+            plc_frames: self.pipeline_debug.plc_frames,
+            out_of_order_drops: self.pipeline_debug.out_of_order_drops,
+            video_frames_dropped: self.video_telemetry.frames_dropped,
+            video_queue_dropped: self.video_telemetry.queue_dropped,
+            video_decode_errors: self.video_telemetry.decode_errors,
+        };
+        if !matches!(self.latency_ping_status, LatencyPingStatus::Running) {
+            self.latency_ping_status = LatencyPingStatus::Idle;
+        }
+        self.diagnostics_export_notice = Some("已重置诊断统计计数".into());
+    }
+
+    /// Returns effective cumulative counters relative to the last user reset.
+    /// Automatically falls back to the raw value if an underlying bridge restarted.
+    pub fn effective_diagnostics_counters(&self) -> DiagnosticsCounters {
+        let b = &self.diagnostics_baseline;
+        let p = &self.pipeline_debug;
+        let v = &self.video_telemetry;
+        DiagnosticsCounters {
+            packets_sent: DiagnosticsCounters::delta(self.live_packets_sent, b.packets_sent),
+            packets_received: DiagnosticsCounters::delta(
+                self.live_packets_received,
+                b.packets_received,
+            ),
+            packets_dropped: DiagnosticsCounters::delta(
+                self.live_packets_dropped,
+                b.packets_dropped,
+            ),
+            capture_frames: DiagnosticsCounters::delta(p.capture_frames, b.capture_frames),
+            capture_discontinuities: DiagnosticsCounters::delta(
+                p.capture_discontinuities,
+                b.capture_discontinuities,
+            ),
+            capture_dropped: DiagnosticsCounters::delta(p.capture_dropped, b.capture_dropped),
+            mixer_frames_out: DiagnosticsCounters::delta(p.mixer_frames_out, b.mixer_frames_out),
+            playback_underrun_samples: DiagnosticsCounters::delta(
+                p.playback_underrun_samples,
+                b.playback_underrun_samples,
+            ),
+            playback_rebuffer_count: DiagnosticsCounters::delta(
+                p.playback_rebuffer_count,
+                b.playback_rebuffer_count,
+            ),
+            playback_overflow_count: DiagnosticsCounters::delta(
+                p.playback_overflow_count,
+                b.playback_overflow_count,
+            ),
+            remote_mix_underruns: DiagnosticsCounters::delta(
+                p.remote_mix_underruns,
+                b.remote_mix_underruns,
+            ),
+            remote_mix_trims: DiagnosticsCounters::delta(p.remote_mix_trims, b.remote_mix_trims),
+            remote_mix_overflows: DiagnosticsCounters::delta(
+                p.remote_mix_overflows,
+                b.remote_mix_overflows,
+            ),
+            tx_clipped_samples: DiagnosticsCounters::delta(
+                p.tx_clipped_samples,
+                b.tx_clipped_samples,
+            ),
+            rx_clipped_samples: DiagnosticsCounters::delta(
+                p.rx_clipped_samples,
+                b.rx_clipped_samples,
+            ),
+            decode_errors: DiagnosticsCounters::delta(p.decode_errors, b.decode_errors),
+            plc_frames: DiagnosticsCounters::delta(p.plc_frames, b.plc_frames),
+            out_of_order_drops: DiagnosticsCounters::delta(
+                p.out_of_order_drops,
+                b.out_of_order_drops,
+            ),
+            video_frames_dropped: DiagnosticsCounters::delta(
+                v.frames_dropped,
+                b.video_frames_dropped,
+            ),
+            video_queue_dropped: DiagnosticsCounters::delta(v.queue_dropped, b.video_queue_dropped),
+            video_decode_errors: DiagnosticsCounters::delta(v.decode_errors, b.video_decode_errors),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -940,14 +1209,14 @@ mod tests {
     #[test]
     fn breakpoints_match_window_widths() {
         assert_eq!(
-            LayoutBreakpoint::from_width(800.0),
+            LayoutBreakpoint::from_width(1000.0),
             LayoutBreakpoint::Compact
         );
         assert_eq!(
-            LayoutBreakpoint::from_width(1120.0),
+            LayoutBreakpoint::from_width(1240.0),
             LayoutBreakpoint::Medium
         );
-        assert_eq!(LayoutBreakpoint::from_width(1440.0), LayoutBreakpoint::Wide);
+        assert_eq!(LayoutBreakpoint::from_width(1580.0), LayoutBreakpoint::Wide);
     }
 
     #[test]
@@ -1028,5 +1297,34 @@ mod tests {
 
         assert_eq!(state.track("app-42").unwrap().gain, 100);
         assert_eq!(state.master_bus.gain, 100);
+    }
+
+    #[test]
+    fn reset_diagnostics_counters_tracks_deltas_and_handles_stream_restart() {
+        let mut state = MediaUiState {
+            live_packets_received: 41_477,
+            ..Default::default()
+        };
+        state.pipeline_debug.remote_mix_underruns = 4;
+        state.pipeline_debug.remote_mix_trims = 1;
+        state.video_telemetry.decode_errors = 7;
+
+        state.reset_diagnostics_counters();
+        let zeroed = state.effective_diagnostics_counters();
+        assert_eq!(zeroed.packets_received, 0);
+        assert_eq!(zeroed.remote_mix_underruns, 0);
+        assert_eq!(zeroed.remote_mix_trims, 0);
+        assert_eq!(zeroed.video_decode_errors, 0);
+
+        // Subsequent increments report exact post-reset deltas.
+        state.live_packets_received = 41_500;
+        state.pipeline_debug.remote_mix_underruns = 6;
+        let delta = state.effective_diagnostics_counters();
+        assert_eq!(delta.packets_received, 23);
+        assert_eq!(delta.remote_mix_underruns, 2);
+
+        // If a stream restarts and raw counters reset below the baseline, show raw directly.
+        state.live_packets_received = 12;
+        assert_eq!(state.effective_diagnostics_counters().packets_received, 12);
     }
 }
