@@ -164,6 +164,7 @@ impl DesktopView {
                                     .size(ButtonSize::Sm)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.ui.flip_h = !this.ui.flip_h;
+                                        this.push_remote_video_config();
                                         cx.notify();
                                     }))
                                     .render(theme),
@@ -204,6 +205,7 @@ impl DesktopView {
                             .size(ButtonSize::Sm)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.ui.reset_video_adjustments();
+                                this.push_remote_video_config();
                                 cx.notify();
                             }))
                             .render(theme),
@@ -259,6 +261,7 @@ impl DesktopView {
                             } else {
                                 this.ui.zoom_tenths + 3
                             };
+                            this.push_remote_video_config();
                             cx.notify();
                         }),
                     )),

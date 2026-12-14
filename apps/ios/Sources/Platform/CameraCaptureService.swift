@@ -44,6 +44,8 @@ final class CameraCaptureService: NSObject, AVCaptureVideoDataOutputSampleBuffer
     private var desiredFps: VideoFpsPreset = .fps30
     private var mirrored: Bool = true
     private var torchEnabled: Bool = false
+    private var zoomFactor: CGFloat = 1.0
+    private var stabilizationEnabled: Bool = true
     private var isConfigured = false
     private var shouldEmitFrames = false
 
@@ -183,6 +185,38 @@ final class CameraCaptureService: NSObject, AVCaptureVideoDataOutputSampleBuffer
         }
     }
 
+    /// Applies hardware ISP optical/digital zoom directly on `AVCaptureDevice` (zero PC CPU cost).
+    func setZoomFactor(_ factor: CGFloat) {
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            self.zoomFactor = max(1.0, min(factor, 5.0))
+            self.applyZoomLocked()
+        }
+    }
+
+    /// Toggles hardware video stabilization on the camera capture connection.
+    func setStabilizationEnabled(_ enabled: Bool) {
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            self.stabilizationEnabled = enabled
+            if let connection = self.videoOutput.connection(with: .video),
+               connection.isVideoStabilizationSupported {
+                connection.preferredVideoStabilizationMode = enabled ? .standard : .off
+            }
+        }
+    }
+
+    private func applyZoomLocked() {
+        guard let device = activeDevice else { return }
+        let minZ = max(1.0, device.minAvailableVideoZoomFactor)
+        let maxZ = min(5.0, device.activeFormat.videoMaxZoomFactor)
+        let clamped = max(minZ, min(zoomFactor, maxZ))
+        if (try? device.lockForConfiguration()) != nil {
+            device.videoZoomFactor = clamped
+            device.unlockForConfiguration()
+        }
+    }
+
     func updateConfiguration(
         lensId: String?,
         resolution: VideoResolutionPreset,
@@ -257,9 +291,13 @@ final class CameraCaptureService: NSObject, AVCaptureVideoDataOutputSampleBuffer
                 connection.automaticallyAdjustsVideoMirroring = false
                 connection.isVideoMirrored = (device.position == .front) && mirrored
             }
+            if connection.isVideoStabilizationSupported {
+                connection.preferredVideoStabilizationMode = stabilizationEnabled ? .standard : .off
+            }
         }
 
         applyFrameRateLocked(on: device)
+        applyZoomLocked()
         installRotationCoordinatorLocked(for: device)
     }
 

@@ -1632,6 +1632,54 @@ impl DesktopView {
             )
     }
 
+    /// Pushes current PC video stage parameters (lens, resolution, FPS, mirror, ISP zoom)
+    /// to the active mobile video peer so heavy preprocessing runs on mobile hardware ISP.
+    pub(crate) fn push_remote_video_config(&self) {
+        let target_dev = self
+            .ui
+            .video_telemetry
+            .peer_device_id
+            .as_deref()
+            .and_then(|id| self.devices.iter().find(|d| d.id == id))
+            .or_else(|| {
+                self.selected_device_id
+                    .as_deref()
+                    .and_then(|id| self.devices.iter().find(|d| d.id == id && d.is_online))
+            })
+            .or_else(|| self.devices.iter().find(|d| d.is_online && d.has_camera));
+        let Some(dev) = target_dev else {
+            return;
+        };
+        let Ok(addr) = dev.address.parse() else {
+            return;
+        };
+        let (width, height) = match self.ui.resolution_index {
+            0 => (1280, 720),
+            _ => (1920, 1080),
+        };
+        let fps = match self.ui.fps_index {
+            1 => 60,
+            _ => 30,
+        };
+        let bitrate_kbps = match (height, fps) {
+            (720, 60) => 4_500,
+            (720, _) => 3_000,
+            (_, 60) => 8_000,
+            _ => 5_000,
+        };
+        let config = relay_protocol::control::RemoteVideoConfig {
+            width,
+            height,
+            fps,
+            bitrate_kbps,
+            lens_index: u8::try_from(self.ui.lens_index).ok(),
+            mirrored: Some(self.ui.flip_h),
+            zoom_tenths: Some(self.ui.zoom_tenths),
+            stabilization: Some(true),
+        };
+        self.audio.set_remote_video_config(addr, config);
+    }
+
     fn render_video_inspector(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
         let lens_open = self.ui.open_select_id.as_deref() == Some("select-lens");
         let res_open = self.ui.open_select_id.as_deref() == Some("select-resolution");
@@ -1656,6 +1704,7 @@ impl DesktopView {
                             .on_select(cx.listener(move |this, _, _, cx| {
                                 this.ui.lens_index = idx;
                                 this.ui.open_select_id = None;
+                                this.push_remote_video_config();
                                 cx.notify();
                             }))
                     }))
@@ -1679,6 +1728,7 @@ impl DesktopView {
                                     .on_select(cx.listener(move |this, _, _, cx| {
                                         this.ui.resolution_index = idx;
                                         this.ui.open_select_id = None;
+                                        this.push_remote_video_config();
                                         cx.notify();
                                     }))
                             }),
@@ -1703,6 +1753,7 @@ impl DesktopView {
                                     .on_select(cx.listener(move |this, _, _, cx| {
                                         this.ui.fps_index = idx;
                                         this.ui.open_select_id = None;
+                                        this.push_remote_video_config();
                                         cx.notify();
                                     }))
                             }),

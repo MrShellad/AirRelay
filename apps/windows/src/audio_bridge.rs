@@ -1936,6 +1936,27 @@ impl AudioBridge {
         }
     }
 
+    /// Pushes camera ISP & hardware H.264 encoder settings to a paired mobile peer.
+    pub fn set_remote_video_config(
+        &self,
+        target_addr: SocketAddr,
+        config: relay_protocol::control::RemoteVideoConfig,
+    ) {
+        let port = self.local_listen_port();
+        if port == 0 {
+            return;
+        }
+        if let Some(transport) = self.transport.as_ref() {
+            let _ = transport.send_control(
+                target_addr,
+                RemoteControlPacket::SetVideoConfig {
+                    requester_listen_port: port,
+                    config,
+                },
+            );
+        }
+    }
+
     /// Requests a remote peer to change its outbound audio streaming quality (`0` = lossless PCM).
     pub fn set_remote_stream_bitrate(&self, target_addr: SocketAddr, bitrate_kbps: u16) {
         let port = self.local_listen_port();
@@ -2205,6 +2226,10 @@ impl AudioBridge {
                     ..
                 }
                 | RemoteControlPacket::SetInputDevice {
+                    requester_listen_port,
+                    ..
+                }
+                | RemoteControlPacket::SetVideoConfig {
                     requester_listen_port,
                     ..
                 } => {

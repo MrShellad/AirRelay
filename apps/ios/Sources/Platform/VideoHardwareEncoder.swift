@@ -160,19 +160,20 @@ final class VideoHardwareEncoder {
         VTSessionSetProperty(
             session,
             key: kVTCompressionPropertyKey_MaxKeyFrameInterval,
-            value: NSNumber(value: fps * 2)
+            value: NSNumber(value: max(15, fps * 3 / 2))
         )
         VTSessionSetProperty(
             session,
             key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration,
-            value: NSNumber(value: 2.0)
+            value: NSNumber(value: 1.5)
         )
         VTSessionSetProperty(
             session,
             key: kVTCompressionPropertyKey_AverageBitRate,
             value: NSNumber(value: bitrateBps)
         )
-        let bytesPerSecond = max(64_000, (bitrateBps / 8) * 3 / 2)
+        // Tight 1.15x peak ceiling prevents 11+ Mbps Wi-Fi bursts while keeping crisp motion detail.
+        let bytesPerSecond = max(64_000, (bitrateBps / 8) * 115 / 100)
         let limits: [NSNumber] = [NSNumber(value: bytesPerSecond), NSNumber(value: 1)]
         VTSessionSetProperty(
             session,

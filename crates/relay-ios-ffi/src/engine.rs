@@ -520,7 +520,22 @@ pub struct IosCoreSnapshot {
     pub streaming: IosStreamingStatusView,
     pub receiving: IosReceivingStatusView,
     pub remote_mic_control: IosRemoteMicControlView,
+    pub remote_video_control: IosRemoteVideoControlView,
     pub last_error: Option<String>,
+}
+
+/// Remote video camera ISP & hardware H.264 encoder settings pushed from PC remote control.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+pub struct IosRemoteVideoControlView {
+    pub video_request_seq: u64,
+    pub width: u16,
+    pub height: u16,
+    pub fps: u16,
+    pub bitrate_kbps: u16,
+    pub lens_index: Option<u8>,
+    pub mirrored: Option<bool>,
+    pub zoom_tenths: Option<u16>,
+    pub stabilization: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -563,6 +578,7 @@ pub struct IosAudioEngine {
     local_input_devices: Vec<RemoteInputDevice>,
     selected_input_device_id: Option<String>,
     remote_mic_control: IosRemoteMicControlView,
+    remote_video_control: IosRemoteVideoControlView,
     last_error: Option<String>,
     pending_pairing_events: Vec<PairingTransportEvent>,
     pending_telemetry: Vec<AudioTelemetryUpdate>,
@@ -671,6 +687,7 @@ impl IosAudioEngine {
             local_input_devices: Vec::new(),
             selected_input_device_id: None,
             remote_mic_control: IosRemoteMicControlView::default(),
+            remote_video_control: IosRemoteVideoControlView::default(),
             last_error: None,
             pending_pairing_events: Vec::with_capacity(16),
             pending_telemetry: Vec::with_capacity(16),
@@ -1314,6 +1331,26 @@ impl IosAudioEngine {
                         .audio_transport
                         .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
                 }
+                RemoteControlPacket::SetVideoConfig {
+                    requester_listen_port,
+                    config,
+                } => {
+                    self.remote_video_control.video_request_seq =
+                        self.remote_video_control.video_request_seq.wrapping_add(1);
+                    self.remote_video_control.width = config.width;
+                    self.remote_video_control.height = config.height;
+                    self.remote_video_control.fps = config.fps;
+                    self.remote_video_control.bitrate_kbps = config.bitrate_kbps;
+                    self.remote_video_control.lens_index = config.lens_index;
+                    self.remote_video_control.mirrored = config.mirrored;
+                    self.remote_video_control.zoom_tenths = config.zoom_tenths;
+                    self.remote_video_control.stabilization = config.stabilization;
+                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
+                    let snap = self.build_local_control_snapshot();
+                    let _ = self
+                        .audio_transport
+                        .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
+                }
                 RemoteControlPacket::SetOutputDevice {
                     requester_listen_port,
                     device_id,
@@ -1608,6 +1645,7 @@ impl IosAudioEngine {
             streaming,
             receiving,
             remote_mic_control: self.remote_mic_control.clone(),
+            remote_video_control: self.remote_video_control.clone(),
             last_error: self.last_error.clone(),
         }
     }

@@ -390,6 +390,30 @@ struct IosRemoteMicControl: Decodable, Equatable {
     }
 }
 
+struct IosRemoteVideoControl: Decodable, Equatable {
+    let videoRequestSeq: UInt64
+    let width: UInt16
+    let height: UInt16
+    let fps: UInt16
+    let bitrateKbps: UInt16
+    let lensIndex: UInt8?
+    let mirrored: Bool?
+    let zoomTenths: UInt16?
+    let stabilization: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case videoRequestSeq = "video_request_seq"
+        case width
+        case height
+        case fps
+        case bitrateKbps = "bitrate_kbps"
+        case lensIndex = "lens_index"
+        case mirrored
+        case zoomTenths = "zoom_tenths"
+        case stabilization
+    }
+}
+
 struct IosRemoteInputDevicePayload: Encodable {
     let id: String
     let name: String
@@ -415,6 +439,7 @@ struct IosCoreSnapshot: Decodable, Equatable {
     let streaming: IosStreamingStatus
     let receiving: IosReceivingStatus
     let remoteMicControl: IosRemoteMicControl?
+    let remoteVideoControl: IosRemoteVideoControl?
     let lastError: String?
 
     enum CodingKeys: String, CodingKey {
@@ -430,6 +455,7 @@ struct IosCoreSnapshot: Decodable, Equatable {
         case streaming
         case receiving
         case remoteMicControl = "remote_mic_control"
+        case remoteVideoControl = "remote_video_control"
         case lastError = "last_error"
     }
 }

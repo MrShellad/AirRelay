@@ -176,8 +176,42 @@ pub enum RemoteControlPacket {
         requester_listen_port: u16,
         device_id: Option<String>,
     },
+    /// Remotely configures the mobile peer's camera ISP & hardware H.264 encoder parameters.
+    SetVideoConfig {
+        requester_listen_port: u16,
+        config: RemoteVideoConfig,
+    },
     /// Authoritative state snapshot sent back by the peer.
     StateSnapshot(PeerAudioStateSnapshot),
+}
+
+/// Mobile-side camera capture & hardware H.264 encoder settings pushed from PC remote control.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RemoteVideoConfig {
+    /// Target video width (`720` / `1280` / `1920`, `0` = keep current).
+    #[serde(default)]
+    pub width: u16,
+    /// Target video height (`720` / `1080`, `0` = keep current).
+    #[serde(default)]
+    pub height: u16,
+    /// Target frame rate (`30` / `60`, `0` = keep current).
+    #[serde(default)]
+    pub fps: u16,
+    /// Target hardware encoder average bitrate in kbps (`0` = auto by resolution/fps).
+    #[serde(default)]
+    pub bitrate_kbps: u16,
+    /// Optional lens index (`0` = main wide, `1` = ultra-wide, `2` = telephoto, `3` = front).
+    #[serde(default)]
+    pub lens_index: Option<u8>,
+    /// Optional horizontal mirror toggle applied in the mobile capture pipeline.
+    #[serde(default)]
+    pub mirrored: Option<bool>,
+    /// Optional hardware ISP zoom factor in tenths (`10` = 1.0x, `20` = 2.0x).
+    #[serde(default)]
+    pub zoom_tenths: Option<u16>,
+    /// Optional hardware video stabilization toggle.
+    #[serde(default)]
+    pub stabilization: Option<bool>,
 }
 
 #[cfg(test)]

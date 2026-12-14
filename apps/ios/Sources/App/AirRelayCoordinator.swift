@@ -179,6 +179,7 @@ final class AirRelayCoordinator: ObservableObject {
 
     private var lastRemoteMicRequestSeq: UInt64 = 0
     private var lastRemoteInputRequestSeq: UInt64 = 0
+    private var lastRemoteVideoRequestSeq: UInt64 = 0
 
     deinit {
         pendingResumeTask?.cancel()
@@ -788,6 +789,42 @@ final class AirRelayCoordinator: ObservableObject {
                     selectInputDevice(first)
                 }
             }
+        }
+
+        if let remoteVideo = next.remoteVideoControl,
+           remoteVideo.videoRequestSeq != lastRemoteVideoRequestSeq {
+            lastRemoteVideoRequestSeq = remoteVideo.videoRequestSeq
+            if remoteVideo.height >= 1080 {
+                videoResolution = .p1080
+                UserDefaults.standard.set(videoResolution.rawValue, forKey: DefaultsKey.videoResolution)
+            } else if remoteVideo.height > 0 {
+                videoResolution = .p720
+                UserDefaults.standard.set(videoResolution.rawValue, forKey: DefaultsKey.videoResolution)
+            }
+            if remoteVideo.fps >= 60 {
+                videoFps = .fps60
+                UserDefaults.standard.set(videoFps.rawValue, forKey: DefaultsKey.videoFps)
+            } else if remoteVideo.fps > 0 {
+                videoFps = .fps30
+                UserDefaults.standard.set(videoFps.rawValue, forKey: DefaultsKey.videoFps)
+            }
+            if let mirrored = remoteVideo.mirrored {
+                cameraMirrored = mirrored
+                UserDefaults.standard.set(mirrored, forKey: DefaultsKey.cameraMirrored)
+            }
+            if let lensIdx = remoteVideo.lensIndex,
+               Int(lensIdx) < availableCameraLenses.count {
+                selectedCameraLensId = availableCameraLenses[Int(lensIdx)].id
+                UserDefaults.standard.set(selectedCameraLensId, forKey: DefaultsKey.selectedCameraLens)
+            }
+            if let zoomTenths = remoteVideo.zoomTenths {
+                cameraCapture.setZoomFactor(CGFloat(zoomTenths) / 10.0)
+            }
+            if let stab = remoteVideo.stabilization {
+                cameraCapture.setStabilizationEnabled(stab)
+            }
+            applyCameraAndEncoderConfig()
+            appendLog("远端 PC 已更新摄像头采集与硬件编码参数")
         }
 
         for peer in next.discoveredPeers {
