@@ -1,0 +1,26 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- Keep Id stable: WiX derives the upgrade family from it. -->
+  <Package Id="AirRelay.Desktop"
+           Name="AirRelay"
+           Manufacturer="AirRelay"
+           Version="$(var.AirRelayVersion)"
+           Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="已安装更新版本的 AirRelay。请先卸载新版本，再安装旧版本。" />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="AirRelay">
+        <File Id="AirRelayExe" Source="$(var.AirRelayExe)" Name="AirRelay.exe">
+          <Shortcut Id="AirRelayStartMenuShortcut"
+                    Directory="ProgramMenuFolder"
+                    Name="AirRelay"
+                    Advertise="yes"
+                    WorkingDirectory="INSTALLFOLDER" />
+        </File>
+        <File Id="PhosphorLicense"
+              Source="$(var.PhosphorLicense)"
+              Name="Phosphor-LICENSE.txt" />
+      </Directory>
+    </StandardDirectory>
+  </Package>
+</Wix>

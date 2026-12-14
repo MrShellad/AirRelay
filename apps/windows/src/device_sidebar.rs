@@ -18,7 +18,7 @@ use crate::{
         button_group::{ButtonGroup, ButtonGroupItem},
         input::{Input, apply_key_to_text},
         input_group::InputGroup,
-        tooltip::{Tooltip, TooltipTone},
+        tooltip::{AnchoredTooltipExt, Tooltip, TooltipTone},
     },
     icons::{self, Icon},
     theme::{Theme, layout, radius, sp as px, typography},
@@ -435,7 +435,6 @@ impl DesktopView {
                         .variant(ButtonVariant::Ghost)
                         .size(ButtonSize::Sm)
                         .full_width(true)
-                        .tooltip(Tooltip::text("折叠为窄版设备图标栏"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.sidebar_override = Some(false);
                             cx.notify();
@@ -551,8 +550,9 @@ impl DesktopView {
                                     }))
                             })
                             .when(!is_online, |el| el.cursor_default())
-                            .tooltip(
-                                Tooltip::state(device.name.clone(), status_text, tone).build(theme),
+                            .anchored_tooltip(
+                                Tooltip::state(device.name.clone(), status_text, tone),
+                                theme,
                             )
                             .flex()
                             .items_center()
@@ -584,7 +584,7 @@ impl DesktopView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .tooltip(Tooltip::text("展开左侧设备栏").build(theme))
+                            .anchored_tooltip(Tooltip::text("展开左侧设备栏"), theme)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.sidebar_override = Some(true);
                                 if this.last_breakpoint
@@ -1201,27 +1201,6 @@ impl DesktopView {
                                 .size(ButtonSize::Sm)
                                 .full_width(true)
                                 .disabled(!device.is_online)
-                                .tooltip(Tooltip::state(
-                                    if device.has_camera {
-                                        "设备麦克风混音"
-                                    } else {
-                                        "设备系统混音"
-                                    },
-                                    if !device.is_online {
-                                        "设备离线"
-                                    } else if in_mixer {
-                                        "已加入"
-                                    } else {
-                                        "未加入"
-                                    },
-                                    if !device.is_online {
-                                        TooltipTone::Danger
-                                    } else if in_mixer {
-                                        TooltipTone::Success
-                                    } else {
-                                        TooltipTone::Neutral
-                                    },
-                                ))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.ui.add_audio_source_by_id(&source_id_for_mix);
                                     cx.notify();
@@ -1245,23 +1224,6 @@ impl DesktopView {
                             .size(ButtonSize::Sm)
                             .full_width(true)
                             .disabled(!device.is_online && !is_pushing_audio)
-                            .tooltip(Tooltip::state(
-                                "推送声音",
-                                if is_pushing_audio {
-                                    "推流中"
-                                } else if !device.is_online {
-                                    "设备离线"
-                                } else {
-                                    "待机"
-                                },
-                                if is_pushing_audio {
-                                    TooltipTone::Success
-                                } else if !device.is_online {
-                                    TooltipTone::Danger
-                                } else {
-                                    TooltipTone::Neutral
-                                },
-                            ))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if this.audio.is_sending_to(&push_device_id) {
                                     this.audio.stop_sending_to(&push_device_id, &mut this.ui);

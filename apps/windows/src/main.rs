@@ -79,9 +79,35 @@ pub(crate) enum FaderTarget {
 #[derive(Clone, Debug)]
 pub(crate) struct ActiveFaderDrag {
     pub target: FaderTarget,
-    pub start_y: f32,
-    pub start_gain: u8,
-    pub track_height: f32,
+    pub travel_top: f32,
+    pub travel_height: f32,
+}
+
+impl ActiveFaderDrag {
+    fn gain_at_y(&self, y: f32) -> u8 {
+        (((self.travel_top + self.travel_height - y) / self.travel_height) * 150.0)
+            .round()
+            .clamp(0.0, 150.0) as u8
+    }
+}
+
+#[cfg(test)]
+mod fader_drag_tests {
+    use super::{ActiveFaderDrag, FaderTarget};
+
+    #[test]
+    fn pointer_position_maps_to_thumb_center_across_track_heights() {
+        for height in [76.0, 160.0, 520.0] {
+            let drag = ActiveFaderDrag {
+                target: FaderTarget::MasterBus,
+                travel_top: 100.0,
+                travel_height: height,
+            };
+            assert_eq!(drag.gain_at_y(100.0), 150);
+            assert_eq!(drag.gain_at_y(100.0 + height / 2.0), 75);
+            assert_eq!(drag.gain_at_y(100.0 + height), 0);
+        }
+    }
 }
 
 pub(crate) struct DesktopView {
@@ -955,13 +981,9 @@ impl DesktopView {
         cx.notify();
     }
 
-    fn handle_mouse_move(&mut self, event: &MouseMoveEvent) -> bool {
+    fn update_fader_drag(&mut self, y: f32) -> bool {
         if let Some(drag) = self.active_fader_drag.clone() {
-            let delta_y = drag.start_y - f32::from(event.position.y);
-            let gain_delta = (delta_y / drag.track_height.max(40.0)) * 150.0;
-            let next_gain = (f32::from(drag.start_gain) + gain_delta)
-                .round()
-                .clamp(0.0, 150.0) as u8;
+            let next_gain = drag.gain_at_y(y);
             match drag.target {
                 FaderTarget::Track(source_id) => {
                     if let Some(track) = self.ui.track_mut(&source_id) {
@@ -978,6 +1000,13 @@ impl DesktopView {
                     }
                 }
             }
+            return true;
+        }
+        false
+    }
+
+    fn handle_mouse_move(&mut self, event: &MouseMoveEvent) -> bool {
+        if self.update_fader_drag(f32::from(event.position.y)) {
             return true;
         }
         let Some(drag) = self.active_resize else {

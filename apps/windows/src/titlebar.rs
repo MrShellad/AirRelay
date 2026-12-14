@@ -243,19 +243,6 @@ impl DesktopView {
                                 ButtonVariant::Secondary
                             })
                             .size(ButtonSize::Sm)
-                            .tooltip(Tooltip::state(
-                                "参数检查器",
-                                if inspector_visible {
-                                    "已展开"
-                                } else {
-                                    "已收起"
-                                },
-                                if inspector_visible {
-                                    TooltipTone::Info
-                                } else {
-                                    TooltipTone::Neutral
-                                },
-                            ))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let next = !this.effective_inspector_visible();
                                 this.inspector_override = Some(next);

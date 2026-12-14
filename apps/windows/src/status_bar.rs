@@ -6,10 +6,7 @@ use relay_protocol::media::AudioCodec;
 
 use crate::{
     DesktopView,
-    components::{
-        button::{Button, ButtonSize, ButtonVariant},
-        tooltip::{Tooltip, TooltipTone},
-    },
+    components::button::{Button, ButtonSize, ButtonVariant},
     icons::{self, Icon},
     settings,
     theme::{Theme, layout, radius, sp as px, typography},
@@ -153,19 +150,6 @@ impl DesktopView {
                                 ButtonVariant::Ghost
                             })
                             .size(ButtonSize::Xs)
-                            .tooltip(Tooltip::state(
-                                "实时诊断",
-                                if self.ui.show_diagnostics_popover {
-                                    "已展开"
-                                } else {
-                                    "已收起"
-                                },
-                                if self.ui.show_diagnostics_popover {
-                                    TooltipTone::Info
-                                } else {
-                                    TooltipTone::Neutral
-                                },
-                            ))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.ui.show_diagnostics_popover =
                                     !this.ui.show_diagnostics_popover;

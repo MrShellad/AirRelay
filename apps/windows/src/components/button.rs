@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use crate::{
-    components::tooltip::{TOOLTIP_SHOW_DELAY, Tooltip},
+    components::tooltip::{AnchoredTooltipExt, Tooltip},
     icons::{self, Icon},
     theme::{Theme, radius, sp as px, typography},
 };
@@ -242,9 +242,7 @@ impl Button {
         }
 
         if let Some(tip) = self.tooltip {
-            el = el
-                .tooltip_show_delay(TOOLTIP_SHOW_DELAY)
-                .tooltip(tip.build(theme));
+            el = el.anchored_tooltip(tip, theme);
         }
 
         el

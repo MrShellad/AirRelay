@@ -3,9 +3,11 @@
 //! 2. Vertical ResizableHandle for adjusting mixer height
 //! 3. Lower OBS-style Multi-Track Audio Mixer + pinned Master Bus
 
+use std::{cell::Cell, rc::Rc};
+
 use gpui::{
-    Context, FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit, Rgba,
-    Role, ScrollEvent, div, img, prelude::*, relative,
+    Bounds, Context, FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit,
+    Pixels, Rgba, Role, ScrollEvent, canvas, div, img, prelude::*, relative,
 };
 
 use crate::{
@@ -14,7 +16,7 @@ use crate::{
         button::{Button, ButtonSize, ButtonVariant},
         button_group::{ButtonGroup, ButtonGroupItem},
         popover::{Popover, PopoverPlacement},
-        tooltip::{TOOLTIP_SHOW_DELAY, Tooltip, TooltipTone},
+        tooltip::{AnchoredTooltipExt, Tooltip, TooltipTone},
     },
     icons::{self, Icon},
     theme::{Theme, radius, sp as px, typography},
@@ -122,7 +124,7 @@ impl DesktopView {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .tooltip(Tooltip::text(pos.label()).build(theme))
+                            .anchored_tooltip(Tooltip::text(pos.label()), theme)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.ui.video_pip_position = pos;
                                 this.ui.show_pip_position_picker = false;
@@ -1800,8 +1802,7 @@ impl DesktopView {
         let id_mon = track.source_id.clone();
         let id_gain_drag = track.source_id.clone();
         let id_remove = track.source_id.clone();
-        let start_gain = track.gain;
-        let fader_track_h = (self.mixer_height.size_dp - 118.0).max(76.0);
+        let fader_bounds = Rc::new(Cell::new(None));
         let volume_ratio = if track.muted {
             0.0
         } else {
@@ -1949,8 +1950,7 @@ impl DesktopView {
                             .flex()
                             .justify_center()
                             .cursor_ns_resize()
-                            .tooltip_show_delay(TOOLTIP_SHOW_DELAY)
-                            .tooltip(
+                            .anchored_tooltip(
                                 Tooltip::state(
                                     track.device_name.clone(),
                                     if track.muted {
@@ -1963,9 +1963,10 @@ impl DesktopView {
                                     } else {
                                         TooltipTone::Info
                                     },
-                                )
-                                .build(theme),
+                                ),
+                                theme,
                             )
+                            .child(fader_bounds_probe(Rc::clone(&fader_bounds)))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -1976,12 +1977,13 @@ impl DesktopView {
                                         cx.notify();
                                         return;
                                     }
-                                    this.active_fader_drag = Some(ActiveFaderDrag {
-                                        target: FaderTarget::Track(id_gain_drag.clone()),
-                                        start_y: f32::from(event.position.y),
-                                        start_gain,
-                                        track_height: fader_track_h,
-                                    });
+                                    if let Some(bounds) = fader_bounds.get() {
+                                        this.active_fader_drag = Some(fader_drag(
+                                            FaderTarget::Track(id_gain_drag.clone()),
+                                            bounds,
+                                        ));
+                                        this.update_fader_drag(f32::from(event.position.y));
+                                    }
                                     cx.notify();
                                 }),
                             )
@@ -2110,7 +2112,11 @@ impl DesktopView {
                             .gap(px(2.0))
                             .child(
                                 Button::new(format!("track-mute-{}", track.source_id), "M")
-                                    .aria_label("静音此音轨")
+                                    .aria_label(if track.muted {
+                                        "取消此音轨静音"
+                                    } else {
+                                        "静音此音轨"
+                                    })
                                     .variant(if track.muted {
                                         ButtonVariant::Danger
                                     } else {
@@ -2118,19 +2124,11 @@ impl DesktopView {
                                     })
                                     .size(ButtonSize::Xs)
                                     .full_width(true)
-                                    .tooltip(Tooltip::state(
-                                        "音轨静音",
-                                        if track.muted {
-                                            "已静音"
-                                        } else {
-                                            "正常输出"
-                                        },
-                                        if track.muted {
-                                            TooltipTone::Danger
-                                        } else {
-                                            TooltipTone::Success
-                                        },
-                                    ))
+                                    .tooltip(Tooltip::text(if track.muted {
+                                        "取消静音"
+                                    } else {
+                                        "静音音轨"
+                                    }))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(t) = this.ui.track_mut(&id_mute) {
                                             t.muted = !t.muted;
@@ -2244,8 +2242,7 @@ impl DesktopView {
         let id_gain_drag = track.source_id.clone();
         let id_mute = track.source_id.clone();
         let id_remove = track.source_id.clone();
-        let start_gain = track.gain;
-        let fader_track_h = (self.mixer_height.size_dp - 118.0).max(76.0);
+        let fader_bounds = Rc::new(Cell::new(None));
 
         let card_bg = if track.muted {
             theme.surface_muted
@@ -2394,8 +2391,7 @@ impl DesktopView {
                             .flex()
                             .justify_center()
                             .cursor_ns_resize()
-                            .tooltip_show_delay(TOOLTIP_SHOW_DELAY)
-                            .tooltip(
+                            .anchored_tooltip(
                                 Tooltip::state(
                                     track.device_name.clone(),
                                     if track.muted {
@@ -2408,9 +2404,10 @@ impl DesktopView {
                                     } else {
                                         TooltipTone::Info
                                     },
-                                )
-                                .build(theme),
+                                ),
+                                theme,
                             )
+                            .child(fader_bounds_probe(Rc::clone(&fader_bounds)))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -2421,12 +2418,13 @@ impl DesktopView {
                                         cx.notify();
                                         return;
                                     }
-                                    this.active_fader_drag = Some(ActiveFaderDrag {
-                                        target: FaderTarget::Track(id_gain_drag.clone()),
-                                        start_y: f32::from(event.position.y),
-                                        start_gain,
-                                        track_height: fader_track_h,
-                                    });
+                                    if let Some(bounds) = fader_bounds.get() {
+                                        this.active_fader_drag = Some(fader_drag(
+                                            FaderTarget::Track(id_gain_drag.clone()),
+                                            bounds,
+                                        ));
+                                        this.update_fader_drag(f32::from(event.position.y));
+                                    }
                                     cx.notify();
                                 }),
                             )
@@ -2559,19 +2557,6 @@ impl DesktopView {
                             })
                             .size(ButtonSize::Xs)
                             .full_width(true)
-                            .tooltip(Tooltip::state(
-                                format!("{} 静音控制", track.device_name),
-                                if track.muted {
-                                    "已静音"
-                                } else {
-                                    "正常输出"
-                                },
-                                if track.muted {
-                                    TooltipTone::Danger
-                                } else {
-                                    TooltipTone::Success
-                                },
-                            ))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(t) = this.ui.track_mut(&id_mute) {
                                     t.muted = !t.muted;
@@ -2612,12 +2597,7 @@ impl DesktopView {
         let (master_l, master_r) = self.ui.master_levels();
         let master_peak = master_l.max(master_r);
         let active_count = self.ui.active_virtual_mic_track_count();
-        let start_gain = self.ui.master_bus.gain;
-        let fader_track_h = if self.ui.show_video_stage {
-            160.0
-        } else {
-            (self.mixer_height.size_dp - 118.0).max(76.0)
-        };
+        let fader_bounds = Rc::new(Cell::new(None));
         let master_ratio = if self.ui.master_bus.muted {
             0.0
         } else {
@@ -2757,8 +2737,7 @@ impl DesktopView {
                                     .flex()
                                     .justify_center()
                                     .cursor_ns_resize()
-                                    .tooltip_show_delay(TOOLTIP_SHOW_DELAY)
-                                    .tooltip(
+                                    .anchored_tooltip(
                                         Tooltip::state(
                                             "主总线增益",
                                             if self.ui.master_bus.muted {
@@ -2771,9 +2750,10 @@ impl DesktopView {
                                             } else {
                                                 TooltipTone::Success
                                             },
-                                        )
-                                        .build(theme),
+                                        ),
+                                        theme,
                                     )
+                                    .child(fader_bounds_probe(Rc::clone(&fader_bounds)))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -2784,12 +2764,13 @@ impl DesktopView {
                                                 cx.notify();
                                                 return;
                                             }
-                                            this.active_fader_drag = Some(ActiveFaderDrag {
-                                                target: FaderTarget::MasterBus,
-                                                start_y: f32::from(event.position.y),
-                                                start_gain,
-                                                track_height: fader_track_h,
-                                            });
+                                            if let Some(bounds) = fader_bounds.get() {
+                                                this.active_fader_drag = Some(fader_drag(
+                                                    FaderTarget::MasterBus,
+                                                    bounds,
+                                                ));
+                                                this.update_fader_drag(f32::from(event.position.y));
+                                            }
                                             cx.notify();
                                         }),
                                     )
@@ -2911,23 +2892,6 @@ impl DesktopView {
                                     })
                                     .size(ButtonSize::Xs)
                                     .full_width(true)
-                                    .tooltip(Tooltip::state(
-                                        "主总线输出",
-                                        if self.ui.master_bus.muted {
-                                            "总静音"
-                                        } else if self.ui.vmic_enabled {
-                                            "推流中"
-                                        } else {
-                                            "已关闭"
-                                        },
-                                        if self.ui.master_bus.muted {
-                                            TooltipTone::Danger
-                                        } else if self.ui.vmic_enabled {
-                                            TooltipTone::Success
-                                        } else {
-                                            TooltipTone::Neutral
-                                        },
-                                    ))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.ui.master_bus.muted = !this.ui.master_bus.muted;
                                         cx.notify();
@@ -3014,6 +2978,23 @@ fn slider_track(ratio: f32, theme: Theme) -> gpui::Div {
 /// and the fader travel track so `150`, `100`, `50`, and `0` align with the exact thumb center
 /// without clipping the 12 px console fader cap at the endpoints.
 const FADER_TRAVEL_INSET_PX: f32 = 8.0;
+
+fn fader_bounds_probe(bounds: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
+    canvas(
+        move |measured, _, _| bounds.set(Some(measured)),
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+fn fader_drag(target: FaderTarget, bounds: Bounds<Pixels>) -> ActiveFaderDrag {
+    ActiveFaderDrag {
+        target,
+        travel_top: bounds.top().as_f32() + FADER_TRAVEL_INSET_PX,
+        travel_height: (bounds.size.height.as_f32() - 2.0 * FADER_TRAVEL_INSET_PX).max(1.0),
+    }
+}
 
 /// Renders console-style vertical scale tick labels (`150`, `100`, `50`, `0`) with subtle
 /// intermediate calibration marks aligned to the exact proportional travel range of
@@ -3380,7 +3361,9 @@ fn route_filter_segment(
         .justify_center()
         .gap(px(4.0))
         .cursor_pointer()
-        .tooltip(Tooltip::text(tooltip_label).build(theme))
+        .when(text_label.is_none(), |button| {
+            button.anchored_tooltip(Tooltip::text(tooltip_label), theme)
+        })
         .on_click(on_click)
         .when_some(icon, |btn, ic| {
             btn.child(icons::render(
@@ -3458,7 +3441,7 @@ fn quick_output_port_icon(
         .justify_center()
         .gap(px(3.0))
         .cursor_pointer()
-        .tooltip(tooltip.build(theme))
+        .anchored_tooltip(tooltip, theme)
         .on_click(on_click)
         .on_mouse_down(MouseButton::Right, on_right_click)
         .child(icons::render(icon, 14.0, icon_color))
