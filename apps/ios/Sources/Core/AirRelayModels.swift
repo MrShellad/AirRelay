@@ -409,13 +409,19 @@ enum AudioOutputRoutePreference: String, CaseIterable, Identifiable {
 enum VideoSourceMode: String, CaseIterable, Identifiable {
     case camera
     case screenBroadcast
+    case systemAudioOnly
 
     var id: String { rawValue }
+
+    var usesReplayKitBroadcast: Bool {
+        self == .screenBroadcast || self == .systemAudioOnly
+    }
 
     var title: String {
         switch self {
         case .camera: return "摄像头采集"
-        case .screenBroadcast: return "屏幕录制推送"
+        case .screenBroadcast: return "屏幕录制"
+        case .systemAudioOnly: return "仅系统声音"
         }
     }
 
@@ -423,6 +429,7 @@ enum VideoSourceMode: String, CaseIterable, Identifiable {
         switch self {
         case .camera: return "摄像头"
         case .screenBroadcast: return "录屏"
+        case .systemAudioOnly: return "仅系统音"
         }
     }
 
@@ -430,6 +437,7 @@ enum VideoSourceMode: String, CaseIterable, Identifiable {
         switch self {
         case .camera: return "camera.fill"
         case .screenBroadcast: return "record.circle"
+        case .systemAudioOnly: return "hifispeaker.fill"
         }
     }
 }

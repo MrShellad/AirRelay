@@ -5,9 +5,15 @@ import SwiftUI
 /// Liquid Glass floating island tab bar and scroll-reactive minimization without any custom tab bar.
 struct ContentView: View {
     @ObservedObject var coordinator: AirRelayCoordinator
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
         rootTabView
+            .background(
+                SystemBroadcastTriggerHost(controller: coordinator.broadcastTriggerController)
+                    .frame(width: 1, height: 1)
+                    .allowsHitTesting(false)
+            )
             .onChange(of: coordinator.currentTab) { _ in
                 coordinator.notifyTabSelected()
             }
@@ -129,6 +135,9 @@ struct ContentView: View {
     ) -> some View {
         let streaming = coordinator.snapshot?.streaming ?? .empty
         let receiving = coordinator.snapshot?.receiving ?? .empty
+        let maxContentWidth: CGFloat = (horizontalSizeClass == .regular)
+            ? (tab == .video ? 1120 : 760)
+            : .infinity
 
         NavigationStack {
             ScrollView(.vertical, showsIndicators: false) {
@@ -138,7 +147,9 @@ struct ContentView: View {
                     }
                     content()
                 }
-                .padding(.horizontal, 16)
+                .frame(maxWidth: maxContentWidth)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, horizontalSizeClass == .regular ? 24 : 16)
                 .padding(.top, 8)
                 .padding(.bottom, 24)
             }

@@ -1,22 +1,35 @@
 import SwiftUI
 
-/// Tab 2: Video ("视频") — live camera preview + multi-lens/resolution/fps/bitrate/torch controls
-/// and ReplayKit screen broadcast controls with optional `.audioApp` system audio capture.
+/// Tab 2: Video ("视频") — adaptive iPhone/iPad landscape layout with live camera preview,
+/// multi-lens/resolution/fps/bitrate/torch controls, ReplayKit screen broadcast, and system-audio-only mode.
 struct VideoTabView: View {
     @ObservedObject var coordinator: AirRelayCoordinator
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
         VStack(spacing: 16) {
             sourceModePickerCard
 
             if coordinator.videoSourceMode == .camera {
-                cameraPreviewCard
-                cameraSettingsCard
+                if horizontalSizeClass == .regular {
+                    HStack(alignment: .top, spacing: 18) {
+                        cameraPreviewCard(previewHeight: 420)
+                            .frame(maxWidth: .infinity)
+                        VStack(spacing: 16) {
+                            cameraSettingsCard
+                            videoMasterToggleCard
+                        }
+                        .frame(width: 360)
+                    }
+                } else {
+                    cameraPreviewCard(previewHeight: 300)
+                    cameraSettingsCard
+                    videoMasterToggleCard
+                }
             } else {
-                screenBroadcastCard
+                replayKitBroadcastCard
+                videoMasterToggleCard
             }
-
-            videoMasterToggleCard
         }
         .onAppear {
             coordinator.setVideoTabVisible(true)
@@ -28,26 +41,24 @@ struct VideoTabView: View {
 
     private var sourceModePickerCard: some View {
         HIGCard(padding: 14) {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text("视频采集方式")
+                    Text("采集方式")
                         .font(.subheadline.weight(.medium))
                     Spacer()
                     HIGBadgePill(
-                        text: coordinator.videoTelemetry.active
-                            ? "推流中 · UDP \(coordinator.activeVideoPort)"
-                            : "H.264 硬件编码",
-                        foreground: coordinator.videoTelemetry.active ? Color.green : Color.cyan,
-                        background: (coordinator.videoTelemetry.active ? Color.green : Color.cyan).opacity(0.15)
+                        text: sourceHeaderBadgeText,
+                        foreground: isActiveCaptureRunning ? Color.green : Color.cyan,
+                        background: (isActiveCaptureRunning ? Color.green : Color.cyan).opacity(0.15)
                     )
                 }
 
-                Picker("视频采集方式", selection: Binding(
+                Picker("采集方式", selection: Binding(
                     get: { coordinator.videoSourceMode },
                     set: { coordinator.updateVideoSourceMode($0) }
                 )) {
                     ForEach(VideoSourceMode.allCases) { mode in
-                        Text(mode.title).tag(mode)
+                        Text(mode.shortTitle).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -55,7 +66,31 @@ struct VideoTabView: View {
         }
     }
 
-    private var cameraPreviewCard: some View {
+    private var isActiveCaptureRunning: Bool {
+        if coordinator.videoSourceMode == .systemAudioOnly {
+            return coordinator.isSessionActive && coordinator.videoEnabled && coordinator.isBroadcastReceiving
+        }
+        return coordinator.videoTelemetry.active
+    }
+
+    private var sourceHeaderBadgeText: String {
+        switch coordinator.videoSourceMode {
+        case .camera:
+            return coordinator.videoTelemetry.active
+                ? "推流中 · UDP \(coordinator.activeVideoPort)"
+                : "H.264 硬件编码"
+        case .screenBroadcast:
+            return coordinator.isBroadcastReceiving
+                ? "录屏推送中 · UDP \(coordinator.activeVideoPort)"
+                : "ReplayKit 录屏"
+        case .systemAudioOnly:
+            return coordinator.isBroadcastReceiving
+                ? "系统声音推送中 · 48kHz"
+                : "仅采集系统声音"
+        }
+    }
+
+    private func cameraPreviewCard(previewHeight: CGFloat) -> some View {
         HIGCard(padding: 12) {
             ZStack {
                 if coordinator.cameraPermission == .denied {
@@ -77,12 +112,12 @@ struct VideoTabView: View {
                         .controlSize(.small)
                     }
                     .padding(24)
-                    .frame(maxWidth: .infinity, minHeight: 240)
+                    .frame(maxWidth: .infinity, minHeight: previewHeight)
                     .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 } else {
-                    CameraPreviewView(session: coordinator.cameraCapture.captureSession)
+                    CameraPreviewView(cameraService: coordinator.cameraCapture)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 300)
+                        .frame(height: previewHeight)
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .overlay(alignment: .topLeading) {
                             HStack(spacing: 6) {
@@ -259,80 +294,107 @@ struct VideoTabView: View {
         }
     }
 
-    private var screenBroadcastCard: some View {
+    private var replayKitBroadcastCard: some View {
         let tel = coordinator.videoTelemetry
+        let isAudioOnly = coordinator.videoSourceMode == .systemAudioOnly
         return HIGCard {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 12) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .fill(coordinator.isBroadcastReceiving ? Color.red.opacity(0.18) : Color.accentColor.opacity(0.16))
-                        Image(systemName: coordinator.isBroadcastReceiving ? "record.circle.fill" : "rectangle.inset.filled.and.person.filled")
+                        Image(systemName: isAudioOnly ? "hifispeaker.fill" : (coordinator.isBroadcastReceiving ? "record.circle.fill" : "rectangle.inset.filled.and.person.filled"))
                             .font(.system(size: 20, weight: .semibold))
                             .foregroundStyle(coordinator.isBroadcastReceiving ? Color.red : Color.accentColor)
                     }
                     .frame(width: 44, height: 44)
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(coordinator.isBroadcastReceiving ? "屏幕录制广播运行中" : "iOS 系统录屏推送")
-                            .font(.headline)
+                    VStack(alignment: .leading, spacing: 5) {
                         Text(
-                            coordinator.isBroadcastReceiving
-                                ? "\(tel.resolutionLabel) · \(tel.fps) fps · \(AudioBitratePreset.formatMeasuredBitrate(tel.bitrateBps))"
-                                : "通过 ReplayKit 广播扩展实时推送整机画面与系统音频"
+                            isAudioOnly
+                                ? (coordinator.isBroadcastReceiving ? "系统声音采集中" : "仅采集系统声音")
+                                : (coordinator.isBroadcastReceiving ? "屏幕录制广播运行中" : "屏幕录制推送")
                         )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineSpacing(3)
+                        .font(.headline)
+
+                        Text(replayKitCardSubtitle(telemetry: tel, isAudioOnly: isAudioOnly))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineSpacing(3)
                     }
-                }
-
-                HIGCardDivider()
-
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("启动 / 停止系统屏幕广播")
-                            .font(.subheadline.weight(.medium))
-                        Text(
-                            SystemBroadcastPicker.isExtensionInstalled
-                                ? "点击右侧按钮呼出系统录屏面板，选择「AirRelay 录屏串流」并开启主串流。"
-                                : "当前安装包未包含录屏扩展（若用侧载工具移除了 App Extension，请重新保留扩展签名）。"
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineSpacing(3)
-                    }
-                    Spacer()
-
-                    SystemBroadcastPicker(tintColor: .white)
-                        .frame(width: 46, height: 46)
-                        .background(
-                            coordinator.isBroadcastReceiving ? Color.red : Color.accentColor,
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        )
                 }
 
                 HIGCardDivider()
 
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 12) {
-                        Text("录屏时同时采集手机系统声音")
+                    HStack(spacing: 10) {
+                        Text("自动弹出权限 & 自动停播")
                             .font(.subheadline.weight(.medium))
                         Spacer()
-                        Toggle("", isOn: Binding(
-                            get: { coordinator.broadcastSystemAudioEnabled },
-                            set: { coordinator.updateBroadcastSystemAudioEnabled($0) }
-                        ))
-                        .labelsHidden()
-                        .tint(.green)
+                        if coordinator.isSessionActive && coordinator.videoEnabled && !coordinator.isBroadcastReceiving {
+                            Button("重新弹出权限") {
+                                coordinator.triggerSystemBroadcastSheet()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color(.tertiarySystemFill), in: Capsule())
+                        }
                     }
-                    Text("将 ReplayKit 捕获的整机 App 音频（.audioApp）直接送入主音频通道发往电脑。")
+
+                    Text(
+                        SystemBroadcastPicker.isExtensionInstalled
+                            ? "点击下方「开始串流」或开启采集开关时会自动弹出系统录屏权限确认；关闭采集或停止串流时会自动结束系统录屏广播。"
+                            : "当前安装包未包含录屏扩展（若用侧载工具移除了 App Extension，请保留扩展重新签名）。"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(3)
+                }
+
+                if !isAudioOnly {
+                    HIGCardDivider()
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 12) {
+                            Text("录屏时同时采集手机系统声音")
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            Toggle("", isOn: Binding(
+                                get: { coordinator.broadcastSystemAudioEnabled },
+                                set: { coordinator.updateBroadcastSystemAudioEnabled($0) }
+                            ))
+                            .labelsHidden()
+                            .tint(.green)
+                        }
+                        Text("将 ReplayKit 捕获的整机 App 音频（.audioApp）直接送入主音频通道发往电脑。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineSpacing(3)
+                    }
+                } else if coordinator.micEnabled {
+                    HIGCardDivider()
+                    Text("提示：当前同时开启了无线麦克风；若希望电脑端仅收到本机 App 系统声音，请在「串流」页关闭无线麦克风开关。")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.orange)
                         .lineSpacing(3)
                 }
             }
         }
+    }
+
+    private func replayKitCardSubtitle(telemetry: VideoStreamTelemetry, isAudioOnly: Bool) -> String {
+        if isAudioOnly {
+            if coordinator.isBroadcastReceiving {
+                return "正在将本机 App 声音（48kHz .audioApp）推流至电脑，已跳过视频编码以降低耗电"
+            }
+            return "通过 ReplayKit 仅采集本机 App 声音并跳过视频 H.264 编码，无额外视频带宽占用"
+        }
+        if coordinator.isBroadcastReceiving {
+            return "\(telemetry.resolutionLabel) · \(telemetry.fps) fps · \(AudioBitratePreset.formatMeasuredBitrate(telemetry.bitrateBps))"
+        }
+        return "通过 ReplayKit 实时推送整机画面与可选系统音频"
     }
 
     private var videoMasterToggleCard: some View {
@@ -340,12 +402,12 @@ struct VideoTabView: View {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("启用视频采集推流")
+                        Text(coordinator.videoSourceMode == .systemAudioOnly ? "启用系统声音采集" : "启用视频采集推流")
                             .font(.headline)
                         Text(
                             coordinator.videoEnabled
-                                ? (coordinator.isSessionActive ? "已随主串流同步运行" : "已启用，点击下方开始串流后推流")
-                                : "开启后将随主串流开关同步推送视频画面"
+                                ? (coordinator.isSessionActive ? "已随主串流同步运行，关闭即自动停止" : "已启用，点击下方开始串流后生效")
+                                : "开启后将随主串流开关同步采集推流"
                         )
                         .font(.caption)
                         .foregroundStyle(.secondary)

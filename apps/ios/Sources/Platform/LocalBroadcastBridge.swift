@@ -1,13 +1,19 @@
+import CoreFoundation
 import Foundation
 import Network
 
-/// Localhost UDP IPC bridge receiving pre-encoded H.264 screen frames (`b"BV"`) and
-/// 48 kHz stereo `.audioApp` PCM packets (`b"BA"`) from the `AirRelayBroadcast` ReplayKit Extension.
+/// Localhost UDP IPC bridge receiving pre-encoded H.264 screen frames (`b"BV"`),
+/// 48 kHz stereo `.audioApp` PCM packets (`b"BA"`), and heartbeats (`b"BH"`) from the
+/// `AirRelayBroadcast` ReplayKit Extension.
 ///
-/// Using loopback UDP (`127.0.0.1:48921`) requires zero paid App Group entitlements, so screen
-/// broadcast works cleanly even on unsigned / sideloaded builds.
+/// Also sends cross-process Darwin notifications + UDP control replies to toggle audio-only
+/// mode and terminate the system screen broadcast automatically when capture/streaming stops.
 final class LocalBroadcastBridge {
     static let loopbackPort: UInt16 = 48_921
+
+    static let darwinStopName = "com.airrelay.ios.broadcast.stop" as CFString
+    static let darwinAudioOnlyOnName = "com.airrelay.ios.broadcast.audio_only.on" as CFString
+    static let darwinAudioOnlyOffName = "com.airrelay.ios.broadcast.audio_only.off" as CFString
 
     private let bridgeQueue = DispatchQueue(
         label: "com.airrelay.ios.broadcast-bridge",
@@ -17,27 +23,53 @@ final class LocalBroadcastBridge {
     private var listener: NWListener?
     private var connections: [NWConnection] = []
     private var lastActivityTime: CFAbsoluteTime = 0
+    private var forwardVideoFlag = true
     private var forwardSystemAudioFlag = false
+    private var audioOnlyModeFlag = false
     private var isStarted = false
 
     var onVideoChunk: ((UInt32, UInt16, UInt16, UInt64, UInt16, UInt16, UInt8, Data) -> Void)?
     var onSystemAudioSamples: ((UnsafePointer<Float>, Int) -> Void)?
 
-    func setForwardSystemAudio(_ enabled: Bool) {
-        stateLock.lock()
-        forwardSystemAudioFlag = enabled
-        stateLock.unlock()
-    }
-
     var isBroadcastReceiving: Bool {
         stateLock.lock()
-        let active = (CFAbsoluteTimeGetCurrent() - lastActivityTime) < 1.8
+        let active = (CFAbsoluteTimeGetCurrent() - lastActivityTime) < 2.2
         stateLock.unlock()
         return active
     }
 
     deinit {
-        stop()
+        stop(stopRemoteBroadcast: false)
+    }
+
+    func setCaptureModes(forwardVideo: Bool, forwardSystemAudio: Bool, audioOnlyExtension: Bool) {
+        stateLock.lock()
+        forwardVideoFlag = forwardVideo
+        forwardSystemAudioFlag = forwardSystemAudio
+        audioOnlyModeFlag = audioOnlyExtension
+        stateLock.unlock()
+
+        Self.postDarwinNotification(audioOnlyExtension ? Self.darwinAudioOnlyOnName : Self.darwinAudioOnlyOffName)
+        let cmd = Data(audioOnlyExtension ? [0x41, 0x4F, 0x31] : [0x41, 0x4F, 0x30]) // "AO1" / "AO0"
+        bridgeQueue.async { [weak self] in
+            guard let self else { return }
+            for conn in self.connections {
+                conn.send(content: cmd, completion: .idempotent)
+            }
+        }
+    }
+
+    /// Signals the ReplayKit `AirRelayBroadcast` extension to stop immediately via both
+    /// cross-process Darwin notification and active loopback UDP control packet.
+    func requestStopSystemBroadcast() {
+        Self.postDarwinNotification(Self.darwinStopName)
+        let stopCmd = Data([0x53, 0x54, 0x4F, 0x50]) // "STOP"
+        bridgeQueue.async { [weak self] in
+            guard let self else { return }
+            for conn in self.connections {
+                conn.send(content: stopCmd, completion: .idempotent)
+            }
+        }
     }
 
     func start() {
@@ -55,7 +87,10 @@ final class LocalBroadcastBridge {
         }
     }
 
-    func stop() {
+    func stop(stopRemoteBroadcast: Bool = false) {
+        if stopRemoteBroadcast {
+            requestStopSystemBroadcast()
+        }
         bridgeQueue.async { [weak self] in
             guard let self else { return }
             self.isStarted = false
@@ -79,6 +114,14 @@ final class LocalBroadcastBridge {
             }
         }
         conn.start(queue: bridgeQueue)
+
+        // Immediately sync current audio-only flag to the newly connected broadcast extension.
+        stateLock.lock()
+        let audioOnly = audioOnlyModeFlag
+        stateLock.unlock()
+        let cmd = Data(audioOnly ? [0x41, 0x4F, 0x31] : [0x41, 0x4F, 0x30])
+        conn.send(content: cmd, completion: .idempotent)
+
         receiveLoop(on: conn)
     }
 
@@ -97,13 +140,21 @@ final class LocalBroadcastBridge {
     private func handleDatagram(_ data: Data) {
         stateLock.lock()
         lastActivityTime = CFAbsoluteTimeGetCurrent()
+        let shouldForwardVideo = forwardVideoFlag
+        let shouldForwardAudio = forwardSystemAudioFlag
         stateLock.unlock()
 
         let b0 = data[data.startIndex]
         let b1 = data[data.startIndex + 1]
 
+        // 'B''H' — heartbeat from broadcast extension
+        if b0 == 0x42, b1 == 0x48 {
+            return
+        }
+
         // 'B''V' — 20-byte header + Annex-B H.264 chunk payload
         if b0 == 0x42, b1 == 0x56, data.count > 20 {
+            guard shouldForwardVideo else { return }
             let width = readU16BE(data, offset: 2)
             let height = readU16BE(data, offset: 4)
             let flags = data[data.startIndex + 6]
@@ -127,10 +178,7 @@ final class LocalBroadcastBridge {
 
         // 'B''A' — interleaved 48 kHz stereo Float32 system audio samples
         if b0 == 0x42, b1 == 0x41, data.count >= 6 {
-            stateLock.lock()
-            let shouldForward = forwardSystemAudioFlag
-            stateLock.unlock()
-            guard shouldForward else { return }
+            guard shouldForwardAudio else { return }
             let audioBytes = data.count - 2
             let sampleCount = audioBytes / MemoryLayout<Float>.size
             guard sampleCount > 0 else { return }
@@ -140,6 +188,11 @@ final class LocalBroadcastBridge {
                 onSystemAudioSamples?(floatPtr, sampleCount)
             }
         }
+    }
+
+    private static func postDarwinNotification(_ name: CFString) {
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        CFNotificationCenterPostNotification(center, CFNotificationName(name), nil, nil, true)
     }
 
     private func readU16BE(_ data: Data, offset: Int) -> UInt16 {

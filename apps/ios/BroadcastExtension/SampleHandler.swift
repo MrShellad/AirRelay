@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreFoundation
 import CoreMedia
 import CoreVideo
 import Foundation
@@ -12,11 +13,34 @@ private final class BroadcastEncoderBox {
     var height: Int = 1280
 }
 
+private let darwinStopNotificationName = "com.airrelay.ios.broadcast.stop" as CFString
+private let darwinAudioOnlyOnName = "com.airrelay.ios.broadcast.audio_only.on" as CFString
+private let darwinAudioOnlyOffName = "com.airrelay.ios.broadcast.audio_only.off" as CFString
+
+private func darwinBroadcastCallback(
+    center: CFNotificationCenter?,
+    observer: UnsafeMutableRawPointer?,
+    name: CFNotificationName?,
+    object: UnsafeRawPointer?,
+    userInfo: CFDictionary?
+) {
+    guard let observer, let name else { return }
+    let handler = Unmanaged<SampleHandler>.fromOpaque(observer).takeUnretainedValue()
+    let rawName = name.rawValue as String
+    if rawName == (darwinStopNotificationName as String) {
+        handler.handleRemoteStopRequest()
+    } else if rawName == (darwinAudioOnlyOnName as String) {
+        handler.setAudioOnlyMode(true)
+    } else if rawName == (darwinAudioOnlyOffName as String) {
+        handler.setAudioOnlyMode(false)
+    }
+}
+
 /// Lightweight ReplayKit Broadcast Upload Extension (`< 50 MB` memory budget).
 ///
-/// Hardware-encodes screen video to H.264 Annex-B via `VideoToolbox` and forwards both
-/// video chunks (`b"BV"`) and `.audioApp` PCM (`b"BA"`) over localhost UDP (`127.0.0.1:48921`)
-/// to the main AirRelay app — requiring zero paid App Group entitlements.
+/// Supports both full screen video + `.audioApp` streaming AND ultra-low-overhead audio-only
+/// mode (skipping VideoToolbox completely), plus automatic termination via Darwin notification
+/// when the main AirRelay app stops capture or stops streaming.
 final class SampleHandler: RPBroadcastSampleHandler {
     private static let loopbackPort: UInt16 = 48_921
     private static let maxChunkPayload: Int = 1_100
@@ -27,17 +51,20 @@ final class SampleHandler: RPBroadcastSampleHandler {
         qos: .userInitiated
     )
     private var connection: NWConnection?
+    private var heartbeatTimer: DispatchSourceTimer?
     private var vtSession: VTCompressionSession?
     private var encoderBox: BroadcastEncoderBox?
     private var encodedWidth: Int = 0
     private var encodedHeight: Int = 0
     private var frameCounter: UInt32 = 0
-    private var epochTime: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
+    private var audioOnlyMode = false
+    private var isStopping = false
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
+        registerDarwinObservers()
         workQueue.async { [weak self] in
             guard let self else { return }
-            self.epochTime = CFAbsoluteTimeGetCurrent()
+            self.isStopping = false
             self.frameCounter = 0
             if let port = NWEndpoint.Port(rawValue: Self.loopbackPort) {
                 let conn = NWConnection(
@@ -47,23 +74,58 @@ final class SampleHandler: RPBroadcastSampleHandler {
                 )
                 conn.start(queue: self.workQueue)
                 self.connection = conn
+                self.startControlReceiveLoop(on: conn)
+                self.startHeartbeatTimerLocked()
             }
         }
     }
 
     override func broadcastPaused() {
-        // ReplayKit stops delivering frames automatically while paused.
+        // ReplayKit pauses sample delivery automatically.
     }
 
     override func broadcastResumed() {
-        // Next frame will resume encoding cleanly.
+        // Sample delivery resumes automatically.
     }
 
     override func broadcastFinished() {
+        unregisterDarwinObservers()
         workQueue.sync {
+            heartbeatTimer?.cancel()
+            heartbeatTimer = nil
             teardownEncoderLocked()
             connection?.cancel()
             connection = nil
+        }
+    }
+
+    func setAudioOnlyMode(_ enabled: Bool) {
+        workQueue.async { [weak self] in
+            guard let self else { return }
+            self.audioOnlyMode = enabled
+            if enabled {
+                self.teardownEncoderLocked()
+            }
+        }
+    }
+
+    func handleRemoteStopRequest() {
+        workQueue.async { [weak self] in
+            guard let self, !self.isStopping else { return }
+            self.isStopping = true
+            self.heartbeatTimer?.cancel()
+            self.heartbeatTimer = nil
+            self.teardownEncoderLocked()
+            DispatchQueue.main.async {
+                let error = NSError(
+                    domain: "com.airrelay.ios.broadcast",
+                    code: 0,
+                    userInfo: [
+                        NSLocalizedFailureReasonErrorKey: "AirRelay 已停止采集，屏幕广播已自动结束"
+                    ]
+                )
+                self.finishBroadcastWithError(error)
+            }
         }
     }
 
@@ -76,12 +138,14 @@ final class SampleHandler: RPBroadcastSampleHandler {
             guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
             let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
             workQueue.async { [weak self] in
-                self?.encodeVideoFrameLocked(pixelBuffer: pixelBuffer, pts: pts)
+                guard let self, !self.audioOnlyMode, !self.isStopping else { return }
+                self.encodeVideoFrameLocked(pixelBuffer: pixelBuffer, pts: pts)
             }
         case .audioApp:
             if let pcmData = Self.extractStereoFloat32(from: sampleBuffer) {
                 workQueue.async { [weak self] in
-                    self?.sendSystemAudioLocked(pcmData)
+                    guard let self, !self.isStopping else { return }
+                    self.sendSystemAudioLocked(pcmData)
                 }
             }
         case .audioMic:
@@ -90,6 +154,73 @@ final class SampleHandler: RPBroadcastSampleHandler {
         @unknown default:
             break
         }
+    }
+
+    private func registerDarwinObservers() {
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        let observer = Unmanaged.passUnretained(self).toOpaque()
+        CFNotificationCenterAddObserver(
+            center,
+            observer,
+            darwinBroadcastCallback,
+            darwinStopNotificationName,
+            nil,
+            .deliverImmediately
+        )
+        CFNotificationCenterAddObserver(
+            center,
+            observer,
+            darwinBroadcastCallback,
+            darwinAudioOnlyOnName,
+            nil,
+            .deliverImmediately
+        )
+        CFNotificationCenterAddObserver(
+            center,
+            observer,
+            darwinBroadcastCallback,
+            darwinAudioOnlyOffName,
+            nil,
+            .deliverImmediately
+        )
+    }
+
+    private func unregisterDarwinObservers() {
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        let observer = Unmanaged.passUnretained(self).toOpaque()
+        CFNotificationCenterRemoveEveryObserver(center, observer)
+    }
+
+    private func startControlReceiveLoop(on conn: NWConnection) {
+        conn.receiveMessage { [weak self] data, _, _, error in
+            guard let self, !self.isStopping else { return }
+            if let data, let text = String(data: data, encoding: .utf8) {
+                if text == "STOP" {
+                    self.handleRemoteStopRequest()
+                    return
+                } else if text == "AO1" {
+                    self.audioOnlyMode = true
+                    self.teardownEncoderLocked()
+                } else if text == "AO0" {
+                    self.audioOnlyMode = false
+                }
+            }
+            if error == nil {
+                self.startControlReceiveLoop(on: conn)
+            }
+        }
+    }
+
+    private func startHeartbeatTimerLocked() {
+        heartbeatTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: workQueue)
+        timer.schedule(deadline: .now(), repeating: .milliseconds(800))
+        timer.setEventHandler { [weak self] in
+            guard let self, !self.isStopping, let conn = self.connection else { return }
+            conn.send(content: Data([0x42, 0x48]), completion: .idempotent) // "BH"
+        }
+        timer.resume()
+        heartbeatTimer = timer
     }
 
     private func encodeVideoFrameLocked(pixelBuffer: CVPixelBuffer, pts: CMTime) {
@@ -208,7 +339,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
     private func sendSystemAudioLocked(_ stereoFloatData: Data) {
         guard let conn = connection, !stereoFloatData.isEmpty else { return }
-        let maxBytesPerPacket = 960 // 120 stereo frames = 2.5 ms at 48 kHz
+        let maxBytesPerPacket = 960
         var offset = 0
         while offset < stereoFloatData.count {
             let end = min(offset + maxBytesPerPacket, stereoFloatData.count)
@@ -263,7 +394,6 @@ final class SampleHandler: RPBroadcastSampleHandler {
         let isNonInterleaved = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
         let bits = Int(asbd.mBitsPerChannel)
 
-        // ReplayKit typically delivers 16-bit big-endian interleaved LPCM at 44.1/48 kHz.
         if !isFloat && bits == 16 && !isNonInterleaved {
             let sampleCount = totalLength / 2
             let frameCount = sampleCount / channels

@@ -118,6 +118,7 @@ final class AirRelayCoordinator: ObservableObject {
     private let audioPlayback: AudioReceivePlaybackPort = AudioPlaybackService()
     private let interruptionMonitor = AudioInterruptionMonitor()
     let cameraCapture = CameraCaptureService()
+    let broadcastTriggerController = SystemBroadcastTriggerController()
     private let videoEncoder = VideoHardwareEncoder()
     private let videoSender = VideoUdpSender()
     private let broadcastBridge = LocalBroadcastBridge()
@@ -278,8 +279,15 @@ final class AirRelayCoordinator: ObservableObject {
         guard isSessionActive && !isPausedByInterruption else { return false }
         let hasActiveAudioTx = isMicCapturing || testToneEnabled
         let hasActiveAudioRx = playbackEnabled && (snapshot?.receiving.active == true)
-        let hasActiveVideoTx = isVideoStreaming && (videoSourceMode == .camera || isBroadcastReceiving)
-        return !hasActiveAudioTx && !hasActiveAudioRx && !hasActiveVideoTx
+        let hasActiveVideoOrBroadcast = isVideoStreaming && (videoSourceMode == .camera || isBroadcastReceiving)
+        return !hasActiveAudioTx && !hasActiveAudioRx && !hasActiveVideoOrBroadcast
+    }
+
+    var wantsBroadcastSystemAudio: Bool {
+        videoEnabled && (
+            videoSourceMode == .systemAudioOnly
+            || (videoSourceMode == .screenBroadcast && broadcastSystemAudioEnabled)
+        )
     }
 
     var formattedIdleCountdown: String? {
@@ -317,12 +325,39 @@ final class AirRelayCoordinator: ObservableObject {
     }
 
     private func syncBroadcastAudioForwardingFlag() {
-        let shouldForward = isSessionActive
+        let forwardVideo = isSessionActive
             && !isPausedByInterruption
+            && isVideoStreaming
             && videoEnabled
             && videoSourceMode == .screenBroadcast
-            && broadcastSystemAudioEnabled
-        broadcastBridge.setForwardSystemAudio(shouldForward)
+        let forwardAudio = isSessionActive
+            && !isPausedByInterruption
+            && wantsBroadcastSystemAudio
+            && !isMicCapturing
+        let audioOnlyExt = videoSourceMode == .systemAudioOnly
+        broadcastBridge.setCaptureModes(
+            forwardVideo: forwardVideo,
+            forwardSystemAudio: forwardAudio,
+            audioOnlyExtension: audioOnlyExt
+        )
+    }
+
+    /// Ensures the Rust outbound audio transport is running whenever either hardware mic OR
+    /// ReplayKit `.audioApp` system audio needs to stream to the paired PC.
+    private func syncOutboundAudioTransportIfNeeded(targetId: String?) {
+        guard let bridge else { return }
+        let needAudioTransport = isSessionActive
+            && !isPausedByInterruption
+            && (micEnabled || wantsBroadcastSystemAudio)
+        if needAudioTransport {
+            if snapshot?.streaming.active != true, let targetId {
+                try? bridge.startMicStream(deviceId: targetId)
+            }
+        } else {
+            if snapshot?.streaming.active == true {
+                bridge.stopMicStream()
+            }
+        }
     }
 
     var playbackGainDbText: String {
@@ -1260,6 +1295,7 @@ final class AirRelayCoordinator: ObservableObject {
         broadcastSystemAudioEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: DefaultsKey.broadcastSystemAudio)
         syncBroadcastAudioForwardingFlag()
+        syncOutboundAudioTransportIfNeeded(targetId: selectedTargetDevice?.deviceId)
         appendLog(enabled ? "录屏同时采集系统声音已开启" : "录屏同时采集系统声音已关闭")
     }
 
@@ -1303,16 +1339,24 @@ final class AirRelayCoordinator: ObservableObject {
         }
     }
 
+    func triggerSystemBroadcastSheet() {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            self.broadcastTriggerController.triggerBroadcastSheet()
+        }
+    }
+
     private func startVideoChannel(to deviceId: String) {
         guard let target = snapshot?.pairedDevices.first(where: { $0.deviceId == deviceId }),
               let (host, servicePort) = Self.parseHostAndPort(target.address) else {
-            bannerError = "无法解析目标设备的局域网视频地址"
+            bannerError = "无法解析目标设备的局域网地址"
             return
         }
         let localId = snapshot?.localDeviceId ?? "ios-unknown"
 
         switch videoSourceMode {
         case .camera:
+            broadcastBridge.stop(stopRemoteBroadcast: true)
             Task {
                 let granted = await ensureCameraPermission()
                 guard isSessionActive && !isPausedByInterruption && videoEnabled && videoSourceMode == .camera else {
@@ -1321,9 +1365,6 @@ final class AirRelayCoordinator: ObservableObject {
                 guard granted else {
                     bannerError = "未获得相机权限，请在“设置 → 隐私与安全性 → 相机”中允许 AirRelay"
                     appendLog("相机权限未授权，无法开始摄像头串流", isWarning: true)
-                    if !micEnabled && !playbackEnabled {
-                        stopStreamingSession()
-                    }
                     return
                 }
                 let dims = videoResolution.dimensions
@@ -1349,12 +1390,16 @@ final class AirRelayCoordinator: ObservableObject {
                 )
                 cameraCapture.setStreamingFrames(true)
                 isVideoStreaming = true
+                syncOutboundAudioTransportIfNeeded(targetId: deviceId)
                 let vPort = VideoUdpSender.videoPort(forServicePort: servicePort)
                 appendLog("摄像头 H.264 串流已启动 → \(host):\(vPort) (\(videoResolution.label) \(videoFps.label))")
             }
 
         case .screenBroadcast:
             cameraCapture.setStreamingFrames(false)
+            if !isVideoTabVisible {
+                cameraCapture.stopPreview()
+            }
             videoEncoder.stop()
             videoSender.start(
                 targetHost: host,
@@ -1364,22 +1409,48 @@ final class AirRelayCoordinator: ObservableObject {
             )
             broadcastBridge.start()
             isVideoStreaming = true
+            syncOutboundAudioTransportIfNeeded(targetId: deviceId)
             syncBroadcastAudioForwardingFlag()
+            if !isBroadcastReceiving {
+                triggerSystemBroadcastSheet()
+            }
             let vPort = VideoUdpSender.videoPort(forServicePort: servicePort)
-            appendLog("录屏中继已就绪 → \(host):\(vPort)，请在「视频」页点击系统录屏按钮开始广播")
+            appendLog("已弹出系统录屏权限并启动录屏中继 → \(host):\(vPort)")
+
+        case .systemAudioOnly:
+            cameraCapture.setStreamingFrames(false)
+            if !isVideoTabVisible {
+                cameraCapture.stopPreview()
+            }
+            videoEncoder.stop()
+            videoSender.stop()
+            broadcastBridge.start()
+            isVideoStreaming = true
+            syncOutboundAudioTransportIfNeeded(targetId: deviceId)
+            syncBroadcastAudioForwardingFlag()
+            if !isBroadcastReceiving {
+                triggerSystemBroadcastSheet()
+            }
+            appendLog("已弹出系统录屏权限以仅采集系统声音（已跳过视频编码）")
         }
     }
 
     private func stopVideoChannelOnly() {
+        let shouldStopBroadcast = isVideoStreaming || isBroadcastReceiving
         isVideoStreaming = false
-        broadcastBridge.setForwardSystemAudio(false)
+        broadcastBridge.setCaptureModes(
+            forwardVideo: false,
+            forwardSystemAudio: false,
+            audioOnlyExtension: false
+        )
         cameraCapture.setStreamingFrames(false)
         videoEncoder.stop()
         videoSender.stop()
-        broadcastBridge.stop()
+        broadcastBridge.stop(stopRemoteBroadcast: shouldStopBroadcast)
         if !isVideoTabVisible {
             cameraCapture.stopPreview()
         }
+        syncOutboundAudioTransportIfNeeded(targetId: selectedTargetDevice?.deviceId)
         videoTelemetry = .idle
         isBroadcastReceiving = false
     }
@@ -1638,6 +1709,7 @@ final class AirRelayCoordinator: ObservableObject {
                 bridge.pushInterleavedAudio(samples: samplesPtr, sampleCount: sampleCount)
             }
             isMicCapturing = true
+            syncBroadcastAudioForwardingFlag()
             reconcilePlaybackSessionProfileIfNeeded()
             refreshActiveOutputRoute()
             let mode = encryptedTransport ? "QUIC 加密" : "局域网 UDP 直连"
@@ -1663,7 +1735,8 @@ final class AirRelayCoordinator: ObservableObject {
         micCapture.stop(deactivateSession: !audioPlayback.isRunning)
         isMicCapturing = false
         captureDiagnostics = .idle
-        bridge?.stopMicStream()
+        syncBroadcastAudioForwardingFlag()
+        syncOutboundAudioTransportIfNeeded(targetId: selectedTargetDevice?.deviceId)
         reconcilePlaybackSessionProfileIfNeeded()
         refreshActiveOutputRoute()
         pollTick()
