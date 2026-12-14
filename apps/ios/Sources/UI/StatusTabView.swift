@@ -283,30 +283,49 @@ struct DiagnosticsView: View {
     private var eventLogSection: some View {
         VStack(spacing: 8) {
             HIGSectionHeader("实时事件诊断日志") {
-                Button("清空") {
-                    coordinator.clearEventLogs()
+                if coordinator.diagnosticLoggingEnabled {
+                    Button("清空") {
+                        coordinator.clearEventLogs()
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color.accentColor)
                 }
-                .font(.caption.weight(.medium))
-                .foregroundStyle(Color.accentColor)
             }
 
             HIGCard(padding: 14) {
-                if coordinator.eventLogs.isEmpty {
-                    Text("暂无事件日志")
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                } else {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(coordinator.eventLogs.prefix(20)) { entry in
-                            HStack(alignment: .top, spacing: 8) {
-                                Text(entry.timestamp)
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(entry.isWarning ? Color.orange : Color.cyan)
-                                Text(entry.message)
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(entry.isWarning ? Color.orange : Color.secondary)
-                                    .lineSpacing(3)
-                                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 12) {
+                        Text("记录诊断日志")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { coordinator.diagnosticLoggingEnabled },
+                            set: { coordinator.updateDiagnosticLoggingEnabled($0) }
+                        ))
+                        .labelsHidden()
+                        .tint(.green)
+                    }
+
+                    if coordinator.diagnosticLoggingEnabled {
+                        HIGCardDivider()
+                        if coordinator.eventLogs.isEmpty {
+                            Text("暂无事件日志")
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                        } else {
+                            VStack(alignment: .leading, spacing: 10) {
+                                ForEach(coordinator.eventLogs.prefix(20)) { entry in
+                                    HStack(alignment: .top, spacing: 8) {
+                                        Text(entry.timestamp)
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(entry.isWarning ? Color.orange : Color.cyan)
+                                        Text(entry.message)
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(entry.isWarning ? Color.orange : Color.secondary)
+                                            .lineSpacing(3)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
                             }
                         }
                     }

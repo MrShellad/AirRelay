@@ -1,6 +1,8 @@
 import SwiftUI
 
-/// Tab 2: Devices ("设备") — locked target PC, paired devices, Bonjour LAN scan, and inline manual pairing.
+/// Tab 3: Devices ("设备") — remote service management only (paired remote services,
+/// per-service routing enablement for future multi-service support, Bonjour discovery, manual pairing).
+/// Local streaming behaviors (start/stop session, mic, video, PC playback) live strictly in StreamTabView.
 struct DevicesTabView: View {
     @ObservedObject var coordinator: AirRelayCoordinator
     @State private var showManualForm = false
@@ -12,172 +14,114 @@ struct DevicesTabView: View {
         let unpaired = (coordinator.snapshot?.discoveredPeers ?? []).filter { !$0.isPaired }
 
         VStack(spacing: 18) {
-            if let target = coordinator.selectedTargetDevice {
-                activeTargetSection(target: target)
-            }
-
-            pairedListSection(paired: paired)
+            pairedServicesSection(paired: paired)
             discoveredListSection(unpaired: unpaired)
             manualPairingSection
         }
     }
 
-    private func activeTargetSection(target: IosPairedDevice) -> some View {
-        let isSessionRunningForTarget = coordinator.isSessionActive
-            && coordinator.selectedTargetDevice?.deviceId == target.deviceId
-        return VStack(spacing: 10) {
-            HIGSectionHeader("当前串流目标") {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(target.online ? Color.green : Color.orange)
-                        .frame(width: 6, height: 6)
-                    Text(target.online ? "在线设备" : "已配对（离线）")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(target.online ? Color.green : Color.orange)
+    private func pairedServicesSection(paired: [IosPairedDevice]) -> some View {
+        let enabledCount = coordinator.enabledRemoteServices.count
+        return VStack(spacing: 8) {
+            HIGSectionHeader("已配对远端服务") {
+                if !paired.isEmpty {
+                    HIGBadgePill(
+                        text: "已启用 \(enabledCount)/\(paired.count)",
+                        foreground: enabledCount > 0 ? Color.accentColor : Color.secondary,
+                        background: (enabledCount > 0 ? Color.accentColor : Color.secondary).opacity(0.15)
+                    )
                 }
             }
-
-            HIGCard {
-                VStack(alignment: .leading, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 10) {
-                            DeviceKindIconView(
-                                kind: target.resolvedDeviceKind,
-                                boxSize: 36,
-                                iconSize: 18,
-                                cornerRadius: 10,
-                                foreground: Color.accentColor,
-                                background: Color.accentColor.opacity(0.16)
-                            )
-
-                            Text(target.displayName)
-                                .font(.headline)
-                                .lineLimit(1)
-
-                            Spacer()
-
-                            Button("取消配对") {
-                                coordinator.revokePairing(deviceId: target.deviceId)
-                            }
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.red)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Color.red.opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        }
-
-                        Text("\(target.resolvedDeviceKind.displayLabel) · \(target.address) · \(target.transportBadge)")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .padding(.leading, 46)
-                    }
-
-                    HIGCardDivider()
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("开启实时串流")
-                                .font(.subheadline.weight(.medium))
-                            Spacer()
-                            Toggle("", isOn: Binding(
-                                get: { isSessionRunningForTarget },
-                                set: { wantStart in
-                                    if wantStart {
-                                        coordinator.startStreamingSession(to: target.deviceId)
-                                    } else {
-                                        coordinator.stopStreamingSession()
-                                    }
-                                }
-                            ))
-                            .labelsHidden()
-                            .tint(.green)
-                        }
-                        Text("总开关：控制与该设备之间的麦克风发送与接收电脑音频会话")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineSpacing(3)
-                    }
-
-                    HIGCardDivider()
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("接收电脑音频")
-                                .font(.subheadline.weight(.medium))
-                            Spacer()
-                            Toggle("", isOn: Binding(
-                                get: { coordinator.playbackEnabled },
-                                set: { coordinator.updatePlaybackEnabled($0) }
-                            ))
-                            .labelsHidden()
-                            .tint(.green)
-                        }
-                        Text("开启串流后将电脑端音频实时转发至本机扬声器或耳机播放")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineSpacing(3)
-                    }
-                }
-            }
-        }
-    }
-
-    private func pairedListSection(paired: [IosPairedDevice]) -> some View {
-        VStack(spacing: 8) {
-            HIGSectionHeader("已配对电脑")
 
             HIGCard(padding: 0) {
                 if paired.isEmpty {
-                    Text("暂无已配对电脑。先在下方局域网列表中点击设备，或展开手动输入 IP 与端口完成 6 位数字配对。")
+                    Text("暂无已配对远端服务。请在下方局域网列表中点击设备，或展开手动输入 IP 与端口完成 6 位数字配对。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .padding(16)
                 } else {
                     VStack(spacing: 0) {
                         ForEach(Array(paired.enumerated()), id: \.element.id) { index, device in
-                            let isSelected = coordinator.selectedTargetDevice?.deviceId == device.deviceId
-                            Button {
-                                coordinator.selectTargetDevice(device.deviceId)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    HStack(spacing: 10) {
-                                        DeviceKindIconView(
-                                            kind: device.resolvedDeviceKind,
-                                            boxSize: 32,
-                                            iconSize: 16,
-                                            cornerRadius: 9,
-                                            foreground: isSelected ? Color.accentColor : Color.secondary,
-                                            background: isSelected ? Color.accentColor.opacity(0.16) : Color(.tertiarySystemFill)
-                                        )
+                            let isEnabled = coordinator.isRemoteServiceEnabled(device.deviceId)
+                            let isPrimary = coordinator.selectedTargetDevice?.deviceId == device.deviceId
 
-                                        Circle()
-                                            .fill(device.online ? Color.green : Color.secondary.opacity(0.4))
-                                            .frame(width: 7, height: 7)
+                            VStack(alignment: .leading, spacing: 12) {
+                                HStack(spacing: 10) {
+                                    DeviceKindIconView(
+                                        kind: device.resolvedDeviceKind,
+                                        boxSize: 34,
+                                        iconSize: 17,
+                                        cornerRadius: 9,
+                                        foreground: isEnabled ? Color.accentColor : Color.secondary,
+                                        background: isEnabled ? Color.accentColor.opacity(0.16) : Color(.tertiarySystemFill)
+                                    )
 
-                                        Text(device.displayName)
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(.primary)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Circle()
+                                                .fill(device.online ? Color.green : Color.secondary.opacity(0.45))
+                                                .frame(width: 7, height: 7)
+                                            Text(device.displayName)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                        }
+
+                                        Text("\(device.resolvedDeviceKind.displayLabel) · \(device.address) · \(device.transportBadge)")
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(.secondary)
                                             .lineLimit(1)
+                                    }
 
-                                        Spacer()
+                                    Spacer(minLength: 8)
 
+                                    Toggle("", isOn: Binding(
+                                        get: { isEnabled },
+                                        set: { coordinator.setRemoteServiceEnabled(device.deviceId, enabled: $0) }
+                                    ))
+                                    .labelsHidden()
+                                    .tint(.green)
+                                }
+
+                                HStack(spacing: 8) {
+                                    if isPrimary {
                                         HIGBadgePill(
-                                            text: isSelected ? "当前目标" : "设为目标",
-                                            foreground: isSelected ? Color.accentColor : Color.secondary,
-                                            background: isSelected ? Color.accentColor.opacity(0.15) : Color(.tertiarySystemFill)
+                                            text: "主远端服务",
+                                            foreground: Color.accentColor,
+                                            background: Color.accentColor.opacity(0.15)
+                                        )
+                                    } else if isEnabled {
+                                        Button("设为主服务") {
+                                            coordinator.selectTargetDevice(device.deviceId)
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                    } else {
+                                        HIGBadgePill(
+                                            text: "未启用",
+                                            foreground: .secondary,
+                                            background: Color(.tertiarySystemFill)
                                         )
                                     }
 
-                                    Text("\(device.resolvedDeviceKind.displayLabel) · \(device.address) · \(device.transportBadge)")
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                        .padding(.leading, 42)
+                                    Spacer()
+
+                                    Button("取消配对") {
+                                        coordinator.revokePairing(deviceId: device.deviceId)
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.red)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Color.red.opacity(0.14), in: Capsule())
                                 }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 14)
-                                .contentShape(Rectangle())
+                                .padding(.leading, 44)
                             }
-                            .buttonStyle(.plain)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 14)
 
                             if index < paired.count - 1 {
                                 HIGCardDivider().padding(.leading, 16)

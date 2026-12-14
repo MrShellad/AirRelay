@@ -6,6 +6,7 @@ import SwiftUI
 struct ContentView: View {
     @ObservedObject var coordinator: AirRelayCoordinator
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         rootTabView
@@ -16,6 +17,9 @@ struct ContentView: View {
             )
             .onChange(of: coordinator.currentTab) { _ in
                 coordinator.notifyTabSelected()
+            }
+            .onChange(of: scenePhase) { newPhase in
+                coordinator.handleScenePhaseChanged(newPhase)
             }
             .preferredColorScheme(coordinator.preferredColorScheme)
             .sheet(item: Binding(
@@ -154,12 +158,33 @@ struct ContentView: View {
                 .padding(.bottom, 24)
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if tab == .stream {
+                    StreamPrimaryActionButton(coordinator: coordinator)
+                        .frame(maxWidth: maxContentWidth)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, horizontalSizeClass == .regular ? 24 : 16)
+                        .padding(.top, 10)
+                        .padding(.bottom, 10)
+                        .background(
+                            LinearGradient(
+                                colors: [
+                                    Color(.systemGroupedBackground).opacity(0),
+                                    Color(.systemGroupedBackground).opacity(0.92),
+                                    Color(.systemGroupedBackground)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                }
+            }
             .refreshable {
                 coordinator.refreshDiscovery()
                 coordinator.refreshInputDevices(configureSessionIfNeeded: false)
             }
             .navigationTitle(tab.title)
-            .navigationBarTitleDisplayMode(.large)
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {

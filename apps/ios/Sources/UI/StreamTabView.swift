@@ -4,6 +4,7 @@ import SwiftUI
 /// PC-to-iPhone receive playback card, and master stream switch.
 struct StreamTabView: View {
     @ObservedObject var coordinator: AirRelayCoordinator
+    @State private var showRemoteRoutingSheet = false
 
     var body: some View {
         let streaming = coordinator.snapshot?.streaming ?? .empty
@@ -24,7 +25,9 @@ struct StreamTabView: View {
             videoCaptureCard
             pcAudioReceiveCard(receiving: receiving)
             pipelineSummaryStrip(streaming: streaming)
-            primaryStreamButton
+        }
+        .sheet(isPresented: $showRemoteRoutingSheet) {
+            RemoteRoutingSheetView(coordinator: coordinator)
         }
     }
 
@@ -111,8 +114,12 @@ struct StreamTabView: View {
     }
 
     private var targetSummaryCard: some View {
-        Button {
-            coordinator.currentTab = .devices
+        let sendTargets = coordinator.sendTargetDevices
+        let receiveSources = coordinator.receiveSourceDevices
+        let hasAnyRoute = !sendTargets.isEmpty || !receiveSources.isEmpty
+
+        return Button {
+            showRemoteRoutingSheet = true
         } label: {
             HIGCard(padding: 16) {
                 VStack(alignment: .leading, spacing: 10) {
@@ -126,15 +133,15 @@ struct StreamTabView: View {
                             background: Color.accentColor.opacity(0.16)
                         )
 
-                        Text("当前串流目标")
+                        Text("发送与接收对象")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
 
                         Spacer()
 
-                        HStack(spacing: 2) {
-                            Text(coordinator.selectedTargetDevice == nil ? "去配对" : "切换")
-                            Image(systemName: "chevron.right")
+                        HStack(spacing: 4) {
+                            Text(hasAnyRoute ? "选择" : "去选择")
+                            Image(systemName: "chevron.up.chevron.down")
                                 .font(.system(size: 10, weight: .bold))
                         }
                         .font(.caption.weight(.semibold))
@@ -144,19 +151,40 @@ struct StreamTabView: View {
                         .background(Color(.tertiarySystemFill), in: Capsule())
                     }
 
-                    if let target = coordinator.selectedTargetDevice {
-                        HStack(spacing: 6) {
+                    if let target = coordinator.selectedTargetDevice, hasAnyRoute {
+                        HStack(spacing: 8) {
                             Circle()
                                 .fill(target.online ? Color.green : Color.secondary.opacity(0.5))
                                 .frame(width: 7, height: 7)
-                            Text("\(target.displayName) · \(target.address)")
-                                .font(.subheadline.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
+                            Text(
+                                coordinator.enabledRemoteServices.count > 1
+                                    ? "\(target.displayName) 等 \(coordinator.enabledRemoteServices.count) 台"
+                                    : "\(target.displayName) · \(target.address)"
+                            )
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+
+                            Spacer(minLength: 4)
+
+                            if !sendTargets.isEmpty {
+                                HIGBadgePill(
+                                    text: "发 \(sendTargets.count)",
+                                    foreground: Color.accentColor,
+                                    background: Color.accentColor.opacity(0.15)
+                                )
+                            }
+                            if !receiveSources.isEmpty {
+                                HIGBadgePill(
+                                    text: "收 \(receiveSources.count)",
+                                    foreground: Color.cyan,
+                                    background: Color.cyan.opacity(0.15)
+                                )
+                            }
                         }
                         .padding(.leading, 34)
                     } else {
-                        Text("尚未配对目标设备，点击前往「设备」页完成配对")
+                        Text("点击选择需要发送或接收的已配对设备")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .lineSpacing(3)
@@ -581,8 +609,14 @@ struct StreamTabView: View {
         }
         .buttonStyle(.plain)
     }
+}
 
-    private var primaryStreamButton: some View {
+/// Fixed bottom Start/Stop streaming action button mounted via `.safeAreaInset(edge: .bottom)`
+/// on the Stream tab so expanding/collapsing cards never shift the primary control.
+struct StreamPrimaryActionButton: View {
+    @ObservedObject var coordinator: AirRelayCoordinator
+
+    var body: some View {
         Button {
             coordinator.toggleMainStreaming()
         } label: {
@@ -607,6 +641,5 @@ struct StreamTabView: View {
             )
         }
         .buttonStyle(.plain)
-        .padding(.top, 6)
     }
 }

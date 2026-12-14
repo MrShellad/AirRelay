@@ -200,7 +200,7 @@ impl Theme {
     pub fn lanlink_dark() -> Self {
         Self {
             canvas: rgba(0x080a0fa8),
-            chrome: rgba(0x0d1118c8),
+            chrome: rgba(0x090d14eb),
             surface_base: rgba(0x121824cc),
             surface_raised: rgba(0x202b3fe8),
             surface_control: rgba(0x2c3b55eb),
@@ -247,7 +247,7 @@ impl Theme {
     pub fn midnight_slate() -> Self {
         Self {
             canvas: rgba(0x060b16b8),
-            chrome: rgba(0x0a1324d4),
+            chrome: rgba(0x070e1ceb),
             surface_base: rgba(0x0f1b30d9),
             surface_raised: rgba(0x1b2e4feb),
             surface_control: rgba(0x263f6aef),
@@ -267,7 +267,7 @@ impl Theme {
     pub fn studio_light() -> Self {
         Self {
             canvas: rgba(0xdce3edf2),
-            chrome: rgba(0xe6ebf4f5),
+            chrome: rgba(0xf8fafdff),
             surface_base: rgba(0xedf1f7fa),
             surface_raised: rgba(0xffffffff),
             surface_control: rgba(0xe8eef6ff),

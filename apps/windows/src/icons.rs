@@ -19,8 +19,13 @@ pub enum Icon {
     WifiHigh,
     QrCode,
     Minimize,
+    MinimizeBold,
     Maximize,
+    MaximizeBold,
+    Restore,
+    RestoreBold,
     Close,
+    CloseBold,
     MusicNotes,
     Globe,
     MonitorPlay,
@@ -28,6 +33,7 @@ pub enum Icon {
     SlidersHorizontal,
     Gear,
     PushPin,
+    PushPinFill,
     HiResBadge,
 }
 
@@ -79,8 +85,13 @@ fn svg_bytes(icon: Icon) -> &'static [u8] {
         Icon::WifiHigh => include_bytes!("../assets/phosphor/regular/wifi-high.svg"),
         Icon::QrCode => include_bytes!("../assets/phosphor/regular/qr-code.svg"),
         Icon::Minimize => include_bytes!("../assets/phosphor/regular/minus.svg"),
+        Icon::MinimizeBold => include_bytes!("../assets/phosphor/bold/minus-bold.svg"),
         Icon::Maximize => include_bytes!("../assets/phosphor/regular/square.svg"),
+        Icon::MaximizeBold => include_bytes!("../assets/phosphor/bold/square-bold.svg"),
+        Icon::Restore => include_bytes!("../assets/phosphor/regular/copy.svg"),
+        Icon::RestoreBold => include_bytes!("../assets/phosphor/bold/copy-bold.svg"),
         Icon::Close => include_bytes!("../assets/phosphor/regular/x.svg"),
+        Icon::CloseBold => include_bytes!("../assets/phosphor/bold/x-bold.svg"),
         Icon::MusicNotes => include_bytes!("../assets/phosphor/regular/music-notes.svg"),
         Icon::Globe => include_bytes!("../assets/phosphor/regular/globe.svg"),
         Icon::MonitorPlay => include_bytes!("../assets/phosphor/regular/monitor-play.svg"),
@@ -90,6 +101,7 @@ fn svg_bytes(icon: Icon) -> &'static [u8] {
         }
         Icon::Gear => include_bytes!("../assets/phosphor/regular/gear.svg"),
         Icon::PushPin => include_bytes!("../assets/phosphor/regular/push-pin.svg"),
+        Icon::PushPinFill => include_bytes!("../assets/phosphor/fill/push-pin-fill.svg"),
         Icon::HiResBadge => include_bytes!("../assets/badges/hires.svg"),
     }
 }

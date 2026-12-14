@@ -20,7 +20,7 @@ use crate::{
     view_model::LayoutBreakpoint,
 };
 
-const TITLEBAR_CENTER_MIN_WIDTH: f32 = 1200.0;
+const TITLEBAR_CENTER_BRAND_MIN_WIDTH: f32 = 1040.0;
 
 pub(crate) fn app_logo_png_bytes() -> &'static [u8] {
     include_bytes!(concat!(env!("OUT_DIR"), "/logo.png"))
@@ -46,7 +46,7 @@ impl DesktopView {
         inspector_visible: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let show_center_info = viewport_width >= TITLEBAR_CENTER_MIN_WIDTH;
+        let center_brand = viewport_width >= TITLEBAR_CENTER_BRAND_MIN_WIDTH;
         let manual_input_focused =
             self.ui.focused_input_id.as_deref() == Some("manual-address-input");
 
@@ -112,67 +112,66 @@ impl DesktopView {
                     ),
             );
 
-        let (lan_status_text, lan_status_color, lan_status_bg) =
-            if self.ui.discovery_error.is_some() {
-                ("局域网发现受限", theme.rose_400, theme.rose_tint_bg)
-            } else if self.ui.is_scanning {
-                ("正在扫描局域网", theme.cyan_400, theme.cyan_tint_bg)
-            } else if self.ui.local_ip_text.is_some() {
-                ("局域网发现就绪", theme.emerald_400, theme.emerald_tint_bg)
-            } else {
-                ("未检测到局域网", theme.amber_400, theme.surface_raised)
-            };
-        let local_ip_display = self
-            .ui
-            .local_ip_text
-            .clone()
-            .unwrap_or_else(|| "未获取".into());
-        let local_port_display = self.ui.local_port.to_string();
+        let is_maximized = self.window_maximized;
+        let hovered_ctrl = self.hovered_window_control;
 
-        div()
-            .id("top-toolbar")
-            .h(px(layout::TOOLBAR_HEIGHT))
-            .px_4()
-            .bg(theme.chrome)
-            .flex()
-            .items_center()
-            .gap_3()
-            // Left: Draggable brand mark + AirRelay + version pill
-            .child(
-                div()
-                    .h_full()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .window_control_area(WindowControlArea::Drag)
-                    .child(img(app_logo_image()).size(px(28.0)))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_size(px(typography::BASE))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(theme.text_white)
-                                    .child("AirRelay"),
-                            )
-                            .child(
+        let brand_cluster = |show_version: bool| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2p5()
+                .child(img(app_logo_image()).size(px(24.0)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(typography::BASE))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme.text_white)
+                                .child("AirRelay"),
+                        )
+                        .when(show_version, |row| {
+                            row.child(
                                 div()
                                     .px_2()
                                     .py(px(2.0))
                                     .rounded(px(radius::FULL))
-                                    .bg(theme.surface_raised)
+                                    .bg(theme.surface_control)
                                     .text_size(px(typography::XXS))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text_muted)
+                                    .text_color(theme.text_secondary)
                                     .child("Pro v0.1.0"),
-                            ),
-                    ),
-            )
-            // Compact-mode sidebar toggle
+                            )
+                        }),
+                )
+        };
+
+        div()
+            .id("top-toolbar")
+            .relative()
+            .h(px(layout::TOOLBAR_HEIGHT))
+            .pl_4()
+            .pr_2()
+            .bg(theme.chrome)
+            .flex()
+            .items_center()
+            .gap_2()
+            // Centered brand layer (pure visual layer beneath interactive slots; drag region stays on the flex spacer so buttons remain clickable)
+            .when(center_brand, |bar| {
+                bar.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(brand_cluster(true)),
+                )
+            })
+            // Left: Compact-mode sidebar toggle (+ left-aligned brand fallback on narrow windows)
             .when(breakpoint == LayoutBreakpoint::Compact, |view| {
                 view.child(
                     div().flex_shrink_0().child(
@@ -202,88 +201,25 @@ impl DesktopView {
                     ),
                 )
             })
-            // Left flexible drag spacer
+            .when(!center_brand, |view| {
+                view.child(
+                    div()
+                        .h_full()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .window_control_area(WindowControlArea::Drag)
+                        .child(brand_cluster(false)),
+                )
+            })
+            // Flexible drag spacer between left controls and right toolbar actions
             .child(
                 div()
                     .h_full()
                     .flex_1()
-                    .min_w(px(8.0))
+                    .min_w(px(12.0))
                     .window_control_area(WindowControlArea::Drag),
             )
-            // Center: LAN status & IP:Port capsule (auto-hidden when window width is insufficient)
-            .when(show_center_info, |bar| {
-                bar.child(
-                    div()
-                        .flex_shrink_0()
-                        .p(px(4.0))
-                        .rounded(px(radius::FULL))
-                        .bg(theme.surface_base)
-                        .window_control_area(WindowControlArea::Drag)
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_size(px(typography::XS))
-                        .child(
-                            div()
-                                .px_3()
-                                .py(px(4.0))
-                                .rounded(px(radius::FULL))
-                                .bg(lan_status_bg)
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .text_color(lan_status_color)
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(
-                                    div()
-                                        .size(px(7.0))
-                                        .rounded(px(radius::FULL))
-                                        .bg(lan_status_color),
-                                )
-                                .child(lan_status_text),
-                        )
-                        .child(
-                            div()
-                                .px_3()
-                                .py(px(4.0))
-                                .rounded(px(radius::FULL))
-                                .bg(theme.surface_raised)
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .font_family(typography::FONT_MONO)
-                                .text_color(theme.text_secondary)
-                                .child("本机 IP:")
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(theme.text_white)
-                                        .child(local_ip_display),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .px_3()
-                                .py(px(4.0))
-                                .rounded(px(radius::FULL))
-                                .bg(theme.surface_raised)
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .font_family(typography::FONT_MONO)
-                                .text_color(theme.text_muted)
-                                .child("端口:")
-                                .child(div().text_color(theme.cyan_400).child(local_port_display)),
-                        ),
-                )
-                .child(
-                    div()
-                        .h_full()
-                        .flex_1()
-                        .min_w(px(8.0))
-                        .window_control_area(WindowControlArea::Drag),
-                )
-            })
             // Right: Interactive toolbar actions + always-visible native Windows control areas
             .child(
                 div()
@@ -357,7 +293,11 @@ impl DesktopView {
                     .child(
                         Button::icon_only(
                             "pin-window-button",
-                            Icon::PushPin,
+                            if self.ui.is_pinned {
+                                Icon::PushPinFill
+                            } else {
+                                Icon::PushPin
+                            },
                             if self.ui.is_pinned {
                                 "取消窗口置顶"
                             } else {
@@ -431,43 +371,87 @@ impl DesktopView {
                                 "minimize-window",
                                 "最小化窗口",
                                 Icon::Minimize,
+                                Icon::MinimizeBold,
+                                14.0,
+                                15.0,
+                                hovered_ctrl == Some("minimize-window"),
                                 WindowControlArea::Min,
-                                theme.surface_hover,
+                                theme.text_white,
                                 theme,
                                 |window| window.minimize_window(),
+                                cx,
                             ))
                             .child(window_control_button(
                                 "maximize-window",
-                                "最大化或还原窗口",
-                                Icon::Maximize,
+                                if is_maximized {
+                                    "还原窗口"
+                                } else {
+                                    "最大化窗口"
+                                },
+                                if is_maximized {
+                                    Icon::Restore
+                                } else {
+                                    Icon::Maximize
+                                },
+                                if is_maximized {
+                                    Icon::RestoreBold
+                                } else {
+                                    Icon::MaximizeBold
+                                },
+                                if is_maximized { 14.0 } else { 13.0 },
+                                if is_maximized { 15.0 } else { 14.5 },
+                                hovered_ctrl == Some("maximize-window"),
                                 WindowControlArea::Max,
-                                theme.surface_hover,
+                                theme.blue_400,
                                 theme,
                                 |window| window.zoom_window(),
+                                cx,
                             ))
                             .child(window_control_button(
                                 "close-window",
                                 "关闭窗口",
                                 Icon::Close,
+                                Icon::CloseBold,
+                                14.0,
+                                15.5,
+                                hovered_ctrl == Some("close-window"),
                                 WindowControlArea::Close,
                                 theme.rose_500,
                                 theme,
                                 |window| window.remove_window(),
+                                cx,
                             )),
                     ),
             )
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "explicit stateless window control builder"
+)]
 fn window_control_button(
     id: &'static str,
     label: &'static str,
-    icon: Icon,
+    idle_icon: Icon,
+    hover_icon: Icon,
+    idle_size: f32,
+    hover_size: f32,
+    hovered: bool,
     control_area: WindowControlArea,
-    hover_bg: gpui::Rgba,
+    hover_color: gpui::Rgba,
     theme: Theme,
     keyboard_action: fn(&mut gpui::Window),
+    cx: &mut Context<DesktopView>,
 ) -> gpui::Stateful<gpui::Div> {
+    let icon = if hovered { hover_icon } else { idle_icon };
+    let size = if hovered { hover_size } else { idle_size };
+    let color = if hovered {
+        hover_color
+    } else {
+        theme.text_secondary
+    };
+
     div()
         .id(id)
         .role(Role::Button)
@@ -476,18 +460,29 @@ fn window_control_button(
         .tab_stop(true)
         .size(px(layout::ICON_BUTTON_SIZE))
         .rounded(px(radius::LG))
-        .bg(theme.chrome)
-        .hover(move |style| style.bg(hover_bg))
         .focus_visible(move |style| style.bg(theme.focus_surface))
         .window_control_area(control_area)
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
+        .on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
+            let next = if *is_hovered {
+                Some(id)
+            } else if this.hovered_window_control == Some(id) {
+                None
+            } else {
+                this.hovered_window_control
+            };
+            if this.hovered_window_control != next {
+                this.hovered_window_control = next;
+                cx.notify();
+            }
+        }))
         .on_key_down(move |event: &gpui::KeyDownEvent, window, _| {
             if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                 keyboard_action(window);
             }
         })
-        .child(icons::render(icon, 14.0, theme.text_secondary))
+        .child(icons::render(icon, size, color))
 }

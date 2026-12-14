@@ -8,14 +8,27 @@ import Foundation
 /// 2. Resolve peer IPv4 addresses, ports, and TXT records passively through `mDNSResponder`
 ///    without requiring the restricted Apple Multicast Networking entitlement.
 final class BonjourDiscoveryService: NSObject {
+    private struct PublishConfig {
+        let serviceType: String
+        let serviceName: String
+        let port: UInt16
+        let txtRecords: [String: String]
+    }
+
     var onPeerResolved: ((String, UInt16, [String: String]) -> Void)?
     var onPeerRemoved: ((String) -> Void)?
     var onPublishStateChanged: ((Bool, String?) -> Void)?
+    var onBrowseError: ((Int, String) -> Void)?
 
     private var advertiser: NetService?
     private var browser: NetServiceBrowser?
     private var resolvingServices: [NetService] = []
     private var serviceNameToDeviceId: [String: String] = [:]
+    private var activeServiceType: String?
+    private var activePublishConfig: PublishConfig?
+    private var isBrowsingPaused = false
+    private var needsRepublishOnResume = false
+    private var pendingResumeWorkItem: DispatchWorkItem?
 
     func start(
         serviceType: String,
@@ -26,41 +39,78 @@ final class BonjourDiscoveryService: NSObject {
         stop()
 
         let normalizedType = serviceType.hasSuffix(".") ? serviceType : "\(serviceType)."
-
-        let publisher = NetService(
-            domain: "local.",
-            type: normalizedType,
-            name: serviceName,
-            port: Int32(port)
+        let config = PublishConfig(
+            serviceType: normalizedType,
+            serviceName: serviceName,
+            port: port,
+            txtRecords: txtRecords
         )
-        publisher.delegate = self
-        var txtDataMap: [String: Data] = [:]
-        for (key, value) in txtRecords {
-            txtDataMap[key] = Data(value.utf8)
-        }
-        publisher.setTXTRecord(NetService.data(fromTXTRecord: txtDataMap))
-        publisher.publish()
-        self.advertiser = publisher
+        activeServiceType = normalizedType
+        activePublishConfig = config
+        isBrowsingPaused = false
+        needsRepublishOnResume = false
 
-        let browser = NetServiceBrowser()
-        browser.delegate = self
-        browser.searchForServices(ofType: normalizedType, inDomain: "local.")
-        self.browser = browser
+        startPublisher(with: config)
+        startBrowser(serviceType: normalizedType)
     }
 
     func refreshBrowse(serviceType: String) {
         let normalizedType = serviceType.hasSuffix(".") ? serviceType : "\(serviceType)."
+        activeServiceType = normalizedType
+        guard !isBrowsingPaused else { return }
+
+        pendingResumeWorkItem?.cancel()
+        pendingResumeWorkItem = nil
+        startBrowser(serviceType: normalizedType)
+    }
+
+    /// Pauses active Bonjour scanning when the app moves to background so iOS does not
+    /// trigger `-72000` policy-denied errors while backgrounded.
+    func pauseBrowsing(markRepublishNeeded: Bool = false) {
+        if markRepublishNeeded {
+            needsRepublishOnResume = true
+        }
+        pendingResumeWorkItem?.cancel()
+        pendingResumeWorkItem = nil
+        guard !isBrowsingPaused else { return }
+        isBrowsingPaused = true
+
         browser?.stop()
+        browser = nil
         resolvingServices.forEach { $0.stop() }
         resolvingServices.removeAll()
+    }
 
-        let nextBrowser = NetServiceBrowser()
-        nextBrowser.delegate = self
-        nextBrowser.searchForServices(ofType: normalizedType, inDomain: "local.")
-        self.browser = nextBrowser
+    /// Resumes active Bonjour scanning after returning to foreground.
+    func resumeBrowsing() {
+        guard isBrowsingPaused else { return }
+        isBrowsingPaused = false
+        pendingResumeWorkItem?.cancel()
+
+        // Slight delay lets iOS lift background local-network suspension before browsing restarts.
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self, !self.isBrowsingPaused else { return }
+            self.pendingResumeWorkItem = nil
+            if self.needsRepublishOnResume, let config = self.activePublishConfig {
+                self.needsRepublishOnResume = false
+                self.startPublisher(with: config)
+            }
+            if let serviceType = self.activeServiceType {
+                self.startBrowser(serviceType: serviceType)
+            }
+        }
+        pendingResumeWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: workItem)
     }
 
     func stop() {
+        pendingResumeWorkItem?.cancel()
+        pendingResumeWorkItem = nil
+        isBrowsingPaused = false
+        needsRepublishOnResume = false
+        activeServiceType = nil
+        activePublishConfig = nil
+
         browser?.stop()
         browser = nil
 
@@ -71,6 +121,35 @@ final class BonjourDiscoveryService: NSObject {
         resolvingServices.removeAll()
         serviceNameToDeviceId.removeAll()
         onPublishStateChanged?(false, nil)
+    }
+
+    private func startPublisher(with config: PublishConfig) {
+        advertiser?.stop()
+        let publisher = NetService(
+            domain: "local.",
+            type: config.serviceType,
+            name: config.serviceName,
+            port: Int32(config.port)
+        )
+        publisher.delegate = self
+        var txtDataMap: [String: Data] = [:]
+        for (key, value) in config.txtRecords {
+            txtDataMap[key] = Data(value.utf8)
+        }
+        publisher.setTXTRecord(NetService.data(fromTXTRecord: txtDataMap))
+        publisher.publish()
+        self.advertiser = publisher
+    }
+
+    private func startBrowser(serviceType: String) {
+        browser?.stop()
+        resolvingServices.forEach { $0.stop() }
+        resolvingServices.removeAll()
+
+        let nextBrowser = NetServiceBrowser()
+        nextBrowser.delegate = self
+        nextBrowser.searchForServices(ofType: serviceType, inDomain: "local.")
+        self.browser = nextBrowser
     }
 
     private static func decodeTXTRecords(from data: Data?) -> [String: String] {
@@ -139,8 +218,9 @@ extension BonjourDiscoveryService: NetServiceBrowserDelegate {
         _ browser: NetServiceBrowser,
         didNotSearch errorDict: [String: NSNumber]
     ) {
+        guard browser === self.browser, !isBrowsingPaused else { return }
         let code = errorDict[NetService.errorCode]?.intValue ?? -1
-        onPublishStateChanged?(false, "局域网扫描受限（错误码 \(code)），请检查本地网络权限")
+        onBrowseError?(code, "局域网扫描受限（错误码 \(code)），请检查本地网络权限")
     }
 }
 
@@ -152,10 +232,13 @@ extension BonjourDiscoveryService: NetServiceDelegate {
     }
 
     func netService(_ sender: NetService, didNotPublish errorDict: [String: NSNumber]) {
-        if sender === advertiser {
-            let code = errorDict[NetService.errorCode]?.intValue ?? -1
-            onPublishStateChanged?(false, "局域网广播失败（错误码 \(code)）")
+        guard sender === advertiser else { return }
+        if isBrowsingPaused {
+            needsRepublishOnResume = true
+            return
         }
+        let code = errorDict[NetService.errorCode]?.intValue ?? -1
+        onPublishStateChanged?(false, "局域网广播失败（错误码 \(code)）")
     }
 
     func netServiceDidResolveAddress(_ sender: NetService) {

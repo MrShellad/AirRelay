@@ -47,6 +47,9 @@ final class AirRelayCoordinator: ObservableObject {
     @Published private(set) var eventLogs: [IosEventLogEntry] = []
 
     @Published var selectedTargetDeviceId: String?
+    @Published var enabledRemoteServiceIds: Set<String> = []
+    @Published var sendTargetDeviceIds: Set<String> = []
+    @Published var receiveSourceDeviceIds: Set<String> = []
     @Published var selectedBitrate: AudioBitratePreset = .opus128
     @Published var encryptedTransport: Bool = false
     @Published var micEnabled: Bool = true
@@ -68,6 +71,7 @@ final class AirRelayCoordinator: ObservableObject {
     @Published var idleAutoStopPreset: IdleAutoStopPreset = .min15
     @Published var maxReconnectAttempts: MaxReconnectAttemptsPreset = .times5
     @Published var testToneEnabled: Bool = false
+    @Published var diagnosticLoggingEnabled: Bool = false
     @Published var hapticsEnabled: Bool = true
     @Published var appearanceMode: AppAppearanceMode = .dark
     @Published var bannerError: String?
@@ -78,6 +82,9 @@ final class AirRelayCoordinator: ObservableObject {
     private enum DefaultsKey {
         static let encryptedTransport = "airrelay.encrypted_transport"
         static let selectedTarget = "airrelay.selected_target_device_id"
+        static let enabledRemoteServices = "airrelay.enabled_remote_service_ids"
+        static let sendTargetDevices = "airrelay.send_target_device_ids"
+        static let receiveSourceDevices = "airrelay.receive_source_device_ids"
         static let selectedBitrate = "airrelay.selected_bitrate_kbps"
         static let micEnabled = "airrelay.mic_enabled"
         static let micGainPercent = "airrelay.mic_gain_percent"
@@ -97,6 +104,7 @@ final class AirRelayCoordinator: ObservableObject {
         static let autoResumeAfterInterruption = "airrelay.auto_resume_after_interruption"
         static let idleAutoStopMinutes = "airrelay.idle_auto_stop_minutes"
         static let maxReconnectAttempts = "airrelay.max_reconnect_attempts"
+        static let diagnosticLoggingEnabled = "airrelay.diagnostic_logging_enabled"
         static let hapticsEnabled = "airrelay.haptics_enabled"
         static let appearanceMode = "airrelay.appearance_mode"
     }
@@ -117,6 +125,7 @@ final class AirRelayCoordinator: ObservableObject {
     private let micCapture = MicrophoneCaptureService()
     private let audioPlayback: AudioReceivePlaybackPort = AudioPlaybackService()
     private let interruptionMonitor = AudioInterruptionMonitor()
+    private let hapticEngine = HapticFeedbackEngine()
     let cameraCapture = CameraCaptureService()
     let broadcastTriggerController = SystemBroadcastTriggerController()
     private let videoEncoder = VideoHardwareEncoder()
@@ -134,6 +143,8 @@ final class AirRelayCoordinator: ObservableObject {
     private var desiredPlaybackRunning = false
     private var pendingPlaybackRestart = false
     private var knownDiscoveredIds: Set<String> = []
+    private var knownPairedIds: Set<String> = []
+    private var hasPersistedRemoteServices = false
     private var lastObservedPairingOutcome: String?
 
     init() {
@@ -176,6 +187,22 @@ final class AirRelayCoordinator: ObservableObject {
         let defaults = UserDefaults.standard
         encryptedTransport = defaults.bool(forKey: DefaultsKey.encryptedTransport)
         selectedTargetDeviceId = defaults.string(forKey: DefaultsKey.selectedTarget)
+        if let savedServices = defaults.stringArray(forKey: DefaultsKey.enabledRemoteServices) {
+            enabledRemoteServiceIds = Set(savedServices)
+            hasPersistedRemoteServices = true
+        }
+        if let savedSend = defaults.stringArray(forKey: DefaultsKey.sendTargetDevices) {
+            sendTargetDeviceIds = Set(savedSend)
+            hasPersistedRemoteServices = true
+        } else if !enabledRemoteServiceIds.isEmpty {
+            sendTargetDeviceIds = enabledRemoteServiceIds
+        }
+        if let savedReceive = defaults.stringArray(forKey: DefaultsKey.receiveSourceDevices) {
+            receiveSourceDeviceIds = Set(savedReceive)
+            hasPersistedRemoteServices = true
+        } else if !enabledRemoteServiceIds.isEmpty {
+            receiveSourceDeviceIds = enabledRemoteServiceIds
+        }
         selectedInputDeviceId = defaults.string(forKey: DefaultsKey.selectedInputDevice)
 
         if defaults.object(forKey: DefaultsKey.selectedBitrate) != nil {
@@ -237,6 +264,9 @@ final class AirRelayCoordinator: ObservableObject {
         if defaults.object(forKey: DefaultsKey.maxReconnectAttempts) != nil,
            let parsedReconnect = MaxReconnectAttemptsPreset(rawValue: defaults.integer(forKey: DefaultsKey.maxReconnectAttempts)) {
             maxReconnectAttempts = parsedReconnect
+        }
+        if defaults.object(forKey: DefaultsKey.diagnosticLoggingEnabled) != nil {
+            diagnosticLoggingEnabled = defaults.bool(forKey: DefaultsKey.diagnosticLoggingEnabled)
         }
         if defaults.object(forKey: DefaultsKey.hapticsEnabled) != nil {
             hapticsEnabled = defaults.bool(forKey: DefaultsKey.hapticsEnabled)
@@ -390,15 +420,57 @@ final class AirRelayCoordinator: ObservableObject {
         }
     }
 
-    var selectedTargetDevice: IosPairedDevice? {
+    var enabledRemoteServices: [IosPairedDevice] {
         guard let paired = snapshot?.pairedDevices, !paired.isEmpty else {
+            return []
+        }
+        return paired.filter { enabledRemoteServiceIds.contains($0.deviceId) }
+    }
+
+    var sendTargetDevices: [IosPairedDevice] {
+        guard let paired = snapshot?.pairedDevices, !paired.isEmpty else {
+            return []
+        }
+        return paired.filter { sendTargetDeviceIds.contains($0.deviceId) }
+    }
+
+    var receiveSourceDevices: [IosPairedDevice] {
+        guard let paired = snapshot?.pairedDevices, !paired.isEmpty else {
+            return []
+        }
+        return paired.filter { receiveSourceDeviceIds.contains($0.deviceId) }
+    }
+
+    var selectedTargetDevice: IosPairedDevice? {
+        let sendTargets = sendTargetDevices
+        if !sendTargets.isEmpty {
+            if let selectedId = selectedTargetDeviceId,
+               let matched = sendTargets.first(where: { $0.deviceId == selectedId }) {
+                return matched
+            }
+            return sendTargets.first
+        }
+        let enabled = enabledRemoteServices
+        guard !enabled.isEmpty else {
             return nil
         }
         if let selectedId = selectedTargetDeviceId,
-           let matched = paired.first(where: { $0.deviceId == selectedId }) {
+           let matched = enabled.first(where: { $0.deviceId == selectedId }) {
             return matched
         }
-        return paired.first
+        return enabled.first
+    }
+
+    func isRemoteServiceEnabled(_ deviceId: String) -> Bool {
+        enabledRemoteServiceIds.contains(deviceId)
+    }
+
+    func isSendTargetEnabled(_ deviceId: String) -> Bool {
+        sendTargetDeviceIds.contains(deviceId)
+    }
+
+    func isReceiveSourceEnabled(_ deviceId: String) -> Bool {
+        receiveSourceDeviceIds.contains(deviceId)
     }
 
     var activeStreamingTarget: IosPairedDevice? {
@@ -540,9 +612,24 @@ final class AirRelayCoordinator: ObservableObject {
                     self.appendLog("Bonjour 局域网广播已发布 (\(initial.bonjourServiceType))")
                 }
                 if let errorMessage {
+                    guard UIApplication.shared.applicationState == .active else {
+                        self.bonjour.pauseBrowsing(markRepublishNeeded: true)
+                        return
+                    }
                     self.bannerError = errorMessage
                     self.appendLog(errorMessage, isWarning: true)
                 }
+            }
+        }
+        bonjour.onBrowseError = { [weak self] _, errorMessage in
+            Task { @MainActor in
+                guard let self else { return }
+                guard UIApplication.shared.applicationState == .active else {
+                    self.bonjour.pauseBrowsing()
+                    return
+                }
+                self.bannerError = errorMessage
+                self.appendLog(errorMessage, isWarning: true)
             }
         }
         bonjour.start(
@@ -551,6 +638,24 @@ final class AirRelayCoordinator: ObservableObject {
             port: initial.servicePort,
             txtRecords: initial.bonjourTxtRecords
         )
+    }
+
+    func handleScenePhaseChanged(_ phase: ScenePhase) {
+        switch phase {
+        case .background:
+            bonjour.pauseBrowsing()
+            appendLog("应用进入后台，已暂停局域网主动扫描")
+        case .active:
+            if let currentBanner = bannerError,
+               currentBanner.hasPrefix("局域网扫描受限") || currentBanner.hasPrefix("局域网广播失败") {
+                bannerError = nil
+            }
+            bonjour.resumeBrowsing()
+        case .inactive:
+            break
+        @unknown default:
+            break
+        }
     }
 
     private func pollTick() {
@@ -714,26 +819,154 @@ final class AirRelayCoordinator: ObservableObject {
     }
 
     private func syncSelectedTarget(from paired: [IosPairedDevice]) {
+        let pairedIds = Set(paired.map(\.deviceId))
+
+        // Auto-enable newly paired remote services for both send & receive, and prune revoked ones.
+        let newlyPaired = pairedIds.subtracting(knownPairedIds)
+        var nextSend = sendTargetDeviceIds.intersection(pairedIds)
+        var nextReceive = receiveSourceDeviceIds.intersection(pairedIds)
+
+        if !hasPersistedRemoteServices && nextSend.isEmpty && nextReceive.isEmpty {
+            if let current = selectedTargetDeviceId, pairedIds.contains(current) {
+                nextSend.insert(current)
+                nextReceive.insert(current)
+            } else if let firstId = paired.first?.deviceId {
+                nextSend.insert(firstId)
+                nextReceive.insert(firstId)
+            }
+        } else if !knownPairedIds.isEmpty && !newlyPaired.isEmpty {
+            nextSend.formUnion(newlyPaired)
+            nextReceive.formUnion(newlyPaired)
+        }
+        knownPairedIds = pairedIds
+
+        let nextEnabled = nextSend.union(nextReceive)
+        if nextSend != sendTargetDeviceIds || nextReceive != receiveSourceDeviceIds || nextEnabled != enabledRemoteServiceIds {
+            sendTargetDeviceIds = nextSend
+            receiveSourceDeviceIds = nextReceive
+            enabledRemoteServiceIds = nextEnabled
+            persistEnabledRemoteServices()
+        }
+
+        let priorityPool = !nextSend.isEmpty ? nextSend : nextEnabled
+        let candidatePaired = paired.filter { priorityPool.contains($0.deviceId) }
         if let current = selectedTargetDeviceId,
-           paired.contains(where: { $0.deviceId == current }) {
+           candidatePaired.contains(where: { $0.deviceId == current }) {
             return
         }
-        let fallback = paired.first?.deviceId
+        let fallback = candidatePaired.first?.deviceId
         if selectedTargetDeviceId != fallback {
             selectedTargetDeviceId = fallback
             UserDefaults.standard.set(fallback, forKey: DefaultsKey.selectedTarget)
         }
     }
 
+    private func persistEnabledRemoteServices() {
+        hasPersistedRemoteServices = true
+        let defaults = UserDefaults.standard
+        defaults.set(Array(enabledRemoteServiceIds), forKey: DefaultsKey.enabledRemoteServices)
+        defaults.set(Array(sendTargetDeviceIds), forKey: DefaultsKey.sendTargetDevices)
+        defaults.set(Array(receiveSourceDeviceIds), forKey: DefaultsKey.receiveSourceDevices)
+    }
+
+    func setSendTargetEnabled(_ deviceId: String, enabled: Bool) {
+        triggerSwitchHaptic()
+        if enabled {
+            sendTargetDeviceIds.insert(deviceId)
+        } else {
+            sendTargetDeviceIds.remove(deviceId)
+        }
+        reconcileRoutingAfterMutation(changedDeviceId: deviceId, actionLabel: enabled ? "已加入发送对象" : "已移出发送对象")
+    }
+
+    func setReceiveSourceEnabled(_ deviceId: String, enabled: Bool) {
+        triggerSwitchHaptic()
+        if enabled {
+            receiveSourceDeviceIds.insert(deviceId)
+        } else {
+            receiveSourceDeviceIds.remove(deviceId)
+        }
+        reconcileRoutingAfterMutation(changedDeviceId: deviceId, actionLabel: enabled ? "已加入接收对象" : "已移出接收对象")
+    }
+
+    func setRemoteServiceEnabled(_ deviceId: String, enabled: Bool) {
+        triggerSwitchHaptic()
+        if enabled {
+            sendTargetDeviceIds.insert(deviceId)
+            receiveSourceDeviceIds.insert(deviceId)
+        } else {
+            sendTargetDeviceIds.remove(deviceId)
+            receiveSourceDeviceIds.remove(deviceId)
+        }
+        reconcileRoutingAfterMutation(changedDeviceId: deviceId, actionLabel: enabled ? "已启用远端服务" : "已停用远端服务")
+    }
+
+    private func reconcileRoutingAfterMutation(changedDeviceId: String, actionLabel: String) {
+        enabledRemoteServiceIds = sendTargetDeviceIds.union(receiveSourceDeviceIds)
+        let priorityPool = !sendTargetDeviceIds.isEmpty ? sendTargetDeviceIds : enabledRemoteServiceIds
+        if let current = selectedTargetDeviceId, priorityPool.contains(current) {
+            // Keep current primary target.
+        } else if priorityPool.contains(changedDeviceId) {
+            selectedTargetDeviceId = changedDeviceId
+            UserDefaults.standard.set(changedDeviceId, forKey: DefaultsKey.selectedTarget)
+        } else {
+            let nextPrimary = snapshot?.pairedDevices.first(where: {
+                priorityPool.contains($0.deviceId)
+            })?.deviceId
+            selectedTargetDeviceId = nextPrimary
+            UserDefaults.standard.set(nextPrimary, forKey: DefaultsKey.selectedTarget)
+        }
+        persistEnabledRemoteServices()
+
+        if let name = snapshot?.pairedDevices.first(where: { $0.deviceId == changedDeviceId })?.displayName {
+            appendLog("\(actionLabel)：\(name)")
+        }
+
+        // Keep local streaming state independent; smoothly align active channels with updated routing.
+        if isSessionActive && !isPausedByInterruption {
+            if let nextSendTarget = sendTargetDevices.first(where: { $0.deviceId == selectedTargetDeviceId })?.deviceId
+                ?? sendTargetDevices.first?.deviceId {
+                if micEnabled && snapshot?.streaming.targetDeviceId != nextSendTarget {
+                    startMicChannelIfPermitted(to: nextSendTarget)
+                }
+                if isVideoStreaming {
+                    startVideoChannel(to: nextSendTarget)
+                }
+            } else {
+                if isMicCapturing {
+                    stopMicChannelOnly()
+                }
+                if isVideoStreaming {
+                    stopVideoChannelOnly()
+                }
+            }
+
+            if let bridge {
+                let wantPlayback = playbackEnabled && !receiveSourceDeviceIds.isEmpty
+                bridge.setPlaybackEnabled(wantPlayback)
+                syncPlaybackEngineAsync(wantEnabled: wantPlayback, bridge: bridge)
+            }
+        }
+    }
+
     func selectTargetDevice(_ deviceId: String) {
         triggerHaptic(.light)
+        sendTargetDeviceIds.insert(deviceId)
+        receiveSourceDeviceIds.insert(deviceId)
+        enabledRemoteServiceIds = sendTargetDeviceIds.union(receiveSourceDeviceIds)
+        persistEnabledRemoteServices()
         selectedTargetDeviceId = deviceId
         UserDefaults.standard.set(deviceId, forKey: DefaultsKey.selectedTarget)
         if let name = snapshot?.pairedDevices.first(where: { $0.deviceId == deviceId })?.displayName {
-            appendLog("已切换串流目标至：\(name)")
+            appendLog("已设为主远端服务：\(name)")
         }
-        if isSessionActive && micEnabled && snapshot?.streaming.targetDeviceId != deviceId {
-            startMicChannelIfPermitted(to: deviceId)
+        if isSessionActive && !isPausedByInterruption {
+            if micEnabled && snapshot?.streaming.targetDeviceId != deviceId {
+                startMicChannelIfPermitted(to: deviceId)
+            }
+            if isVideoStreaming {
+                startVideoChannel(to: deviceId)
+            }
         }
     }
 
@@ -745,7 +978,10 @@ final class AirRelayCoordinator: ObservableObject {
         }
         guard let target = selectedTargetDevice else {
             currentTab = .devices
-            bannerError = "请先在「设备」页配对一台设备，再开始串流"
+            let hasPaired = !(snapshot?.pairedDevices.isEmpty ?? true)
+            bannerError = hasPaired
+                ? "请先在「设备」页启用至少一台远端服务，再开始串流"
+                : "请先在「设备」页配对一台远端服务，再开始串流"
             return
         }
         startStreamingSession(to: target.deviceId)
@@ -777,31 +1013,34 @@ final class AirRelayCoordinator: ObservableObject {
         isPausedByInterruption = false
         interruptionReason = nil
 
-        if playbackEnabled {
+        let hasSendTarget = !sendTargetDeviceIds.isEmpty
+        let hasReceiveSource = !receiveSourceDeviceIds.isEmpty
+
+        if playbackEnabled && hasReceiveSource {
             bridge.setPlaybackEnabled(true)
         } else {
             bridge.setPlaybackEnabled(false)
         }
 
-        if videoEnabled {
+        if videoEnabled && hasSendTarget {
             startVideoChannel(to: deviceId)
         } else {
             stopVideoChannelOnly()
         }
 
-        let wantOutputUnit = needsAudioOutputUnitRunning
+        let wantOutputUnit = needsAudioOutputUnitRunning && (hasReceiveSource || isVideoStreaming)
         if wantOutputUnit {
             syncPlaybackEngineAsync(wantEnabled: true, bridge: bridge)
         } else if audioPlayback.isRunning {
             syncPlaybackEngineAsync(wantEnabled: false, bridge: bridge)
         }
 
-        if micEnabled {
+        if micEnabled && hasSendTarget {
             startMicChannelIfPermitted(to: deviceId)
         } else {
             stopMicChannelOnly()
             let targetName = snapshot?.pairedDevices.first(where: { $0.deviceId == deviceId })?.displayName ?? deviceId
-            if !playbackEnabled && !videoEnabled {
+            if !(playbackEnabled && hasReceiveSource) && !(videoEnabled && hasSendTarget) {
                 appendLog("已进入串流待命（目标：\(targetName)），随时可开启麦克风/视频/接收通道")
             } else {
                 appendLog("已开始向 \(targetName) 串流（麦克风未开启）")
@@ -850,7 +1089,8 @@ final class AirRelayCoordinator: ObservableObject {
     }
 
     func updateIdleAutoStopPreset(_ preset: IdleAutoStopPreset) {
-        triggerHaptic(.light)
+        guard preset != idleAutoStopPreset else { return }
+        triggerSegmentedHaptic()
         idleAutoStopPreset = preset
         UserDefaults.standard.set(preset.rawValue, forKey: DefaultsKey.idleAutoStopMinutes)
         if preset == .never {
@@ -861,14 +1101,15 @@ final class AirRelayCoordinator: ObservableObject {
     }
 
     func updateMaxReconnectAttempts(_ preset: MaxReconnectAttemptsPreset) {
-        triggerHaptic(.light)
+        guard preset != maxReconnectAttempts else { return }
+        triggerSegmentedHaptic()
         maxReconnectAttempts = preset
         UserDefaults.standard.set(preset.rawValue, forKey: DefaultsKey.maxReconnectAttempts)
         appendLog("断线最大重连次数已设为：\(preset.label)")
     }
 
     func updateAutoResumeAfterInterruption(_ enabled: Bool) {
-        triggerHaptic(.light)
+        triggerSwitchHaptic()
         autoResumeAfterInterruption = enabled
         UserDefaults.standard.set(enabled, forKey: DefaultsKey.autoResumeAfterInterruption)
         appendLog(enabled ? "已开启通话/语音结束后自动恢复串流" : "已关闭通话/语音结束后自动恢复串流")
@@ -1048,16 +1289,22 @@ final class AirRelayCoordinator: ObservableObject {
     }
 
     func updateBitrate(_ preset: AudioBitratePreset) {
-        triggerHaptic(.light)
+        guard preset != selectedBitrate else { return }
+        triggerSegmentedHaptic()
+        applyBitratePreset(preset)
+    }
+
+    func updateHiRes24BitEnabled(_ enabled: Bool) {
+        triggerSwitchHaptic()
+        applyBitratePreset(enabled ? .hiresPcm24 : .losslessPcm)
+    }
+
+    private func applyBitratePreset(_ preset: AudioBitratePreset) {
         selectedBitrate = preset
         UserDefaults.standard.set(Int(preset.rawValue), forKey: DefaultsKey.selectedBitrate)
         bridge?.setBitrateKbps(preset.rawValue)
         appendLog("音频编码已设为：\(preset.label)")
         pollTick()
-    }
-
-    func updateHiRes24BitEnabled(_ enabled: Bool) {
-        updateBitrate(enabled ? .hiresPcm24 : .losslessPcm)
     }
 
     private var desiredAudioSessionProfile: AudioSessionProfile {
@@ -1123,7 +1370,7 @@ final class AirRelayCoordinator: ObservableObject {
     }
 
     func updateEncryptedTransport(_ enabled: Bool) {
-        triggerHaptic(.light)
+        triggerSwitchHaptic()
         encryptedTransport = enabled
         UserDefaults.standard.set(enabled, forKey: DefaultsKey.encryptedTransport)
         bridge?.setEncryptedTransport(enabled)
@@ -1132,7 +1379,7 @@ final class AirRelayCoordinator: ObservableObject {
     }
 
     func updateMicEnabled(_ enabled: Bool) {
-        triggerHaptic(.light)
+        triggerSwitchHaptic()
         micEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: DefaultsKey.micEnabled)
         micCapture.setMuted(!enabled)
@@ -1162,7 +1409,15 @@ final class AirRelayCoordinator: ObservableObject {
 
     func updateMicGainPercent(_ value: Double) {
         let clamped = max(0.0, min(value, 150.0))
+        let previous = micGainPercent
         micGainPercent = clamped
+        hapticEngine.playSliderTick(
+            enabled: hapticsEnabled,
+            previous: previous,
+            current: clamped,
+            step: 5.0,
+            detents: [0.0, 100.0, 150.0]
+        )
         UserDefaults.standard.set(clamped, forKey: DefaultsKey.micGainPercent)
         micCapture.setInputGain(Float(clamped / 100.0))
     }
@@ -1216,7 +1471,7 @@ final class AirRelayCoordinator: ObservableObject {
     }
 
     func updatePlaybackEnabled(_ enabled: Bool) {
-        triggerHaptic(.light)
+        triggerSwitchHaptic()
         playbackEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: DefaultsKey.playbackEnabled)
 
@@ -1257,7 +1512,7 @@ final class AirRelayCoordinator: ObservableObject {
     }
 
     func updateVideoEnabled(_ enabled: Bool) {
-        triggerHaptic(.light)
+        triggerSwitchHaptic()
         videoEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: DefaultsKey.videoEnabled)
 
@@ -1281,7 +1536,7 @@ final class AirRelayCoordinator: ObservableObject {
 
     func updateVideoSourceMode(_ mode: VideoSourceMode) {
         guard mode != videoSourceMode else { return }
-        triggerHaptic(.light)
+        triggerSegmentedHaptic()
         videoSourceMode = mode
         UserDefaults.standard.set(mode.rawValue, forKey: DefaultsKey.videoSourceMode)
 
@@ -1299,21 +1554,24 @@ final class AirRelayCoordinator: ObservableObject {
     }
 
     func updateVideoResolution(_ resolution: VideoResolutionPreset) {
-        triggerHaptic(.light)
+        guard resolution != videoResolution else { return }
+        triggerSegmentedHaptic()
         videoResolution = resolution
         UserDefaults.standard.set(resolution.rawValue, forKey: DefaultsKey.videoResolution)
         applyCameraAndEncoderConfig()
     }
 
     func updateVideoFps(_ fps: VideoFpsPreset) {
-        triggerHaptic(.light)
+        guard fps != videoFps else { return }
+        triggerSegmentedHaptic()
         videoFps = fps
         UserDefaults.standard.set(fps.rawValue, forKey: DefaultsKey.videoFps)
         applyCameraAndEncoderConfig()
     }
 
     func updateVideoBitrate(_ bitrate: VideoBitratePreset) {
-        triggerHaptic(.light)
+        guard bitrate != videoBitrate else { return }
+        triggerSegmentedHaptic()
         videoBitrate = bitrate
         UserDefaults.standard.set(bitrate.rawValue, forKey: DefaultsKey.videoBitrate)
         applyCameraAndEncoderConfig()
@@ -1338,7 +1596,7 @@ final class AirRelayCoordinator: ObservableObject {
     }
 
     func updateCameraMirrored(_ mirrored: Bool) {
-        triggerHaptic(.light)
+        triggerSwitchHaptic()
         cameraMirrored = mirrored
         UserDefaults.standard.set(mirrored, forKey: DefaultsKey.cameraMirrored)
         applyCameraAndEncoderConfig()
@@ -1346,13 +1604,13 @@ final class AirRelayCoordinator: ObservableObject {
 
     func toggleTorch() {
         guard selectedCameraLens?.supportsTorch == true else { return }
-        triggerHaptic(.light)
+        triggerSwitchHaptic()
         torchEnabled.toggle()
         applyCameraAndEncoderConfig()
     }
 
     func updateBroadcastSystemAudioEnabled(_ enabled: Bool) {
-        triggerHaptic(.light)
+        triggerSwitchHaptic()
         broadcastSystemAudioEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: DefaultsKey.broadcastSystemAudio)
         syncBroadcastAudioForwardingFlag()
@@ -1580,7 +1838,15 @@ final class AirRelayCoordinator: ObservableObject {
 
     func updatePlaybackGainPercent(_ value: Double) {
         let clamped = max(0.0, min(value, 200.0))
+        let previous = playbackGainPercent
         playbackGainPercent = clamped
+        hapticEngine.playSliderTick(
+            enabled: hapticsEnabled,
+            previous: previous,
+            current: clamped,
+            step: 5.0,
+            detents: [0.0, 100.0, 200.0]
+        )
         UserDefaults.standard.set(clamped, forKey: DefaultsKey.playbackGainPercent)
         bridge?.setPlaybackGain(Float(clamped / 100.0))
     }
@@ -1709,12 +1975,13 @@ final class AirRelayCoordinator: ObservableObject {
         hapticsEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: DefaultsKey.hapticsEnabled)
         if enabled {
-            triggerHaptic(.light)
+            triggerSwitchHaptic()
         }
     }
 
     func updateAppearanceMode(_ mode: AppAppearanceMode) {
-        triggerHaptic(.light)
+        guard mode != appearanceMode else { return }
+        triggerSegmentedHaptic()
         appearanceMode = mode
         UserDefaults.standard.set(mode.rawValue, forKey: DefaultsKey.appearanceMode)
     }
@@ -1725,7 +1992,7 @@ final class AirRelayCoordinator: ObservableObject {
             testToneEnabled = false
             return
         }
-        triggerHaptic(.light)
+        triggerSwitchHaptic()
         testToneEnabled = enabled
         if enabled {
             if isMicCapturing {
@@ -1822,6 +2089,17 @@ final class AirRelayCoordinator: ObservableObject {
         eventLogs.removeAll()
     }
 
+    func updateDiagnosticLoggingEnabled(_ enabled: Bool) {
+        triggerSwitchHaptic()
+        diagnosticLoggingEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: DefaultsKey.diagnosticLoggingEnabled)
+        if enabled {
+            appendLog("已开启实时诊断日志记录")
+        } else {
+            eventLogs.removeAll()
+        }
+    }
+
     func notifyTabSelected() {
         triggerHaptic(.light)
     }
@@ -1869,6 +2147,7 @@ final class AirRelayCoordinator: ObservableObject {
     }
 
     private func appendLog(_ message: String, isWarning: Bool = false) {
+        guard diagnosticLoggingEnabled else { return }
         let entry = IosEventLogEntry(
             timestamp: Self.timeFormatter.string(from: Date()),
             message: message,
@@ -1880,10 +2159,16 @@ final class AirRelayCoordinator: ObservableObject {
         }
     }
 
+    private func triggerSwitchHaptic() {
+        hapticEngine.playSwitchToggle(enabled: hapticsEnabled)
+    }
+
+    private func triggerSegmentedHaptic() {
+        hapticEngine.playSegmentedSelection(enabled: hapticsEnabled)
+    }
+
     private func triggerHaptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
-        guard hapticsEnabled else { return }
-        let generator = UIImpactFeedbackGenerator(style: style)
-        generator.impactOccurred()
+        hapticEngine.playImpact(style, enabled: hapticsEnabled)
     }
 
     private func refreshMicPermissionState() {

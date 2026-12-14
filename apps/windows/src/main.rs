@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod audio_bridge;
 mod components;
 mod device_sidebar;
@@ -115,6 +117,7 @@ pub(crate) struct DesktopView {
     window_width: f32,
     window_height: f32,
     window_maximized: bool,
+    pub(crate) hovered_window_control: Option<&'static str>,
 }
 
 impl DesktopView {
@@ -324,6 +327,7 @@ impl DesktopView {
             window_width,
             window_height,
             window_maximized,
+            hovered_window_control: None,
         };
         for record in &persisted_records {
             view.hydrate_persisted_device(record);

@@ -19,42 +19,60 @@ struct SettingsTabView: View {
             HIGSectionHeader("诊断与遥测")
 
             HIGCard(padding: 0) {
-                NavigationLink {
-                    DiagnosticsView(coordinator: coordinator)
-                } label: {
+                VStack(spacing: 0) {
+                    NavigationLink {
+                        DiagnosticsView(coordinator: coordinator)
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(Color.cyan.opacity(0.16))
+                                Image(systemName: "waveform.path.ecg")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(.cyan)
+                            }
+                            .frame(width: 32, height: 32)
+
+                            Text("运行状态与诊断信息")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+
+                            Spacer()
+
+                            if let latency = coordinator.effectiveLatencyMs, coordinator.isSessionActive {
+                                HIGBadgePill(
+                                    text: "\(latency) ms",
+                                    foreground: .green,
+                                    background: Color.green.opacity(0.15)
+                                )
+                            }
+
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    HIGCardDivider().padding(.leading, 16)
+
                     HStack(spacing: 12) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(Color.cyan.opacity(0.16))
-                            Image(systemName: "waveform.path.ecg")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.cyan)
-                        }
-                        .frame(width: 32, height: 32)
-
-                        Text("运行状态与诊断信息")
+                        Text("记录诊断日志")
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.primary)
-
                         Spacer()
-
-                        if let latency = coordinator.effectiveLatencyMs, coordinator.isSessionActive {
-                            HIGBadgePill(
-                                text: "\(latency) ms",
-                                foreground: .green,
-                                background: Color.green.opacity(0.15)
-                            )
-                        }
-
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tertiary)
+                        Toggle("", isOn: Binding(
+                            get: { coordinator.diagnosticLoggingEnabled },
+                            set: { coordinator.updateDiagnosticLoggingEnabled($0) }
+                        ))
+                        .labelsHidden()
+                        .tint(.green)
                     }
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 14)
-                    .contentShape(Rectangle())
+                    .padding(.vertical, 13)
                 }
-                .buttonStyle(.plain)
             }
         }
     }
