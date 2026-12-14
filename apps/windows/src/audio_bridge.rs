@@ -361,6 +361,7 @@ impl RemotePeerMixer {
 }
 
 type MasterSinkList = Arc<Mutex<Vec<(String, Arc<WasapiAudioPlayback>)>>>;
+type QuicOutboundList = Arc<Mutex<Vec<(String, SocketAddr, SyncSender<Vec<f32>>)>>>;
 
 /// Lock-free diagnostic counters for the remote-to-local mixer resync buffer.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -714,7 +715,7 @@ impl ActiveMultiAppMixer {
     fn start(
         targets: &[AudioCaptureTarget],
         ui: &MediaUiState,
-        quic_tx_slot: Arc<Mutex<Option<SyncSender<Vec<f32>>>>>,
+        quic_tx_slots: QuicOutboundList,
         master_sinks_slot: MasterSinkList,
         monitor_sink: Option<Arc<WasapiAudioPlayback>>,
         remote_peer_mixer: Arc<RemotePeerMixer>,
@@ -785,7 +786,7 @@ impl ActiveMultiAppMixer {
                     merged_rx,
                     channel_controls,
                     master_for_worker,
-                    quic_tx_slot,
+                    quic_tx_slots,
                     master_sinks_slot,
                     monitor_sink,
                     remote_peer_mixer,
@@ -869,7 +870,7 @@ fn run_multi_app_mixer(
     merged_rx: Receiver<(usize, Vec<f32>)>,
     channel_controls: Vec<Arc<AppMixControl>>,
     master_control: Arc<MasterMixControl>,
-    quic_tx_slot: Arc<Mutex<Option<SyncSender<Vec<f32>>>>>,
+    quic_tx_slots: QuicOutboundList,
     master_sinks_slot: MasterSinkList,
     monitor_sink: Option<Arc<WasapiAudioPlayback>>,
     remote_peer_mixer: Arc<RemotePeerMixer>,
@@ -1087,10 +1088,10 @@ fn run_multi_app_mixer(
 
                 if any_phone && !master_muted {
                     apply_master_bus_dsp(&mut mixed_phone, master_gain, false, limiter_enabled);
-                    if let Ok(guard) = quic_tx_slot.try_lock()
-                        && let Some(tx) = guard.as_ref()
-                    {
-                        let _ = tx.try_send(mixed_phone);
+                    if let Ok(guard) = quic_tx_slots.try_lock() {
+                        for (_, _, tx) in guard.iter() {
+                            let _ = tx.try_send(mixed_phone.clone());
+                        }
                     }
                 }
             }
@@ -1126,7 +1127,7 @@ pub struct AudioBridge {
     remote_mixer_worker: Option<JoinHandle<()>>,
     transport: Option<QuinnAudioTransport>,
     active_mixer: Option<ActiveMultiAppMixer>,
-    quic_tx_slot: Arc<Mutex<Option<SyncSender<Vec<f32>>>>>,
+    quic_tx_slots: QuicOutboundList,
     master_sinks_slot: MasterSinkList,
     mixer_active: Arc<AtomicBool>,
     test_tone_enabled: Arc<AtomicBool>,
@@ -1134,8 +1135,7 @@ pub struct AudioBridge {
     ping_result_slot: Arc<Mutex<Option<LatencyPingStatus>>>,
     standalone_tone_stop: Option<Arc<AtomicBool>>,
     selected_apps: Vec<AudioCaptureTarget>,
-    sending_device_id: Option<String>,
-    sending_target_addr: Option<SocketAddr>,
+    sending_targets: HashMap<String, SocketAddr>,
     pending_remote_send_target: Option<(String, SocketAddr)>,
     native_icons: HashMap<u32, Arc<Image>>,
     pending_telemetry: Vec<AudioTelemetryUpdate>,
@@ -1201,7 +1201,7 @@ impl AudioBridge {
             remote_mixer_worker,
             transport,
             active_mixer: None,
-            quic_tx_slot: Arc::new(Mutex::new(None)),
+            quic_tx_slots: Arc::new(Mutex::new(Vec::new())),
             master_sinks_slot,
             mixer_active,
             test_tone_enabled: Arc::new(AtomicBool::new(false)),
@@ -1209,8 +1209,7 @@ impl AudioBridge {
             ping_result_slot: Arc::new(Mutex::new(None)),
             standalone_tone_stop: None,
             selected_apps: Vec::new(),
-            sending_device_id: None,
-            sending_target_addr: None,
+            sending_targets: HashMap::new(),
             pending_remote_send_target: None,
             native_icons: HashMap::new(),
             pending_telemetry: Vec::with_capacity(16),
@@ -1234,10 +1233,14 @@ impl AudioBridge {
         if let Some(transport) = self.transport.as_ref() {
             transport.set_allowed_peers(paired_ids.iter().cloned());
         }
-        if let Some(active_target) = self.sending_device_id.as_deref()
-            && !paired_ids.iter().any(|id| id == active_target)
-        {
-            self.stop_sending(ui);
+        let stale: Vec<String> = self
+            .sending_targets
+            .keys()
+            .filter(|id| !paired_ids.iter().any(|p| p == *id))
+            .cloned()
+            .collect();
+        for id in stale {
+            self.stop_sending_to(&id, ui);
         }
     }
 
@@ -1286,7 +1289,7 @@ impl AudioBridge {
         if matches!(ui.latency_ping_status, LatencyPingStatus::Running) {
             return;
         }
-        if self.sending_device_id.is_none() {
+        if self.sending_targets.is_empty() {
             ui.latency_ping_status =
                 LatencyPingStatus::Failed("请先向远端设备推流，再点击延迟校对".into());
             return;
@@ -1295,7 +1298,7 @@ impl AudioBridge {
         ui.latency_ping_status = LatencyPingStatus::Running;
         let mixer_active = Arc::clone(&self.mixer_active);
         let ping_trigger = Arc::clone(&self.ping_trigger);
-        let quic_tx_slot = Arc::clone(&self.quic_tx_slot);
+        let quic_tx_slots = Arc::clone(&self.quic_tx_slots);
         let result_slot = Arc::clone(&self.ping_result_slot);
 
         let _ = thread::Builder::new()
@@ -1305,9 +1308,7 @@ impl AudioBridge {
                     record_default_mic_for_ping(Duration::from_millis(680), move || {
                         if mixer_active.load(Ordering::Acquire) {
                             ping_trigger.store(true, Ordering::Release);
-                        } else if let Ok(guard) = quic_tx_slot.lock()
-                            && let Some(tx) = guard.as_ref()
-                        {
+                        } else if let Ok(guard) = quic_tx_slots.lock() {
                             let chirp = generate_acoustic_ping_chirp();
                             for chunk in chirp.chunks(PCM_SAMPLES_PER_CHANNEL) {
                                 let mut stereo = vec![0.0f32; FRAME_SAMPLES_INTERLEAVED];
@@ -1315,7 +1316,9 @@ impl AudioBridge {
                                     stereo[i * 2] = s;
                                     stereo[i * 2 + 1] = s;
                                 }
-                                let _ = tx.try_send(stereo);
+                                for (_, _, tx) in guard.iter() {
+                                    let _ = tx.try_send(stereo.clone());
+                                }
                             }
                         }
                     });
@@ -1465,7 +1468,7 @@ impl AudioBridge {
         }
         self.mixer_active.store(false, Ordering::Release);
         if self.selected_apps.is_empty() {
-            if self.sending_device_id.is_some() {
+            if !self.sending_targets.is_empty() {
                 self.stop_sending(ui);
             }
             if self.test_tone_enabled.load(Ordering::Acquire) {
@@ -1481,7 +1484,7 @@ impl AudioBridge {
         match ActiveMultiAppMixer::start(
             &self.selected_apps,
             ui,
-            Arc::clone(&self.quic_tx_slot),
+            Arc::clone(&self.quic_tx_slots),
             Arc::clone(&self.master_sinks_slot),
             self.playback.clone(),
             Arc::clone(&self.remote_peer_mixer),
@@ -1499,8 +1502,8 @@ impl AudioBridge {
         }
     }
 
-    pub fn sending_device_id(&self) -> Option<&str> {
-        self.sending_device_id.as_deref()
+    pub fn is_sending_to(&self, device_id: &str) -> bool {
+        self.sending_targets.contains_key(device_id)
     }
 
     /// Applies a background-scanned application list and caches decoded native PNG icons
@@ -1588,14 +1591,17 @@ impl AudioBridge {
         ui.remove_audio_track(source_id);
     }
 
-    /// Starts outbound QUIC Datagram streaming fed by the live multi-app mixer.
+    /// Starts outbound QUIC Datagram streaming to `device_id` concurrently alongside any other
+    /// active outbound targets (multi-device fan-out fed by the single 1.0x live multi-app mixer).
     pub fn start_sending_to(
         &mut self,
         device_id: &str,
         target_addr: SocketAddr,
         ui: &mut MediaUiState,
     ) {
-        self.stop_sending(ui);
+        if self.sending_targets.contains_key(device_id) {
+            self.stop_sending_to(device_id, ui);
+        }
 
         if !ui.paired_device_ids.iter().any(|id| id == device_id) {
             ui.audio_connection_status = AudioConnectionStatus::RejectedUnpaired;
@@ -1622,38 +1628,62 @@ impl AudioBridge {
         }
 
         let (tx, rx) = mpsc::sync_channel::<Vec<f32>>(MIXED_FRAME_QUEUE_CAPACITY);
-        if let Ok(mut guard) = self.quic_tx_slot.lock() {
-            *guard = Some(tx);
+        if let Ok(mut guard) = self.quic_tx_slots.lock() {
+            guard.retain(|(id, _, _)| id != device_id);
+            guard.push((device_id.to_string(), target_addr, tx));
         }
 
         if let Some(transport) = self.transport.as_ref()
-            && let Err(err) = transport.start_sending(target_addr, rx)
+            && let Err(err) = transport.start_sending_to(target_addr, rx)
         {
-            if let Ok(mut guard) = self.quic_tx_slot.lock() {
-                *guard = None;
+            if let Ok(mut guard) = self.quic_tx_slots.lock() {
+                guard.retain(|(id, _, _)| id != device_id);
             }
             ui.audio_error = Some(err.to_string());
             return;
         }
 
-        self.sending_device_id = Some(device_id.to_string());
-        self.sending_target_addr = Some(target_addr);
-        ui.audio_streaming_target_id = Some(device_id.to_string());
+        self.sending_targets
+            .insert(device_id.to_string(), target_addr);
+        if !ui
+            .audio_streaming_target_ids
+            .iter()
+            .any(|id| id == device_id)
+        {
+            ui.audio_streaming_target_ids.push(device_id.to_string());
+        }
         ui.audio_error = None;
     }
 
-    /// Stops outbound QUIC sending while keeping the local live multi-app mixer active.
+    /// Stops outbound streaming to a single paired device without interrupting other active targets.
+    pub fn stop_sending_to(&mut self, device_id: &str, ui: &mut MediaUiState) {
+        if let Ok(mut guard) = self.quic_tx_slots.lock() {
+            guard.retain(|(id, _, _)| id != device_id);
+        }
+        if let Some(addr) = self.sending_targets.remove(device_id)
+            && let Some(transport) = self.transport.as_ref()
+        {
+            transport.stop_sending_to(addr);
+        }
+        ui.audio_streaming_target_ids.retain(|id| id != device_id);
+        if self.sending_targets.is_empty() && ui.incoming_audio_peers.is_empty() {
+            ui.audio_connection_status = AudioConnectionStatus::Idle;
+        }
+    }
+
+    /// Stops all outbound QUIC sending while keeping the local live multi-app mixer active.
     pub fn stop_sending(&mut self, ui: &mut MediaUiState) {
-        if let Ok(mut guard) = self.quic_tx_slot.lock() {
-            *guard = None;
+        if let Ok(mut guard) = self.quic_tx_slots.lock() {
+            guard.clear();
         }
         if let Some(transport) = self.transport.as_ref() {
             transport.stop_sending();
         }
-        self.sending_device_id = None;
-        self.sending_target_addr = None;
-        ui.audio_streaming_target_id = None;
-        ui.audio_connection_status = AudioConnectionStatus::Idle;
+        self.sending_targets.clear();
+        ui.audio_streaming_target_ids.clear();
+        if ui.incoming_audio_peers.is_empty() {
+            ui.audio_connection_status = AudioConnectionStatus::Idle;
+        }
     }
 
     /// Applies UI master/monitoring, solo, mono-sum, streaming bitrate, and per-app gain/mute controls atomically.
@@ -1732,14 +1762,14 @@ impl AudioBridge {
         ui.desired_remote_roles
             .insert(peer_device_id.to_string(), role);
 
-        // Local side: if we want the peer to act as an output speaker, start streaming to it;
-        // otherwise stop sending to it if it was our active send target.
+        // Local side: if we want the peer to act as an output speaker, start streaming to it
+        // (alongside any other active targets); otherwise stop sending to this peer only.
         if role.wants_peer_play() {
-            if self.sending_device_id.as_deref() != Some(peer_device_id) {
+            if !self.is_sending_to(peer_device_id) {
                 self.start_sending_to(peer_device_id, target_addr, ui);
             }
-        } else if self.sending_device_id.as_deref() == Some(peer_device_id) {
-            self.stop_sending(ui);
+        } else if self.is_sending_to(peer_device_id) {
+            self.stop_sending_to(peer_device_id, ui);
         }
 
         // Local side: if we want the peer to act as an input source, ensure its mixer track
@@ -1826,6 +1856,67 @@ impl AudioBridge {
         }
     }
 
+    /// Requests a remote peer (e.g. iPhone/iPad) to enable or disable its microphone capture
+    /// and stream into this PC's mixer.
+    pub fn set_remote_mic_enabled(
+        &mut self,
+        peer_device_id: &str,
+        target_addr: SocketAddr,
+        enabled: bool,
+        ui: &mut MediaUiState,
+    ) {
+        let port = self.local_listen_port();
+        if port == 0 {
+            return;
+        }
+        let source_id = format!("{peer_device_id}-mic");
+        if enabled {
+            ui.add_audio_source_by_id(&source_id);
+            if let Some(track) = ui
+                .mixer_tracks
+                .iter_mut()
+                .find(|t| t.source_id == source_id)
+            {
+                track.muted = false;
+                track.route.virtual_mic = true;
+            }
+        }
+        if let Some(snap) = ui.remote_peer_states.get_mut(peer_device_id) {
+            snap.mic_enabled = enabled;
+            if enabled {
+                snap.sending_to_device_id = Some(self.local_device_id.clone());
+            } else if snap.sending_to_device_id.as_deref() == Some(self.local_device_id.as_str()) {
+                snap.sending_to_device_id = None;
+            }
+        }
+        if let Some(transport) = self.transport.as_ref() {
+            let _ = transport.send_control(
+                target_addr,
+                RemoteControlPacket::SetMicEnabled {
+                    requester_listen_port: port,
+                    enabled,
+                },
+            );
+        }
+    }
+
+    /// Requests a remote peer to switch its active microphone / audio input endpoint.
+    pub fn set_remote_input_device(&self, target_addr: SocketAddr, device_id: Option<String>) {
+        let port = self.local_listen_port();
+        if port == 0 {
+            return;
+        }
+        if let Some(transport) = self.transport.as_ref() {
+            let _ = transport.send_control(
+                target_addr,
+                RemoteControlPacket::SetInputDevice {
+                    requester_listen_port: port,
+                    device_id,
+                },
+            );
+        }
+    }
+
     /// Requests a remote peer to change its outbound audio streaming quality (`0` = lossless PCM).
     pub fn set_remote_stream_bitrate(&self, target_addr: SocketAddr, bitrate_kbps: u16) {
         let port = self.local_listen_port();
@@ -1871,9 +1962,10 @@ impl AudioBridge {
             })
             .collect();
 
+        let sending_ids: Vec<String> = self.sending_targets.keys().cloned().collect();
         PeerAudioStateSnapshot {
             device_id: self.local_device_id.clone(),
-            sending_to_device_id: self.sending_device_id.clone().or_else(|| {
+            sending_to_device_id: sending_ids.first().cloned().or_else(|| {
                 self.pending_remote_send_target
                     .as_ref()
                     .map(|(id, _)| id.clone())
@@ -1885,6 +1977,10 @@ impl AudioBridge {
             capturable_apps,
             allow_remote_control: ui.allow_remote_control,
             stream_bitrate_kbps: ui.master_bus.stream_bitrate_kbps,
+            mic_enabled: false,
+            selected_input_device_id: None,
+            input_devices: Vec::new(),
+            sending_to_device_ids: sending_ids,
         }
     }
 
@@ -1993,10 +2089,8 @@ impl AudioBridge {
                             {
                                 self.pending_remote_send_target = None;
                             }
-                            if self.sending_device_id.as_deref()
-                                == Some(inbound.peer_device_id.as_str())
-                            {
-                                self.stop_sending(ui);
+                            if self.is_sending_to(&inbound.peer_device_id) {
+                                self.stop_sending_to(&inbound.peer_device_id, ui);
                             }
                         }
                     }
@@ -2048,9 +2142,9 @@ impl AudioBridge {
                     {
                         self.toggle_capture_app(pid, display_name, ui);
                         if !self.selected_apps.is_empty()
-                            && self.sending_device_id.is_none()
                             && let Some((peer_id, peer_addr)) =
                                 self.pending_remote_send_target.clone()
+                            && !self.is_sending_to(&peer_id)
                         {
                             self.start_sending_to(&peer_id, peer_addr, ui);
                         }
@@ -2081,6 +2175,21 @@ impl AudioBridge {
                             transport.set_target_bitrate_bps(u32::from(bitrate_kbps) * 1_000);
                         }
                     }
+                    let snap = self.build_local_state_snapshot(ui);
+                    if let Some(transport) = self.transport.as_ref() {
+                        let _ = transport
+                            .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
+                    }
+                }
+                RemoteControlPacket::SetMicEnabled {
+                    requester_listen_port,
+                    ..
+                }
+                | RemoteControlPacket::SetInputDevice {
+                    requester_listen_port,
+                    ..
+                } => {
+                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
                     let snap = self.build_local_state_snapshot(ui);
                     if let Some(transport) = self.transport.as_ref() {
                         let _ = transport
@@ -2191,9 +2300,14 @@ impl AudioBridge {
                 ui.audio_connection_status = update.status;
                 if update.status == AudioConnectionStatus::RejectedUnpaired {
                     ui.audio_error = Some("对方未认可配对凭据，媒体流已被拦截".into());
-                    self.sending_device_id = None;
-                    self.sending_target_addr = None;
-                    ui.audio_streaming_target_id = None;
+                    let rejected_id = self
+                        .sending_targets
+                        .iter()
+                        .find(|(_, addr)| **addr == update.peer_addr)
+                        .map(|(id, _)| id.clone());
+                    if let Some(id) = rejected_id {
+                        self.stop_sending_to(&id, ui);
+                    }
                 }
 
                 if matches!(update.status, AudioConnectionStatus::Connected { .. }) {
@@ -2293,8 +2407,8 @@ impl Drop for AudioBridge {
         if let Some(stop) = self.standalone_tone_stop.take() {
             stop.store(true, Ordering::Release);
         }
-        if let Ok(mut guard) = self.quic_tx_slot.lock() {
-            *guard = None;
+        if let Ok(mut guard) = self.quic_tx_slots.lock() {
+            guard.clear();
         }
         if let Some(transport) = self.transport.as_ref() {
             transport.stop();

@@ -32,7 +32,7 @@ use relay_core::{
 };
 use relay_protocol::{
     ProtocolVersion,
-    control::{PeerAudioStateSnapshot, RemoteControlPacket, RemoteOutputDevice},
+    control::{PeerAudioStateSnapshot, RemoteControlPacket, RemoteInputDevice, RemoteOutputDevice},
     discovery::{
         DEFAULT_SERVICE_PORT, DeviceId, DeviceKind, DiscoveryAnnouncement, PeerCapabilities,
         TransportHint,
@@ -490,6 +490,16 @@ pub struct IosReceivingStatusView {
     pub overflow_drops: u64,
 }
 
+/// Latest authenticated remote microphone control requests received from a paired PC.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct IosRemoteMicControlView {
+    pub mic_request_seq: u64,
+    pub requested_mic_enabled: Option<bool>,
+    pub requested_target_device_id: Option<String>,
+    pub input_request_seq: u64,
+    pub requested_input_device_id: Option<String>,
+}
+
 /// Immutable state snapshot returned to Swift on every poll tick.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct IosCoreSnapshot {
@@ -504,6 +514,7 @@ pub struct IosCoreSnapshot {
     pub last_pairing_outcome: Option<String>,
     pub streaming: IosStreamingStatusView,
     pub receiving: IosReceivingStatusView,
+    pub remote_mic_control: IosRemoteMicControlView,
     pub last_error: Option<String>,
 }
 
@@ -543,6 +554,9 @@ pub struct IosAudioEngine {
     last_telemetry: Option<(AudioTelemetryUpdate, Instant)>,
     last_incoming_telemetry: Option<(AudioTelemetryUpdate, Instant)>,
     last_control_seen: HashMap<String, Instant>,
+    local_input_devices: Vec<RemoteInputDevice>,
+    selected_input_device_id: Option<String>,
+    remote_mic_control: IosRemoteMicControlView,
     last_error: Option<String>,
     pending_pairing_events: Vec<PairingTransportEvent>,
     pending_telemetry: Vec<AudioTelemetryUpdate>,
@@ -648,6 +662,9 @@ impl IosAudioEngine {
             last_telemetry: None,
             last_incoming_telemetry: None,
             last_control_seen: HashMap::new(),
+            local_input_devices: Vec::new(),
+            selected_input_device_id: None,
+            remote_mic_control: IosRemoteMicControlView::default(),
             last_error: None,
             pending_pairing_events: Vec::with_capacity(16),
             pending_telemetry: Vec::with_capacity(16),
@@ -1097,8 +1114,20 @@ impl IosAudioEngine {
         self.receive_slot.set_gain(gain);
     }
 
+    /// Updates the list of local iOS microphone inputs (from `AVAudioSession.availableInputs`)
+    /// and the currently selected input ID so paired PCs can inspect and switch them remotely.
+    pub fn set_local_input_devices(
+        &mut self,
+        devices: Vec<RemoteInputDevice>,
+        selected_input_id: Option<String>,
+    ) {
+        self.local_input_devices = devices;
+        self.selected_input_device_id = selected_input_id;
+    }
+
     fn build_local_control_snapshot(&self) -> PeerAudioStateSnapshot {
         let playback_enabled = self.receive_slot.is_enabled();
+        let sending_ids: Vec<String> = self.streaming_target_device_id.iter().cloned().collect();
         PeerAudioStateSnapshot {
             device_id: self.local_device_id.as_str().to_string(),
             sending_to_device_id: self.streaming_target_device_id.clone(),
@@ -1118,6 +1147,10 @@ impl IosAudioEngine {
             capturable_apps: Vec::new(),
             allow_remote_control: true,
             stream_bitrate_kbps: self.stream_bitrate_kbps,
+            mic_enabled: self.streaming_target_device_id.is_some(),
+            selected_input_device_id: self.selected_input_device_id.clone(),
+            input_devices: self.local_input_devices.clone(),
+            sending_to_device_ids: sending_ids,
         }
     }
 
@@ -1224,12 +1257,45 @@ impl IosAudioEngine {
                 }
                 RemoteControlPacket::ApplyRole {
                     requester_listen_port,
+                    want_peer_send,
                     want_peer_play,
-                    ..
                 } => {
-                    // Allow paired PCs to switch iPhone speaker playback (`OutputSpeaker`),
-                    // while keeping microphone capture strictly gated by explicit iOS user action.
                     self.set_playback_enabled(want_peer_play);
+                    self.remote_mic_control.mic_request_seq =
+                        self.remote_mic_control.mic_request_seq.wrapping_add(1);
+                    self.remote_mic_control.requested_mic_enabled = Some(want_peer_send);
+                    self.remote_mic_control.requested_target_device_id =
+                        Some(inbound.peer_device_id.clone());
+                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
+                    let snap = self.build_local_control_snapshot();
+                    let _ = self
+                        .audio_transport
+                        .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
+                }
+                RemoteControlPacket::SetMicEnabled {
+                    requester_listen_port,
+                    enabled,
+                } => {
+                    self.remote_mic_control.mic_request_seq =
+                        self.remote_mic_control.mic_request_seq.wrapping_add(1);
+                    self.remote_mic_control.requested_mic_enabled = Some(enabled);
+                    self.remote_mic_control.requested_target_device_id =
+                        Some(inbound.peer_device_id.clone());
+                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
+                    let mut snap = self.build_local_control_snapshot();
+                    snap.mic_enabled = enabled;
+                    let _ = self
+                        .audio_transport
+                        .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
+                }
+                RemoteControlPacket::SetInputDevice {
+                    requester_listen_port,
+                    device_id,
+                } => {
+                    self.selected_input_device_id = device_id.clone();
+                    self.remote_mic_control.input_request_seq =
+                        self.remote_mic_control.input_request_seq.wrapping_add(1);
+                    self.remote_mic_control.requested_input_device_id = device_id;
                     let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
                     let snap = self.build_local_control_snapshot();
                     let _ = self
@@ -1523,6 +1589,7 @@ impl IosAudioEngine {
             last_pairing_outcome,
             streaming,
             receiving,
+            remote_mic_control: self.remote_mic_control.clone(),
             last_error: self.last_error.clone(),
         }
     }

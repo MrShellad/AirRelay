@@ -474,6 +474,46 @@ pub unsafe extern "C" fn airrelay_ios_set_playback_gain(
 }
 
 /// # Safety
+/// `handle` must be null or a live pointer returned by `airrelay_ios_create`.
+/// `devices_json` must be a valid NUL-terminated UTF-8 JSON array string; `selected_input_id`
+/// may be null or a valid NUL-terminated UTF-8 string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn airrelay_ios_set_input_devices(
+    handle: *mut AirRelayIosHandle,
+    devices_json: *const c_char,
+    selected_input_id: *const c_char,
+) -> i32 {
+    if handle.is_null() {
+        return STATUS_ERR_INVALID_ARG;
+    }
+    // SAFETY: Caller guarantees `handle` is live for the duration of this call.
+    let handle_ref = unsafe { &*handle };
+    let devices_str = match c_str_to_str(devices_json) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    let devices: Vec<relay_protocol::control::RemoteInputDevice> =
+        match serde_json::from_str(devices_str) {
+            Ok(list) => list,
+            Err(_) => return STATUS_ERR_INVALID_ARG,
+        };
+    let selected = if selected_input_id.is_null() {
+        None
+    } else {
+        match c_str_to_str(selected_input_id) {
+            Ok(s) if !s.is_empty() => Some(s.to_string()),
+            Ok(_) => None,
+            Err(code) => return code,
+        }
+    };
+    let Ok(mut engine) = handle_ref.engine.lock() else {
+        return STATUS_ERR_LOCK_POISONED;
+    };
+    engine.set_local_input_devices(devices, selected);
+    STATUS_OK
+}
+
+/// # Safety
 /// `handle` must be live and `out_samples` must point to at least `max_samples` writable `f32` values.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn airrelay_ios_pull_audio_f32(

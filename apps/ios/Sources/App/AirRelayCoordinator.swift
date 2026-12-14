@@ -153,6 +153,9 @@ final class AirRelayCoordinator: ObservableObject {
         startEngine()
     }
 
+    private var lastRemoteMicRequestSeq: UInt64 = 0
+    private var lastRemoteInputRequestSeq: UInt64 = 0
+
     deinit {
         pendingResumeTask?.cancel()
         interruptionMonitor.stop()
@@ -449,6 +452,7 @@ final class AirRelayCoordinator: ObservableObject {
             if let initial = coreBridge.pollSnapshot() {
                 self.snapshot = initial
                 syncSelectedTarget(from: initial.pairedDevices)
+                pushInputDevicesToCore()
                 appendLog(
                     "核心就绪 端口 \(initial.servicePort) · 已加载 \(initial.pairedDevices.count) 台已配对设备 · \(selectedBitrate.shortLabel)"
                 )
@@ -562,6 +566,40 @@ final class AirRelayCoordinator: ObservableObject {
            preset != selectedBitrate {
             selectedBitrate = preset
             UserDefaults.standard.set(Int(preset.rawValue), forKey: DefaultsKey.selectedBitrate)
+        }
+
+        if let remoteMic = next.remoteMicControl {
+            if remoteMic.micRequestSeq != lastRemoteMicRequestSeq {
+                lastRemoteMicRequestSeq = remoteMic.micRequestSeq
+                if let wantMic = remoteMic.requestedMicEnabled {
+                    micEnabled = wantMic
+                    UserDefaults.standard.set(wantMic, forKey: DefaultsKey.micEnabled)
+                    if wantMic {
+                        let targetId = remoteMic.requestedTargetDeviceId
+                            ?? selectedTargetDeviceId
+                            ?? next.pairedDevices.first?.deviceId
+                        if let targetId {
+                            selectedTargetDeviceId = targetId
+                            isSessionActive = true
+                            startMicChannelIfPermitted(to: targetId)
+                            appendLog("远端 PC 已启用本机麦克风推流")
+                        }
+                    } else {
+                        stopMicChannelOnly()
+                        appendLog("远端 PC 已关闭本机麦克风推流")
+                    }
+                }
+            }
+            if remoteMic.inputRequestSeq != lastRemoteInputRequestSeq {
+                lastRemoteInputRequestSeq = remoteMic.inputRequestSeq
+                refreshInputDevices(configureSessionIfNeeded: true)
+                if let desiredId = remoteMic.requestedInputDeviceId,
+                   let match = availableInputDevices.first(where: { $0.id == desiredId }) {
+                    selectInputDevice(match)
+                } else if let first = availableInputDevices.first {
+                    selectInputDevice(first)
+                }
+            }
         }
 
         for peer in next.discoveredPeers {
@@ -1142,6 +1180,18 @@ final class AirRelayCoordinator: ObservableObject {
         } else if selectedInputDeviceId == nil || !latest.contains(where: { $0.id == selectedInputDeviceId }) {
             selectedInputDeviceId = latest.first?.id
         }
+        pushInputDevicesToCore()
+    }
+
+    private func pushInputDevicesToCore() {
+        let payloads = availableInputDevices.enumerated().map { idx, opt in
+            IosRemoteInputDevicePayload(
+                id: opt.id,
+                name: opt.name,
+                isDefault: idx == 0
+            )
+        }
+        bridge?.setInputDevices(payloads, selectedId: selectedInputDeviceId)
     }
 
     func selectInputDevice(_ option: AudioInputDeviceOption) {

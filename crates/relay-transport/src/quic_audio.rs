@@ -129,6 +129,9 @@ enum AudioCommand {
         stop_sender: Arc<AtomicBool>,
     },
     StopSending,
+    StopSendingTo {
+        target_addr: SocketAddr,
+    },
     SendControl {
         target_addr: SocketAddr,
         packet: RemoteControlPacket,
@@ -151,7 +154,7 @@ pub struct QuinnAudioTransport {
     cmd_tx: tokio_mpsc::Sender<AudioCommand>,
     telemetry_rx: Mutex<Receiver<AudioTelemetryUpdate>>,
     control_rx: Mutex<Receiver<RemoteControlInbound>>,
-    active_sender_stop: Mutex<Option<Arc<AtomicBool>>>,
+    active_senders: Mutex<HashMap<SocketAddr, Arc<AtomicBool>>>,
     worker: Mutex<Option<JoinHandle<()>>>,
     dropped_telemetry: Arc<AtomicU64>,
     dropped_control: Arc<AtomicU64>,
@@ -255,7 +258,7 @@ impl QuinnAudioTransport {
             cmd_tx,
             telemetry_rx: Mutex::new(telemetry_rx),
             control_rx: Mutex::new(control_rx),
-            active_sender_stop: Mutex::new(None),
+            active_senders: Mutex::new(HashMap::new()),
             worker: Mutex::new(Some(worker)),
             dropped_telemetry,
             dropped_control,
@@ -339,16 +342,28 @@ impl QuinnAudioTransport {
         }
     }
 
-    /// Starts streaming 5 ms 48 kHz stereo `f32` frames from `frame_rx` to `target_addr` over QUIC.
+    /// Starts streaming 5 ms 48 kHz stereo `f32` frames from `frame_rx` to `target_addr` over QUIC,
+    /// replacing any previous outbound stream (single-target convenience wrapper).
     pub fn start_sending(
         &self,
         target_addr: SocketAddr,
         frame_rx: Receiver<Vec<f32>>,
     ) -> Result<(), QuicAudioError> {
         self.stop_sending();
+        self.start_sending_to(target_addr, frame_rx)
+    }
+
+    /// Starts streaming 5 ms 48 kHz stereo `f32` frames to `target_addr` concurrently alongside
+    /// any other active outbound targets (multi-device fan-out).
+    pub fn start_sending_to(
+        &self,
+        target_addr: SocketAddr,
+        frame_rx: Receiver<Vec<f32>>,
+    ) -> Result<(), QuicAudioError> {
+        self.stop_sending_to(target_addr);
         let stop_sender = Arc::new(AtomicBool::new(false));
-        if let Ok(mut guard) = self.active_sender_stop.lock() {
-            *guard = Some(Arc::clone(&stop_sender));
+        if let Ok(mut guard) = self.active_senders.lock() {
+            guard.insert(target_addr, Arc::clone(&stop_sender));
         }
         self.cmd_tx
             .try_send(AudioCommand::StartSending {
@@ -362,12 +377,24 @@ impl QuinnAudioTransport {
             })
     }
 
-    /// Stops any active outbound QUIC audio stream.
-    pub fn stop_sending(&self) {
-        if let Ok(mut guard) = self.active_sender_stop.lock()
-            && let Some(flag) = guard.take()
+    /// Stops only the outbound audio stream targeting `target_addr`, keeping other targets active.
+    pub fn stop_sending_to(&self, target_addr: SocketAddr) {
+        if let Ok(mut guard) = self.active_senders.lock()
+            && let Some(flag) = guard.remove(&target_addr)
         {
             flag.store(true, Ordering::Release);
+        }
+        let _ = self
+            .cmd_tx
+            .try_send(AudioCommand::StopSendingTo { target_addr });
+    }
+
+    /// Stops all active outbound audio streams.
+    pub fn stop_sending(&self) {
+        if let Ok(mut guard) = self.active_senders.lock() {
+            for (_, flag) in guard.drain() {
+                flag.store(true, Ordering::Release);
+            }
         }
         let _ = self.cmd_tx.try_send(AudioCommand::StopSending);
     }
@@ -481,7 +508,7 @@ async fn run_quic_worker(
         })
     });
 
-    let mut active_send_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut active_send_tasks: HashMap<SocketAddr, tokio::task::JoinHandle<()>> = HashMap::new();
 
     while let Some(cmd) = cmd_rx.recv().await {
         match cmd {
@@ -490,7 +517,7 @@ async fn run_quic_worker(
                 frame_rx,
                 stop_sender,
             } => {
-                if let Some(prev) = active_send_task.take() {
+                if let Some(prev) = active_send_tasks.remove(&target_addr) {
                     prev.abort();
                 }
                 let ep = endpoint.clone();
@@ -501,26 +528,34 @@ async fn run_quic_worker(
                 let tx = telemetry_tx.clone();
                 let dropped = Arc::clone(&dropped_telemetry);
                 let dbg = Arc::clone(&debug_counters);
-                active_send_task = Some(tokio::spawn(async move {
-                    run_sender_with_reconnect(
-                        ep,
-                        cli_cfg,
-                        local_id,
-                        target_addr,
-                        frame_rx,
-                        stop_sender,
-                        bitrate,
-                        encrypted,
-                        tx,
-                        dropped,
-                        dbg,
-                    )
-                    .await;
-                }));
+                active_send_tasks.insert(
+                    target_addr,
+                    tokio::spawn(async move {
+                        run_sender_with_reconnect(
+                            ep,
+                            cli_cfg,
+                            local_id,
+                            target_addr,
+                            frame_rx,
+                            stop_sender,
+                            bitrate,
+                            encrypted,
+                            tx,
+                            dropped,
+                            dbg,
+                        )
+                        .await;
+                    }),
+                );
+            }
+            AudioCommand::StopSendingTo { target_addr } => {
+                if let Some(prev) = active_send_tasks.remove(&target_addr) {
+                    prev.abort();
+                }
             }
             AudioCommand::StopSending => {
-                if let Some(prev) = active_send_task.take() {
-                    prev.abort();
+                for (_, task) in active_send_tasks.drain() {
+                    task.abort();
                 }
             }
             AudioCommand::SendControl {
@@ -534,8 +569,8 @@ async fn run_quic_worker(
                 });
             }
             AudioCommand::Shutdown => {
-                if let Some(prev) = active_send_task.take() {
-                    prev.abort();
+                for (_, task) in active_send_tasks.drain() {
+                    task.abort();
                 }
                 break;
             }

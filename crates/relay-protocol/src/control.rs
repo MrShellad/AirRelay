@@ -77,6 +77,15 @@ pub struct RemoteOutputDevice {
     pub is_default: bool,
 }
 
+/// Summary of a microphone / audio input endpoint available on a remote peer
+/// (e.g. built-in iPhone/iPad mic, AirPods, USB-C mic).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RemoteInputDevice {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+}
+
 /// Summary of a whitelisted capturable application on a remote peer.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RemoteAppSource {
@@ -104,9 +113,21 @@ pub struct PeerAudioStateSnapshot {
     pub capturable_apps: Vec<RemoteAppSource>,
     /// Whether this peer allows paired controllers to change its audio state.
     pub allow_remote_control: bool,
-    /// Current outbound audio streaming bitrate in kbps (`0` = lossless PCM, `64/128/192/320` = Opus).
+    /// Current outbound audio streaming bitrate in kbps (`0` = lossless PCM, `64/128/192/320` = Opus, `2304` = Hi-Res 24-bit PCM).
     #[serde(default = "default_stream_bitrate_kbps")]
     pub stream_bitrate_kbps: u16,
+    /// Whether this peer's local microphone capture is currently active.
+    #[serde(default)]
+    pub mic_enabled: bool,
+    /// Currently selected microphone / audio input endpoint ID on this peer, if any.
+    #[serde(default)]
+    pub selected_input_device_id: Option<String>,
+    /// Available microphone / audio input endpoints on this peer.
+    #[serde(default)]
+    pub input_devices: Vec<RemoteInputDevice>,
+    /// All device IDs this peer is currently streaming audio to (multi-target fan-out).
+    #[serde(default)]
+    pub sending_to_device_ids: Vec<String>,
 }
 
 fn default_stream_bitrate_kbps() -> u16 {
@@ -144,6 +165,16 @@ pub enum RemoteControlPacket {
     SetStreamBitrate {
         requester_listen_port: u16,
         bitrate_kbps: u16,
+    },
+    /// Enables or disables microphone capture & outbound streaming on the remote peer.
+    SetMicEnabled {
+        requester_listen_port: u16,
+        enabled: bool,
+    },
+    /// Selects a specific microphone / audio input device on the remote peer (`None` = system default).
+    SetInputDevice {
+        requester_listen_port: u16,
+        device_id: Option<String>,
     },
     /// Authoritative state snapshot sent back by the peer.
     StateSnapshot(PeerAudioStateSnapshot),

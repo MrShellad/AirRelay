@@ -27,8 +27,8 @@ impl DesktopView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active_tab = self.ui.inspector_panel_tab;
-        let output_count = self.ui.master_output_device_ids.len()
-            + usize::from(self.ui.audio_streaming_target_id.is_some());
+        let output_count =
+            self.ui.master_output_device_ids.len() + self.ui.audio_streaming_target_ids.len();
         let output_tab_label = if output_count > 0 {
             format!("混音输出 ({output_count})")
         } else {
@@ -212,7 +212,7 @@ impl DesktopView {
                             "已禁用 · 本机总输出静音".into()
                         } else {
                             let local_count = self.ui.master_output_device_ids.len();
-                            let remote_on = self.ui.audio_streaming_target_id.is_some();
+                            let remote_on = !self.ui.audio_streaming_target_ids.is_empty();
                             match (local_count, remote_on) {
                                 (0, false) => format!("未选输出目标 · {active_tracks} 路活跃"),
                                 (0, true) => format!("远端推流中 · {active_tracks} 路活跃"),
@@ -345,24 +345,26 @@ impl DesktopView {
                     );
                 }
 
-                // 2.3 Paired Remote Devices Select
+                // 2.3 Paired Remote Devices Multi-Select
                 let peer_open =
                     self.ui.open_select_id.as_deref() == Some("select-output-paired-devices");
-                let active_peer_name = self
+                let active_peer_names: Vec<&str> = self
                     .ui
-                    .audio_streaming_target_id
-                    .as_deref()
-                    .and_then(|id| self.devices.iter().find(|d| d.id == id))
-                    .map(|d| d.name.as_str());
-                let peer_trigger = match active_peer_name {
-                    Some(name) => format!("推流中 · {name}"),
-                    None if self.devices.is_empty() => "暂无已配对设备".to_string(),
-                    None => "未推流至已配对设备".to_string(),
+                    .audio_streaming_target_ids
+                    .iter()
+                    .filter_map(|id| self.devices.iter().find(|d| &d.id == id))
+                    .map(|d| d.name.as_str())
+                    .collect();
+                let peer_trigger = match active_peer_names.len() {
+                    0 if self.devices.is_empty() => "暂无已配对设备".to_string(),
+                    0 => "未推流至已配对设备".to_string(),
+                    1 => format!("推流中 · {}", active_peer_names[0]),
+                    n => format!("已同时推流至 {n} 台设备"),
                 };
                 let mut peer_options: Vec<SelectOption> = Vec::new();
-                if self.ui.audio_streaming_target_id.is_some() {
+                if !self.ui.audio_streaming_target_ids.is_empty() {
                     peer_options.push(
-                        SelectOption::new("peer-opt-stop", "停止远端设备推流")
+                        SelectOption::new("peer-opt-stop", "停止全部远端设备推流")
                             .selected(false)
                             .on_select(cx.listener(|this, _, _, cx| {
                                 this.audio.stop_sending(&mut this.ui);
@@ -372,8 +374,7 @@ impl DesktopView {
                     );
                 }
                 for (idx, dev) in self.devices.iter().enumerate() {
-                    let is_streaming =
-                        self.ui.audio_streaming_target_id.as_deref() == Some(dev.id.as_str());
+                    let is_streaming = self.ui.is_streaming_to(&dev.id);
                     let dev_id = dev.id.clone();
                     let dev_addr = dev.address.clone();
                     let status_suffix = if is_streaming {
@@ -390,12 +391,11 @@ impl DesktopView {
                         )
                         .selected(is_streaming)
                         .on_select(cx.listener(move |this, _, _, cx| {
-                            if this.audio.sending_device_id() == Some(dev_id.as_str()) {
-                                this.audio.stop_sending(&mut this.ui);
+                            if this.audio.is_sending_to(&dev_id) {
+                                this.audio.stop_sending_to(&dev_id, &mut this.ui);
                             } else if let Ok(addr) = dev_addr.parse() {
                                 this.audio.start_sending_to(&dev_id, addr, &mut this.ui);
                             }
-                            this.ui.open_select_id = None;
                             cx.notify();
                         })),
                     );
@@ -453,7 +453,7 @@ impl DesktopView {
                     )
                     .child(
                         Select::new("select-output-paired-devices", peer_trigger)
-                            .label("已配对设备（局域网推流）")
+                            .label("已配对设备（支持多选推流）")
                             .open(peer_open && !peer_options.is_empty())
                             .on_toggle(cx.listener(|this, _, _, cx| {
                                 this.ui.toggle_select("select-output-paired-devices");
@@ -693,9 +693,8 @@ impl DesktopView {
                 .and_then(|s| s.sending_to_device_id.as_deref())
                 .is_some_and(|target| target == local_id)
             || desired.is_some_and(PeerAudioRole::wants_peer_send);
-        let me_sending_to_peer = self.ui.audio_streaming_target_id.as_deref()
-            == Some(dev_id.as_str())
-            || desired.is_some_and(PeerAudioRole::wants_peer_play);
+        let me_sending_to_peer =
+            self.ui.is_streaming_to(&dev_id) || desired.is_some_and(PeerAudioRole::wants_peer_play);
         let active_role = PeerAudioRole::from_directions(peer_sending_to_me, me_sending_to_peer);
 
         let remote_allowed = snapshot.map(|s| s.allow_remote_control).unwrap_or(true);
@@ -889,9 +888,136 @@ impl DesktopView {
         );
 
         // 2.5 Real-time Link Telemetry & Latency Waveform Chart
-        let is_this_peer_streaming = self.ui.is_receiving_audio_from(&dev_id)
-            || self.ui.audio_streaming_target_id.as_deref() == Some(dev_id.as_str());
+        let is_this_peer_streaming =
+            self.ui.is_receiving_audio_from(&dev_id) || self.ui.is_streaming_to(&dev_id);
         panel = panel.child(self.render_remote_telemetry_card(is_this_peer_streaming, theme, cx));
+
+        // 2.8 Remote Mobile Microphone Enable & Input Selection
+        let is_mobile_peer = matches!(
+            dev_kind,
+            relay_protocol::discovery::DeviceKind::AppleIos
+                | relay_protocol::discovery::DeviceKind::AndroidPhone
+        );
+        let remote_input_devices = snapshot
+            .map(|s| s.input_devices.clone())
+            .unwrap_or_default();
+        if is_mobile_peer || !remote_input_devices.is_empty() {
+            let remote_mic_on = snapshot.map(|s| s.mic_enabled).unwrap_or(false)
+                || self.ui.is_receiving_audio_from(&dev_id);
+            let selected_input_id = snapshot.and_then(|s| s.selected_input_device_id.clone());
+            let input_select_id = "select-remote-input-device";
+            let input_open = self.ui.open_select_id.as_deref() == Some(input_select_id);
+            let input_trigger = selected_input_id
+                .as_deref()
+                .and_then(|id| {
+                    remote_input_devices
+                        .iter()
+                        .find(|d| d.id == id)
+                        .map(|d| d.name.clone())
+                })
+                .unwrap_or_else(|| {
+                    if remote_input_devices.is_empty() {
+                        "默认麦克风（点击右上角「同步」刷新）".into()
+                    } else {
+                        "跟随设备默认麦克风".into()
+                    }
+                });
+
+            let mut input_options: Vec<SelectOption> = Vec::new();
+            let default_input_addr = dev_addr_str.clone();
+            let default_input_dev_id = dev_id.clone();
+            input_options.push(
+                SelectOption::new("remote-in-default", "跟随设备默认麦克风")
+                    .selected(selected_input_id.is_none())
+                    .on_select(cx.listener(move |this, _, _, cx| {
+                        if let Some(snap) =
+                            this.ui.remote_peer_states.get_mut(&default_input_dev_id)
+                        {
+                            snap.selected_input_device_id = None;
+                        }
+                        if let Ok(addr) = default_input_addr.parse() {
+                            this.audio.set_remote_input_device(addr, None);
+                        }
+                        this.ui.open_select_id = None;
+                        cx.notify();
+                    })),
+            );
+            for (idx, mic) in remote_input_devices.iter().enumerate() {
+                let opt_id = mic.id.clone();
+                let opt_addr = dev_addr_str.clone();
+                let opt_dev_id = dev_id.clone();
+                let tag = if mic.is_default { " [默认]" } else { "" };
+                input_options.push(
+                    SelectOption::new(format!("remote-in-{idx}"), format!("{}{tag}", mic.name))
+                        .selected(selected_input_id.as_deref() == Some(mic.id.as_str()))
+                        .on_select(cx.listener(move |this, _, _, cx| {
+                            if let Some(snap) = this.ui.remote_peer_states.get_mut(&opt_dev_id) {
+                                snap.selected_input_device_id = Some(opt_id.clone());
+                            }
+                            if let Ok(addr) = opt_addr.parse() {
+                                this.audio
+                                    .set_remote_input_device(addr, Some(opt_id.clone()));
+                            }
+                            this.ui.open_select_id = None;
+                            cx.notify();
+                        })),
+                );
+            }
+
+            let mic_toggle_id = dev_id.clone();
+            let mic_toggle_addr = dev_addr_str.clone();
+            panel = panel.child(
+                div()
+                    .w_full()
+                    .p_3()
+                    .rounded(px(radius::XL))
+                    .bg(theme.surface_raised)
+                    .flex()
+                    .flex_col()
+                    .gap_2p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(section_header(Icon::DeviceMobile, "移动设备麦克风", theme))
+                            .child(
+                                Switch::new(
+                                    "remote-mobile-mic-switch",
+                                    "启用移动设备麦克风",
+                                    remote_mic_on,
+                                )
+                                .disabled(!dev_online || !remote_allowed)
+                                .on_toggle(cx.listener(move |this, _, _, cx| {
+                                    if let Ok(addr) = mic_toggle_addr.parse() {
+                                        this.audio.set_remote_mic_enabled(
+                                            &mic_toggle_id,
+                                            addr,
+                                            !remote_mic_on,
+                                            &mut this.ui,
+                                        );
+                                    }
+                                    cx.notify();
+                                }))
+                                .render(theme),
+                            ),
+                    )
+                    .child(
+                        Select::new(input_select_id, input_trigger)
+                            .label("麦克风输入设备")
+                            .open(input_open)
+                            .on_toggle(cx.listener(move |this, _, _, cx| {
+                                if dev_online && remote_allowed {
+                                    this.ui.toggle_select(input_select_id);
+                                    cx.notify();
+                                }
+                            }))
+                            .options(input_options)
+                            .render(theme),
+                    ),
+            );
+        }
 
         // 3. Output Speaker Controls (only when acting as OutputSpeaker or Duplex)
         if active_role.wants_peer_play() {

@@ -126,8 +126,7 @@ impl DesktopView {
                 .find(|p| p.device_id.as_str() == device.id)
                 .cloned();
             let receiving_audio = self.ui.is_receiving_audio_from(&device.id);
-            let sending_audio = audio_connected
-                && self.ui.audio_streaming_target_id.as_deref() == Some(device.id.as_str());
+            let sending_audio = audio_connected && self.ui.is_streaming_to(&device.id);
             let receiving_video = self.ui.video_telemetry.active
                 && self.ui.video_telemetry.peer_device_id.as_deref() == Some(device.id.as_str());
             let has_remote_snapshot = self.ui.remote_peer_states.contains_key(&device.id);
@@ -215,8 +214,8 @@ impl DesktopView {
     }
 
     fn remove_device_card_only(&mut self, device_id: &str) {
-        if self.audio.sending_device_id() == Some(device_id) {
-            self.audio.stop_sending(&mut self.ui);
+        if self.audio.is_sending_to(device_id) {
+            self.audio.stop_sending_to(device_id, &mut self.ui);
         }
         if let Some(pos) = self.devices.iter().position(|d| d.id == device_id) {
             let removed = self.devices.remove(pos);
@@ -802,8 +801,7 @@ impl DesktopView {
         let is_receiving_audio = self.ui.is_receiving_audio_from(&device.id);
         let is_receiving_video = self.ui.video_telemetry.active
             && self.ui.video_telemetry.peer_device_id.as_deref() == Some(device.id.as_str());
-        let is_pushing_audio =
-            self.ui.audio_streaming_target_id.as_deref() == Some(device.id.as_str());
+        let is_pushing_audio = self.ui.is_streaming_to(&device.id);
         let in_mixer = self.ui.has_track(&device.audio_source_id);
         let active_streams = usize::from(is_video_active || is_receiving_video)
             + usize::from(in_mixer || is_receiving_audio)
@@ -1034,8 +1032,8 @@ impl DesktopView {
                         .full_width(true)
                         .disabled(!device.is_online && !is_pushing_audio)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.audio.sending_device_id() == Some(push_device_id.as_str()) {
-                                this.audio.stop_sending(&mut this.ui);
+                            if this.audio.is_sending_to(&push_device_id) {
+                                this.audio.stop_sending_to(&push_device_id, &mut this.ui);
                             } else if let Ok(addr) = push_device_addr.parse() {
                                 this.audio
                                     .start_sending_to(&push_device_id, addr, &mut this.ui);

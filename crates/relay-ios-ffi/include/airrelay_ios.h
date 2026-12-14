@@ -94,6 +94,16 @@ int32_t airrelay_ios_set_playback_muted(AirRelayIosHandle *handle, bool muted);
 int32_t airrelay_ios_set_playback_gain(AirRelayIosHandle *handle, float gain);
 
 /**
+ * Publishes available local microphone inputs (JSON array of `{id, name, is_default}`)
+ * and the currently selected input ID (nullable) to paired PCs for remote mic selection.
+ */
+int32_t airrelay_ios_set_input_devices(
+    AirRelayIosHandle *handle,
+    const char *devices_json,
+    const char *selected_input_id
+);
+
+/**
  * Hot-path non-blocking pull for incoming 48 kHz interleaved stereo `float` PC audio.
  * Writes up to `max_samples` floats into `out_samples` (zero-filling any shortfall) and returns
  * the number of live samples written. Never blocks CoreAudio's output render thread.

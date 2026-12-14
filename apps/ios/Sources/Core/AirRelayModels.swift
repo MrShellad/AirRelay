@@ -282,6 +282,34 @@ struct IosReceivingStatus: Decodable, Equatable {
     )
 }
 
+struct IosRemoteMicControl: Decodable, Equatable {
+    let micRequestSeq: UInt64
+    let requestedMicEnabled: Bool?
+    let requestedTargetDeviceId: String?
+    let inputRequestSeq: UInt64
+    let requestedInputDeviceId: String?
+
+    enum CodingKeys: String, CodingKey {
+        case micRequestSeq = "mic_request_seq"
+        case requestedMicEnabled = "requested_mic_enabled"
+        case requestedTargetDeviceId = "requested_target_device_id"
+        case inputRequestSeq = "input_request_seq"
+        case requestedInputDeviceId = "requested_input_device_id"
+    }
+}
+
+struct IosRemoteInputDevicePayload: Encodable {
+    let id: String
+    let name: String
+    let isDefault: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case isDefault = "is_default"
+    }
+}
+
 struct IosCoreSnapshot: Decodable, Equatable {
     let localDeviceId: String
     let localDeviceName: String
@@ -294,6 +322,7 @@ struct IosCoreSnapshot: Decodable, Equatable {
     let lastPairingOutcome: String?
     let streaming: IosStreamingStatus
     let receiving: IosReceivingStatus
+    let remoteMicControl: IosRemoteMicControl?
     let lastError: String?
 
     enum CodingKeys: String, CodingKey {
@@ -308,6 +337,7 @@ struct IosCoreSnapshot: Decodable, Equatable {
         case lastPairingOutcome = "last_pairing_outcome"
         case streaming
         case receiving
+        case remoteMicControl = "remote_mic_control"
         case lastError = "last_error"
     }
 }

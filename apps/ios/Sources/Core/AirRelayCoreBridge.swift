@@ -158,6 +158,22 @@ final class AirRelayCoreBridge: @unchecked Sendable {
         _ = airrelay_ios_set_playback_gain(handle, gain)
     }
 
+    func setInputDevices(_ devices: [IosRemoteInputDevicePayload], selectedId: String?) {
+        guard let data = try? JSONEncoder().encode(devices),
+              let json = String(data: data, encoding: .utf8) else {
+            return
+        }
+        json.withCString { jsonPtr in
+            if let selectedId, !selectedId.isEmpty {
+                selectedId.withCString { selPtr in
+                    _ = airrelay_ios_set_input_devices(handle, jsonPtr, selPtr)
+                }
+            } else {
+                _ = airrelay_ios_set_input_devices(handle, jsonPtr, nil)
+            }
+        }
+    }
+
     /// Hot-path audio sample push. Safe to invoke from the audio capture queue; never blocks.
     func pushInterleavedAudio(samples: UnsafePointer<Float>, sampleCount: Int) {
         _ = airrelay_ios_push_audio_f32(handle, samples, sampleCount)

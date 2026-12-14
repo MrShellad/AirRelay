@@ -417,7 +417,8 @@ pub struct MediaUiState {
     pub device_context_menu: Option<DeviceContextMenuState>,
     pub pending_remove_device: Option<PendingRemoveDevice>,
     pub pending_rename_device: Option<PendingRenameDevice>,
-    pub audio_streaming_target_id: Option<String>,
+    /// Paired devices currently receiving outbound audio from this PC (supports multi-device fan-out).
+    pub audio_streaming_target_ids: Vec<String>,
     pub incoming_audio_peers: Vec<String>,
     pub allow_remote_control: bool,
     pub encrypted_transport: bool,
@@ -512,7 +513,7 @@ impl Default for MediaUiState {
             device_context_menu: None,
             pending_remove_device: None,
             pending_rename_device: None,
-            audio_streaming_target_id: None,
+            audio_streaming_target_ids: Vec::new(),
             incoming_audio_peers: Vec::new(),
             allow_remote_control: true,
             encrypted_transport: false,
@@ -706,6 +707,12 @@ impl MediaUiState {
 
     pub fn is_receiving_audio_from(&self, device_id: &str) -> bool {
         self.incoming_audio_peers.iter().any(|id| id == device_id)
+    }
+
+    pub fn is_streaming_to(&self, device_id: &str) -> bool {
+        self.audio_streaming_target_ids
+            .iter()
+            .any(|id| id == device_id)
     }
 
     pub fn any_solo(&self) -> bool {
