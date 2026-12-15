@@ -858,7 +858,10 @@ impl MediaUiState {
 
     pub fn validate_manual_address(&mut self) -> bool {
         let trimmed = self.manual_address.trim();
-        if trimmed.is_empty() || !trimmed.contains(':') {
+        let valid = trimmed.parse::<std::net::SocketAddr>().is_ok()
+            || trimmed.parse::<std::net::IpAddr>().is_ok()
+            || (trimmed.contains(':') && !trimmed.starts_with(':') && !trimmed.ends_with(':'));
+        if trimmed.is_empty() || !valid {
             self.manual_address_error = Some(
                 self.language
                     .text(crate::localization::Message::InvalidManualAddress)

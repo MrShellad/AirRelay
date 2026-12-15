@@ -348,7 +348,12 @@ fn pick_preferred_ip(info: &ServiceInfo) -> Option<IpAddr> {
     {
         return Some(IpAddr::V4(*v4));
     }
-    info.get_addresses().iter().next().copied()
+    // Fall back to a routable global or ULA IPv6 address (skipping bare fe80:: link-local
+    // addresses that cannot be connected without an OS interface scope_id).
+    info.get_addresses().iter().copied().find(|ip| match ip {
+        IpAddr::V4(v4) => !v4.is_loopback() && !v4.is_unspecified(),
+        IpAddr::V6(v6) => crate::dual_stack::is_routable_ipv6(*v6),
+    })
 }
 
 fn sanitize_mdns_label(raw: &str) -> String {

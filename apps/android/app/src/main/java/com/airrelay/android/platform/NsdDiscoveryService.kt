@@ -7,6 +7,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.util.Log
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -226,23 +227,39 @@ class NsdDiscoveryService(
         return true
     }
 
+    private fun isUsableAddress(addr: InetAddress): Boolean {
+        return !addr.isLoopbackAddress &&
+            !addr.isLinkLocalAddress &&
+            !addr.isMulticastAddress &&
+            !addr.isAnyLocalAddress
+    }
+
+    /**
+     * Strips Android's IPv6 `%zone` scope suffix (e.g. `fd00::1%wlan0` -> `fd00::1`)
+     * so Rust's `IpAddr::from_str` parses the address cleanly.
+     */
+    private fun sanitizeHostAddress(addr: InetAddress): String? {
+        val raw = addr.hostAddress?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        val cleaned = raw.substringBefore('%').trim('[', ']').trim()
+        return cleaned.takeIf { it.isNotEmpty() }
+    }
+
     private fun pickPreferredIpv4(info: NsdServiceInfo): String? {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val v4List = info.hostAddresses
-                .filterIsInstance<Inet4Address>()
-                .filter { !it.isLoopbackAddress && !it.isLinkLocalAddress }
+            val usable = info.hostAddresses.filter(::isUsableAddress)
+            val v4List = usable.filterIsInstance<Inet4Address>()
             // Prefer 192.168.x.x LAN addresses over virtual WSL/Hyper-V 172.x/10.x interfaces when multiple exist.
-            val preferred = v4List.firstOrNull { it.hostAddress?.startsWith("192.168.") == true }
+            val preferredV4 = v4List.firstOrNull { sanitizeHostAddress(it)?.startsWith("192.168.") == true }
                 ?: v4List.firstOrNull { it.isSiteLocalAddress }
                 ?: v4List.firstOrNull()
-            if (preferred != null) return preferred.hostAddress
+            if (preferredV4 != null) return sanitizeHostAddress(preferredV4)
 
-            return info.hostAddresses
-                .firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress }
-                ?.hostAddress
+            val fallback = usable.firstOrNull()
+            return fallback?.let(::sanitizeHostAddress)
         }
         @Suppress("DEPRECATION")
-        return info.host?.takeIf { !it.isLoopbackAddress && !it.isLinkLocalAddress }?.hostAddress
+        return info.host?.takeIf(::isUsableAddress)?.let(::sanitizeHostAddress)
     }
 
     private fun acquireMulticastLock() {

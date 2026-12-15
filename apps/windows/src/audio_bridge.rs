@@ -109,6 +109,10 @@ pub struct AudioBridge {
     auto_added_incoming_peers: HashSet<String>,
     /// Tracks outbound static-IP unicast probe timestamps keyed by peer IP for RTT measurement.
     probe_sent_at: HashMap<std::net::IpAddr, Instant>,
+    /// Last `want_peer_send` value applied per remote peer so repeated `ApplyRole` packets
+    /// carrying unchanged `want_peer_send` (e.g. when only `want_peer_play` toggles) never
+    /// echo-loop or override the local user's Output Route / Master Remote toggle.
+    last_remote_requested_send: HashMap<String, bool>,
 }
 
 impl AudioBridge {
@@ -190,6 +194,7 @@ impl AudioBridge {
             incoming_peer_last_seen: HashMap::new(),
             auto_added_incoming_peers: HashSet::new(),
             probe_sent_at: HashMap::new(),
+            last_remote_requested_send: HashMap::new(),
         }
     }
 
@@ -215,7 +220,10 @@ impl AudioBridge {
             .collect();
         for id in stale {
             self.stop_sending_to(&id, ui);
+            self.last_remote_requested_send.remove(&id);
         }
+        self.last_remote_requested_send
+            .retain(|id, _| paired_ids.iter().any(|p| p == id));
     }
 
     /// Updates available Windows render output devices scanned on a background thread
@@ -728,6 +736,17 @@ impl AudioBridge {
         enabled: bool,
         ui: &mut MediaUiState,
     ) {
+        self.set_remote_output_route_enabled_internal(device_id, target_addr, enabled, ui, true);
+    }
+
+    fn set_remote_output_route_enabled_internal(
+        &mut self,
+        device_id: &str,
+        target_addr: SocketAddr,
+        enabled: bool,
+        ui: &mut MediaUiState,
+        notify_peer: bool,
+    ) {
         if enabled {
             if !ui.paired_device_ids.iter().any(|id| id == device_id) {
                 ui.audio_connection_status = AudioConnectionStatus::RejectedUnpaired;
@@ -747,11 +766,11 @@ impl AudioBridge {
                 .insert(device_id.to_string());
             ui.audio_error = None;
             if ui.master_bus.remote_enabled {
-                self.activate_remote_stream_for(device_id, target_addr, ui);
+                self.activate_remote_stream_for_internal(device_id, target_addr, ui, notify_peer);
             }
         } else {
             ui.enabled_remote_output_device_ids.remove(device_id);
-            self.deactivate_remote_stream_for(device_id, ui);
+            self.deactivate_remote_stream_for_internal(device_id, ui, notify_peer);
         }
     }
 
@@ -762,8 +781,23 @@ impl AudioBridge {
         target_addr: SocketAddr,
         ui: &mut MediaUiState,
     ) -> bool {
+        self.activate_remote_stream_for_internal(device_id, target_addr, ui, true)
+    }
+
+    fn activate_remote_stream_for_internal(
+        &mut self,
+        device_id: &str,
+        target_addr: SocketAddr,
+        ui: &mut MediaUiState,
+        notify_peer: bool,
+    ) -> bool {
+        // Idempotent guard: never tear down & recreate an already-active identical stream
+        // (avoids spurious mute/unmute flicker and bidirectional ApplyRole ping-pong).
+        if self.sending_targets.get(device_id) == Some(&target_addr) {
+            return true;
+        }
         if self.sending_targets.contains_key(device_id) {
-            self.deactivate_remote_stream_for(device_id, ui);
+            self.deactivate_remote_stream_for_internal(device_id, ui, false);
         }
 
         if self.selected_apps.is_empty() {
@@ -802,14 +836,21 @@ impl AudioBridge {
 
         self.sending_targets
             .insert(device_id.to_string(), target_addr);
-        let want_peer_send = ui.has_track(&format!("{device_id}-mic"));
-        self.sync_remote_track_directions(target_addr, want_peer_send, true);
+        if notify_peer {
+            let want_peer_send = ui.has_track(&format!("{device_id}-mic"));
+            self.sync_remote_track_directions(target_addr, want_peer_send, true);
+        }
         ui.audio_error = None;
         true
     }
 
     /// Stops the actual QUIC outbound stream to `device_id` without removing it from Output Routes.
-    fn deactivate_remote_stream_for(&mut self, device_id: &str, ui: &mut MediaUiState) {
+    fn deactivate_remote_stream_for_internal(
+        &mut self,
+        device_id: &str,
+        ui: &mut MediaUiState,
+        notify_peer: bool,
+    ) {
         if let Ok(mut guard) = self.quic_tx_slots.lock() {
             guard.retain(|(id, _, _)| id != device_id);
         }
@@ -817,8 +858,10 @@ impl AudioBridge {
             if let Some(transport) = self.transport.as_ref() {
                 transport.stop_sending_to(addr);
             }
-            let want_peer_send = ui.has_track(&format!("{device_id}-mic"));
-            self.sync_remote_track_directions(addr, want_peer_send, false);
+            if notify_peer {
+                let want_peer_send = ui.has_track(&format!("{device_id}-mic"));
+                self.sync_remote_track_directions(addr, want_peer_send, false);
+            }
         }
         if self.sending_targets.is_empty() && ui.incoming_audio_peers.is_empty() {
             ui.audio_connection_status = AudioConnectionStatus::Idle;
@@ -871,10 +914,19 @@ impl AudioBridge {
 
     /// Removes a single paired device from Output Routes and stops its active outbound stream if any.
     pub fn stop_sending_to(&mut self, device_id: &str, ui: &mut MediaUiState) {
+        self.stop_sending_to_internal(device_id, ui, true);
+    }
+
+    fn stop_sending_to_internal(
+        &mut self,
+        device_id: &str,
+        ui: &mut MediaUiState,
+        notify_peer: bool,
+    ) {
         self.selected_remote_targets.remove(device_id);
         ui.audio_streaming_target_ids.retain(|id| id != device_id);
         ui.enabled_remote_output_device_ids.remove(device_id);
-        self.deactivate_remote_stream_for(device_id, ui);
+        self.deactivate_remote_stream_for_internal(device_id, ui, notify_peer);
     }
 
     /// Clears all selected remote Output Routes and stops all active outbound QUIC streams.
@@ -1334,9 +1386,11 @@ impl AudioBridge {
                 } => {
                     let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
                     if ui.allow_remote_control {
+                        let source_id = format!("{}-mic", inbound.peer_device_id);
                         if want_peer_play {
-                            let source_id = format!("{}-mic", inbound.peer_device_id);
-                            ui.add_audio_source_by_id(&source_id);
+                            if !ui.has_track(&source_id) {
+                                ui.add_audio_source_by_id(&source_id);
+                            }
                             if let Some(track) = ui
                                 .mixer_tracks
                                 .iter_mut()
@@ -1347,41 +1401,55 @@ impl AudioBridge {
                             }
                             ui.master_bus.muted = false;
                             self.ensure_default_playback_output_open(ui);
-                        } else {
-                            let source_id = format!("{}-mic", inbound.peer_device_id);
-                            if let Some(track) = ui
-                                .mixer_tracks
-                                .iter_mut()
-                                .find(|t| t.source_id == source_id)
-                            {
-                                track.muted = true;
-                            }
+                        } else if let Some(track) = ui
+                            .mixer_tracks
+                            .iter_mut()
+                            .find(|t| t.source_id == source_id)
+                        {
+                            track.muted = true;
                         }
 
-                        if want_peer_send {
-                            self.pending_remote_send_target =
-                                Some((inbound.peer_device_id.clone(), reply_addr));
-                            if !self.selected_apps.is_empty() {
-                                ui.master_bus.remote_enabled = true;
-                                self.set_remote_output_route_enabled(
-                                    &inbound.peer_device_id,
-                                    reply_addr,
-                                    true,
-                                    ui,
-                                );
-                            }
-                        } else {
-                            if self
-                                .pending_remote_send_target
-                                .as_ref()
-                                .is_some_and(|(id, _)| id == &inbound.peer_device_id)
-                            {
-                                self.pending_remote_send_target = None;
-                            }
-                            if self.is_sending_to(&inbound.peer_device_id) {
-                                self.stop_sending_to(&inbound.peer_device_id, ui);
+                        // Edge-trigger `want_peer_send` and NEVER echo `ApplyRole` back (`notify_peer = false`)
+                        // so bidirectional PC↔PC input+output routing never enters a control ping-pong loop
+                        // or overrides the local user's Output Route / Master Remote toggle.
+                        let prev_send_req = self
+                            .last_remote_requested_send
+                            .insert(inbound.peer_device_id.clone(), want_peer_send);
+                        if prev_send_req != Some(want_peer_send) {
+                            if want_peer_send {
+                                self.pending_remote_send_target =
+                                    Some((inbound.peer_device_id.clone(), reply_addr));
+                                if !self.selected_apps.is_empty()
+                                    && self.sending_targets.get(&inbound.peer_device_id)
+                                        != Some(&reply_addr)
+                                {
+                                    ui.master_bus.remote_enabled = true;
+                                    self.set_remote_output_route_enabled_internal(
+                                        &inbound.peer_device_id,
+                                        reply_addr,
+                                        true,
+                                        ui,
+                                        false,
+                                    );
+                                }
+                            } else {
+                                if self
+                                    .pending_remote_send_target
+                                    .as_ref()
+                                    .is_some_and(|(id, _)| id == &inbound.peer_device_id)
+                                {
+                                    self.pending_remote_send_target = None;
+                                }
+                                if self.is_sending_to(&inbound.peer_device_id) {
+                                    self.stop_sending_to_internal(
+                                        &inbound.peer_device_id,
+                                        ui,
+                                        false,
+                                    );
+                                }
                             }
                         }
+                        self.sync_playback_controls(ui);
                     }
                     let snap = self.build_local_state_snapshot(ui);
                     if let Some(transport) = self.transport.as_ref() {
@@ -1850,6 +1918,128 @@ mod tests {
             (monitor[FRAME_SAMPLES_INTERLEAVED - 1] - 0.25).abs() < 1e-3,
             "expected peer-A-only monitor 0.25, got {}",
             monitor[FRAME_SAMPLES_INTERLEAVED - 1]
+        );
+    }
+
+    #[test]
+    fn bidirectional_apply_role_does_not_echo_or_override_local_remote_toggle() {
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+        use relay_protocol::{control::RemoteControlPacket, discovery::DeviceId};
+
+        use super::{AudioBridge, AudioSourceEntry, AudioSourceKind, MediaUiState};
+
+        let mut bridge_a = AudioBridge::start(
+            0,
+            DeviceId::new("pc-a").unwrap(),
+            vec![DeviceId::new("pc-b").unwrap()],
+        );
+        let mut bridge_b = AudioBridge::start(
+            0,
+            DeviceId::new("pc-b").unwrap(),
+            vec![DeviceId::new("pc-a").unwrap()],
+        );
+        let port_a = bridge_a.local_listen_port();
+        let port_b = bridge_b.local_listen_port();
+        assert!(port_a > 0 && port_b > 0);
+        let addr_a = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port_a);
+        let addr_b = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port_b);
+
+        let mut ui_a = MediaUiState::default();
+        ui_a.paired_device_ids.push("pc-b".into());
+        ui_a.audio_sources.push(AudioSourceEntry {
+            source_id: "pc-b-mic".into(),
+            device_name: "PC-B".into(),
+            source_label: "设备音频".into(),
+            kind: AudioSourceKind::PhoneMicrophone,
+            base_level_l: 0.0,
+            base_level_r: 0.0,
+        });
+        ui_a.add_audio_source_by_id("pc-b-mic");
+
+        let mut ui_b = MediaUiState::default();
+        ui_b.paired_device_ids.push("pc-a".into());
+        ui_b.audio_sources.push(AudioSourceEntry {
+            source_id: "pc-a-mic".into(),
+            device_name: "PC-A".into(),
+            source_label: "设备音频".into(),
+            kind: AudioSourceKind::PhoneMicrophone,
+            base_level_l: 0.0,
+            base_level_r: 0.0,
+        });
+        ui_b.add_audio_source_by_id("pc-a-mic");
+
+        // Both PCs send ApplyRole(want_peer_send=true, want_peer_play=true) to each other.
+        bridge_a
+            .transport
+            .as_ref()
+            .unwrap()
+            .send_control(
+                addr_b,
+                RemoteControlPacket::ApplyRole {
+                    requester_listen_port: port_a,
+                    want_peer_send: true,
+                    want_peer_play: true,
+                },
+            )
+            .unwrap();
+        bridge_b
+            .transport
+            .as_ref()
+            .unwrap()
+            .send_control(
+                addr_a,
+                RemoteControlPacket::ApplyRole {
+                    requester_listen_port: port_b,
+                    want_peer_send: true,
+                    want_peer_play: true,
+                },
+            )
+            .unwrap();
+
+        // Pump both control loops for 150 ms; they must settle cleanly without ping-ponging.
+        let mut a_control_ticks = 0u32;
+        let mut b_control_ticks = 0u32;
+        for _ in 0..15 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            if bridge_a.poll_and_handle_remote_control(&mut ui_a) {
+                a_control_ticks += 1;
+            }
+            if bridge_b.poll_and_handle_remote_control(&mut ui_b) {
+                b_control_ticks += 1;
+            }
+        }
+        assert!(
+            a_control_ticks <= 3 && b_control_ticks <= 3,
+            "control ping-pong detected: a={a_control_ticks}, b={b_control_ticks}"
+        );
+
+        // User on PC-A turns OFF Master Remote switch; PC-B later sending ApplyRole with
+        // unchanged want_peer_send=true & want_peer_play=false must NOT flip PC-A back ON.
+        bridge_a.set_remote_master_enabled(false, &mut ui_a);
+        assert!(!ui_a.master_bus.remote_enabled);
+
+        bridge_b
+            .transport
+            .as_ref()
+            .unwrap()
+            .send_control(
+                addr_a,
+                RemoteControlPacket::ApplyRole {
+                    requester_listen_port: port_b,
+                    want_peer_send: true,
+                    want_peer_play: false,
+                },
+            )
+            .unwrap();
+        for _ in 0..8 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            bridge_a.poll_and_handle_remote_control(&mut ui_a);
+            bridge_b.poll_and_handle_remote_control(&mut ui_b);
+        }
+        assert!(
+            !ui_a.master_bus.remote_enabled,
+            "remote peer toggling want_peer_play must not re-enable local master remote switch"
         );
     }
 }

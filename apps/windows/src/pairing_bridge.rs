@@ -368,6 +368,7 @@ impl PairingBridge {
                     }
                     PairingTransportEvent::DeliveryFailed { pairing_id, reason } => {
                         self.state.reject(pairing_id, reason);
+                        ui.show_add_device_popover = true;
                     }
                 }
             }

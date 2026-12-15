@@ -443,11 +443,37 @@ async fn run_quic_worker(
     debug_counters: Arc<StreamDebugCounters>,
     init_tx: SyncSender<Result<SocketAddr, String>>,
 ) {
-    let mut endpoint = match Endpoint::server(server_cfg, bind_addr) {
-        Ok(ep) => ep,
-        Err(err) => {
-            let _ = init_tx.send(Err(err.to_string()));
+    let mut endpoint = if bind_addr.ip().is_unspecified() {
+        let std_udp = match crate::dual_stack::bind_dual_stack_udp(bind_addr.port(), None) {
+            Ok(sock) => sock,
+            Err(err) => {
+                let _ = init_tx.send(Err(err.to_string()));
+                return;
+            }
+        };
+        let Some(runtime) = quinn::default_runtime() else {
+            let _ = init_tx.send(Err("QUIC 运行时初始化失败".into()));
             return;
+        };
+        match Endpoint::new(
+            quinn::EndpointConfig::default(),
+            Some(server_cfg),
+            std_udp,
+            runtime,
+        ) {
+            Ok(ep) => ep,
+            Err(err) => {
+                let _ = init_tx.send(Err(err.to_string()));
+                return;
+            }
+        }
+    } else {
+        match Endpoint::server(server_cfg, bind_addr) {
+            Ok(ep) => ep,
+            Err(err) => {
+                let _ = init_tx.send(Err(err.to_string()));
+                return;
+            }
         }
     };
     endpoint.set_default_client_config(client_cfg.clone());
@@ -458,8 +484,19 @@ async fn run_quic_worker(
             return;
         }
     };
-    let plain_bind_addr = SocketAddr::new(bind_addr.ip(), plain_udp_port_for(local_addr.port()));
-    let plain_rx_socket = TokioUdpSocket::bind(plain_bind_addr).await.ok();
+    let plain_port = plain_udp_port_for(local_addr.port());
+    let plain_rx_socket = if bind_addr.ip().is_unspecified() {
+        crate::dual_stack::bind_dual_stack_udp(plain_port, None)
+            .ok()
+            .and_then(|s| {
+                s.set_nonblocking(true).ok()?;
+                TokioUdpSocket::from_std(s).ok()
+            })
+    } else {
+        TokioUdpSocket::bind(SocketAddr::new(bind_addr.ip(), plain_port))
+            .await
+            .ok()
+    };
     let _ = init_tx.send(Ok(local_addr));
 
     let accept_endpoint = endpoint.clone();
@@ -596,7 +633,9 @@ async fn send_control_packet(
     if payload.len() > MAX_CONTROL_PACKET_BYTES {
         return;
     }
-    let Ok(connecting) = endpoint.connect(target_addr, "airrelay.local") else {
+    let ep_is_v6 = endpoint.local_addr().map(|a| a.is_ipv6()).unwrap_or(false);
+    let dial_target = crate::dual_stack::adapt_target_for_socket(ep_is_v6, target_addr);
+    let Ok(connecting) = endpoint.connect(dial_target, "airrelay.local") else {
         return;
     };
     let Ok(conn) = tokio::time::timeout(Duration::from_secs(2), connecting)
@@ -722,9 +761,12 @@ async fn run_sender_with_reconnect(
         // create a fresh ephemeral client endpoint so a pre-permission UDP socket cannot stall forever.
         let mut owned_retry_ep: Option<Endpoint> = None;
         let dial_ep = if attempt > 0 {
-            if let Ok(mut fresh) =
-                Endpoint::client(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0))
-            {
+            let retry_bind = if target_addr.is_ipv6() {
+                SocketAddr::new(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED), 0)
+            } else {
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
+            };
+            if let Ok(mut fresh) = Endpoint::client(retry_bind) {
                 fresh.set_default_client_config(client_cfg.clone());
                 owned_retry_ep = Some(fresh);
             }
@@ -733,7 +775,9 @@ async fn run_sender_with_reconnect(
             &endpoint
         };
 
-        let Ok(connecting) = dial_ep.connect(target_addr, "airrelay.local") else {
+        let dial_is_v6 = dial_ep.local_addr().map(|a| a.is_ipv6()).unwrap_or(false);
+        let dial_target = crate::dual_stack::adapt_target_for_socket(dial_is_v6, target_addr);
+        let Ok(connecting) = dial_ep.connect(dial_target, "airrelay.local") else {
             attempt = attempt.saturating_add(1);
             continue;
         };
@@ -1475,7 +1519,11 @@ async fn handle_incoming_connection(
     dropped_control: Arc<AtomicU64>,
     debug_counters: Arc<StreamDebugCounters>,
 ) {
-    let peer_addr = conn.remote_address();
+    let raw_peer_addr = conn.remote_address();
+    let peer_addr = SocketAddr::new(
+        crate::dual_stack::normalize_peer_ip(raw_peer_addr.ip()),
+        raw_peer_addr.port(),
+    );
 
     // Enforce paired-peer allowlist on the first bidirectional control stream (`NFR-04`).
     let Ok(Ok((mut send, mut recv))) =

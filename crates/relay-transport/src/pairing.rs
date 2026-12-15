@@ -11,7 +11,7 @@
 use std::{
     fmt,
     io::{self, BufRead, BufReader, Read, Write},
-    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+    net::{SocketAddr, TcpListener, TcpStream},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -123,7 +123,7 @@ impl LanPairingTransport {
         for offset in 0..32u16 {
             let candidate = start.saturating_add(offset);
             if candidate > 0
-                && let Ok(bound) = TcpListener::bind((Ipv4Addr::UNSPECIFIED, candidate))
+                && let Ok(bound) = crate::dual_stack::bind_dual_stack_tcp(candidate)
             {
                 listener = Some(bound);
                 break;
@@ -131,7 +131,7 @@ impl LanPairingTransport {
         }
         let listener = match listener {
             Some(bound) => bound,
-            None => TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0))
+            None => crate::dual_stack::bind_dual_stack_tcp(0)
                 .map_err(PairingTransportError::BindFailed)?,
         };
         Self::from_listener(listener)
@@ -139,7 +139,7 @@ impl LanPairingTransport {
 
     #[cfg(test)]
     fn bind_loopback() -> Result<Self, PairingTransportError> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .map_err(PairingTransportError::BindFailed)?;
         Self::from_listener(listener)
     }
@@ -250,7 +250,7 @@ fn run_worker(
                             &dropped_events,
                             PairingTransportEvent::DeliveryFailed {
                                 pairing_id,
-                                reason: format!("无法连接对方设备（{err}）"),
+                                reason: format!("无法连接 {target_addr}（{err}）"),
                             },
                         );
                     }
@@ -320,8 +320,10 @@ fn read_signal(stream: TcpStream, peer_addr: SocketAddr) -> Option<PairingTransp
             }
             let device_id = DeviceId::new(initiator_id).ok()?;
             let code = PairingCode::from_digits(code_digits).ok()?;
-            let callback_addr =
-                SocketAddr::new(normalize_peer_ip(peer_addr.ip()), initiator_service_port);
+            let callback_addr = SocketAddr::new(
+                crate::dual_stack::normalize_peer_ip(peer_addr.ip()),
+                initiator_service_port,
+            );
             Some(PairingTransportEvent::IncomingRequest {
                 pairing_id: PairingId(pairing_id),
                 target: PairingTarget {
@@ -360,16 +362,6 @@ fn read_signal(stream: TcpStream, peer_addr: SocketAddr) -> Option<PairingTransp
             let device_id = DeviceId::new(sender_id).ok()?;
             Some(PairingTransportEvent::RemoteUnpaired { device_id })
         }
-    }
-}
-
-fn normalize_peer_ip(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(v6) => v6
-            .to_ipv4_mapped()
-            .map(IpAddr::V4)
-            .unwrap_or(IpAddr::V6(v6)),
-        IpAddr::V4(v4) => IpAddr::V4(v4),
     }
 }
 

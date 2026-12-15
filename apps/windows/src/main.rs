@@ -1014,6 +1014,15 @@ impl DesktopView {
     }
 
     pub(crate) fn begin_manual_address_pairing(&mut self, address: String, cx: &mut Context<Self>) {
+        let trimmed = address.trim();
+        let address = if let Ok(sock) = trimmed.parse::<std::net::SocketAddr>() {
+            sock.to_string()
+        } else if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
+            std::net::SocketAddr::new(ip, relay_protocol::discovery::DEFAULT_SERVICE_PORT)
+                .to_string()
+        } else {
+            trimmed.to_string()
+        };
         let normalized: String = address
             .chars()
             .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })

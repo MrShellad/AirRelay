@@ -171,17 +171,22 @@ impl UdpVideoReceiver {
         allowed_peers: impl IntoIterator<Item = String>,
         decoder: Box<dyn VideoDecoder>,
     ) -> Result<Self, UdpVideoError> {
-        let domain = match bind_addr {
-            SocketAddr::V4(_) => Domain::IPV4,
-            SocketAddr::V6(_) => Domain::IPV6,
+        let socket: UdpSocket = if bind_addr.ip().is_unspecified() {
+            crate::dual_stack::bind_dual_stack_udp(bind_addr.port(), Some(UDP_SOCKET_RCVBUF_BYTES))
+                .map_err(|err| UdpVideoError::Bind(err.to_string()))?
+        } else {
+            let domain = match bind_addr {
+                SocketAddr::V4(_) => Domain::IPV4,
+                SocketAddr::V6(_) => Domain::IPV6,
+            };
+            let raw_socket = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))
+                .map_err(|err| UdpVideoError::Bind(err.to_string()))?;
+            let _ = raw_socket.set_recv_buffer_size(UDP_SOCKET_RCVBUF_BYTES);
+            raw_socket
+                .bind(&bind_addr.into())
+                .map_err(|err| UdpVideoError::Bind(err.to_string()))?;
+            raw_socket.into()
         };
-        let raw_socket = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))
-            .map_err(|err| UdpVideoError::Bind(err.to_string()))?;
-        let _ = raw_socket.set_recv_buffer_size(UDP_SOCKET_RCVBUF_BYTES);
-        raw_socket
-            .bind(&bind_addr.into())
-            .map_err(|err| UdpVideoError::Bind(err.to_string()))?;
-        let socket: UdpSocket = raw_socket.into();
         let local_addr = socket
             .local_addr()
             .map_err(|err| UdpVideoError::Bind(err.to_string()))?;
@@ -217,7 +222,12 @@ impl UdpVideoReceiver {
             })
             .map_err(|err| UdpVideoError::ThreadSpawn(err.to_string()))?;
 
-        let tcp_worker = match TcpListener::bind(local_addr) {
+        let tcp_listener_res = if bind_addr.ip().is_unspecified() {
+            crate::dual_stack::bind_dual_stack_tcp(local_addr.port())
+        } else {
+            TcpListener::bind(local_addr)
+        };
+        let tcp_worker = match tcp_listener_res {
             Ok(listener) => {
                 let _ = listener.set_nonblocking(true);
                 let allowed_for_tcp = Arc::clone(&allowed_peers);

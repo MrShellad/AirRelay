@@ -2,6 +2,7 @@
 
 #[cfg(feature = "mdns-rs")]
 pub mod discovery;
+pub mod dual_stack;
 pub mod net_info;
 pub mod opus_codec;
 pub mod pairing;

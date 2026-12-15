@@ -165,30 +165,55 @@ final class BonjourDiscoveryService: NSObject {
         return result
     }
 
-    private static func extractIPv4Address(from addresses: [Data]?) -> String? {
+    private static func extractPreferredIPAddress(from addresses: [Data]?) -> String? {
         guard let addresses else { return nil }
+        var fallbackIPv6: String?
         for data in addresses {
-            let ip: String? = data.withUnsafeBytes { rawBuffer in
+            let resolved: (isV4: Bool, ip: String)? = data.withUnsafeBytes { rawBuffer in
                 guard let base = rawBuffer.baseAddress,
-                      rawBuffer.count >= MemoryLayout<sockaddr_in>.size else {
+                      rawBuffer.count >= MemoryLayout<sockaddr>.size else {
                     return nil
                 }
                 let sa = base.assumingMemoryBound(to: sockaddr.self)
-                guard sa.pointee.sa_family == sa_family_t(AF_INET) else {
-                    return nil
+                if sa.pointee.sa_family == sa_family_t(AF_INET),
+                   rawBuffer.count >= MemoryLayout<sockaddr_in>.size {
+                    var addr = base.assumingMemoryBound(to: sockaddr_in.self).pointee.sin_addr
+                    var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                    guard inet_ntop(AF_INET, &addr, &buffer, socklen_t(INET_ADDRSTRLEN)) != nil else {
+                        return nil
+                    }
+                    let ip = String(cString: buffer)
+                    if !ip.isEmpty && ip != "0.0.0.0" && ip != "127.0.0.1" {
+                        return (true, ip)
+                    }
+                } else if sa.pointee.sa_family == sa_family_t(AF_INET6),
+                          rawBuffer.count >= MemoryLayout<sockaddr_in6>.size {
+                    var addr6 = base.assumingMemoryBound(to: sockaddr_in6.self).pointee.sin6_addr
+                    var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+                    guard inet_ntop(AF_INET6, &addr6, &buffer, socklen_t(INET6_ADDRSTRLEN)) != nil else {
+                        return nil
+                    }
+                    let ip = String(cString: buffer)
+                    let lower = ip.lowercased()
+                    // Skip loopback, unspecified, multicast, and bare fe80:: link-local addresses.
+                    if !ip.isEmpty && lower != "::1" && lower != "::"
+                        && !lower.hasPrefix("fe8") && !lower.hasPrefix("fe9")
+                        && !lower.hasPrefix("fea") && !lower.hasPrefix("feb")
+                        && !lower.hasPrefix("ff") {
+                        return (false, ip)
+                    }
                 }
-                var addr = base.assumingMemoryBound(to: sockaddr_in.self).pointee.sin_addr
-                var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-                guard inet_ntop(AF_INET, &addr, &buffer, socklen_t(INET_ADDRSTRLEN)) != nil else {
-                    return nil
-                }
-                return String(cString: buffer)
+                return nil
             }
-            if let ip, !ip.isEmpty, ip != "0.0.0.0", ip != "127.0.0.1" {
-                return ip
+            if let resolved {
+                if resolved.isV4 {
+                    return resolved.ip
+                } else if fallbackIPv6 == nil {
+                    fallbackIPv6 = resolved.ip
+                }
             }
         }
-        return nil
+        return fallbackIPv6
     }
 }
 
@@ -243,7 +268,7 @@ extension BonjourDiscoveryService: NetServiceDelegate {
 
     func netServiceDidResolveAddress(_ sender: NetService) {
         guard sender.port > 0, sender.port <= Int(UInt16.max),
-              let ip = Self.extractIPv4Address(from: sender.addresses) else {
+              let ip = Self.extractPreferredIPAddress(from: sender.addresses) else {
             return
         }
         let txt = Self.decodeTXTRecords(from: sender.txtRecordData())
