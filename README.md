@@ -24,8 +24,8 @@ Remove-Item Env:AIRRELAY_UI_PREVIEW
 cargo test -p relay-protocol -p relay-core
 ```
 
-## Windows MSI
+## Windows 打包
 
-在 Windows 11 的 MSVC 开发环境中运行 `./scripts/build-msi.ps1`，生成可安装的 x64 MSI。首次运行会从 NuGet 恢复仓库固定版本的 WiX 工具。安装、卸载、升级和验证步骤见 [Windows MSI 打包说明](docs/windows-msi.md)。
+在 Windows 11 的 MSVC 开发环境中运行 `./scripts/build-msi.ps1`，生成可安装的 x64 MSI；运行 `./scripts/build-portable.ps1`，生成免安装的 x64 EXE。双击启动请使用 `scripts/build-portable.cmd`，它会保留结果窗口。免安装构建日志保存在 `dist/build-portable.log`。两个脚本都使用带锁定依赖的 Release 构建，输出到 `dist/`。MSI 首次运行会从 NuGet 恢复仓库固定版本的 WiX 工具。使用方法和验证步骤见 [Windows 打包说明](docs/windows-msi.md)。
 
 设计和编码约定见 [docs](docs/README.md)。**解耦边界**：GPUI 只展示状态和发送命令；核心不依赖 UI、系统 API 或网络实现；平台适配器在外层实现核心端口。

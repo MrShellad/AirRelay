@@ -66,6 +66,7 @@ impl ActiveMultiAppMixer {
         ui: &MediaUiState,
         quic_tx_slots: QuicOutboundList,
         master_sinks_slot: MasterSinkList,
+        native_vmic_sink: NativeVmicSlot,
         monitor_sink: Option<Arc<WasapiAudioPlayback>>,
         remote_peer_mixer: Arc<RemotePeerMixer>,
         test_tone_enabled: Arc<AtomicBool>,
@@ -138,6 +139,7 @@ impl ActiveMultiAppMixer {
                     master_for_worker,
                     quic_tx_slots,
                     master_sinks_slot,
+                    native_vmic_sink,
                     monitor_sink,
                     remote_peer_mixer,
                     test_tone_enabled,
@@ -223,6 +225,7 @@ fn run_multi_app_mixer(
     master_control: Arc<MasterMixControl>,
     quic_tx_slots: QuicOutboundList,
     master_sinks_slot: MasterSinkList,
+    native_vmic_sink: NativeVmicSlot,
     monitor_sink: Option<Arc<WasapiAudioPlayback>>,
     remote_peer_mixer: Arc<RemotePeerMixer>,
     test_tone_enabled: Arc<AtomicBool>,
@@ -442,6 +445,11 @@ fn run_multi_app_mixer(
                         for (_, sink) in guard.iter() {
                             sink.push_interleaved_stereo(&mixed_vmic);
                         }
+                    }
+                    if let Ok(guard) = native_vmic_sink.try_lock()
+                        && let Some(native_sink) = guard.as_ref()
+                    {
+                        native_sink.push_interleaved_stereo(&mixed_vmic);
                     }
                 }
 

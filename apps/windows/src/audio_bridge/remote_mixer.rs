@@ -557,6 +557,7 @@ fn run_standalone_remote_mixer(
     remote_peer_mixer: Arc<RemotePeerMixer>,
     monitor_sink: Option<Arc<WasapiAudioPlayback>>,
     master_sinks_slot: MasterSinkList,
+    native_vmic_sink: NativeVmicSlot,
     mixer_active: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
 ) {
@@ -606,15 +607,27 @@ fn run_standalone_remote_mixer(
                 apply_master_bus_dsp(&mut mixed_monitor, 1.0, false, true);
                 monitor.push_interleaved_stereo(&mixed_monitor);
             }
-            if any_master
-                && vmic_enabled
-                && !master_muted
-                && let Ok(guard) = master_sinks_slot.try_lock()
-                && !guard.is_empty()
-            {
-                apply_master_bus_dsp(&mut mixed_master, master_gain, false, limiter_enabled);
-                for (_, master_sink) in guard.iter() {
-                    master_sink.push_interleaved_stereo(&mixed_master);
+            if any_master && vmic_enabled && !master_muted {
+                let has_wasapi = master_sinks_slot
+                    .try_lock()
+                    .map(|g| !g.is_empty())
+                    .unwrap_or(false);
+                let has_native = native_vmic_sink
+                    .try_lock()
+                    .map(|g| g.is_some())
+                    .unwrap_or(false);
+                if has_wasapi || has_native {
+                    apply_master_bus_dsp(&mut mixed_master, master_gain, false, limiter_enabled);
+                    if let Ok(guard) = master_sinks_slot.try_lock() {
+                        for (_, master_sink) in guard.iter() {
+                            master_sink.push_interleaved_stereo(&mixed_master);
+                        }
+                    }
+                    if let Ok(guard) = native_vmic_sink.try_lock()
+                        && let Some(native_sink) = guard.as_ref()
+                    {
+                        native_sink.push_interleaved_stereo(&mixed_master);
+                    }
                 }
             }
         }

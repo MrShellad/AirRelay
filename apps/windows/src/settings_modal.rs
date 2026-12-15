@@ -856,11 +856,217 @@ impl DesktopView {
 
     fn render_audio_video_settings(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
         let lang = self.ui.language;
+        let vmic = &self.ui.virtual_mic_status;
+        let show_native_ui = crate::view_model::SHOW_NATIVE_VMIC_UI;
+        let vmic_ready = if show_native_ui {
+            vmic.state.is_ready()
+        } else {
+            vmic.bridge_device_count > 0
+        };
+        let vmic_badge_color = if vmic_ready {
+            theme.emerald_400
+        } else {
+            theme.amber_400
+        };
+        let vmic_badge_bg = if vmic_ready {
+            theme.emerald_tint_bg
+        } else {
+            theme.surface_base
+        };
+        let vmic_badge_label = if show_native_ui {
+            vmic.state.label().to_string()
+        } else if vmic_ready {
+            "已就绪".to_string()
+        } else {
+            "未检测到驱动".to_string()
+        };
+        let vmic_probe_summary = if show_native_ui {
+            format!(
+                "自有驱动：{} · 第三方虚拟声卡：{} 个",
+                if vmic.native_driver_detected {
+                    "已就绪"
+                } else {
+                    "未安装"
+                },
+                vmic.bridge_device_count
+            )
+        } else if vmic_ready {
+            format!(
+                "已检测到 {} 个虚拟声卡端点（建议统一设为 48000 Hz）",
+                vmic.bridge_device_count
+            )
+        } else {
+            "安装免费 VB-Cable 后，即可在 OBS / TeamSpeak / Discord 中直接选用 AirRelay 混音"
+                .to_string()
+        };
+
         div()
             .w_full()
             .flex()
             .flex_col()
             .gap_3()
+            // Desktop Virtual Microphone Status & Driver Setup
+            .child(
+                div()
+                    .w_full()
+                    .p_3()
+                    .rounded(px(radius::XL))
+                    .bg(theme.surface_raised)
+                    .flex()
+                    .flex_col()
+                    .gap_2p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(icons::render(
+                                        Icon::MicrophoneFill,
+                                        14.0,
+                                        if vmic_ready {
+                                            theme.emerald_400
+                                        } else {
+                                            theme.cyan_400
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(px(typography::XS))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.text_white)
+                                            .child(if show_native_ui {
+                                                "桌面端虚拟麦克风后端"
+                                            } else {
+                                                "虚拟麦克风（VB-Cable）"
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py(px(2.0))
+                                    .rounded(px(radius::FULL))
+                                    .bg(vmic_badge_bg)
+                                    .text_size(px(typography::MICRO))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(vmic_badge_color)
+                                    .child(vmic_badge_label),
+                            ),
+                    )
+                    .when(show_native_ui, |col| {
+                        col.child(
+                            ButtonGroup::new("settings-vmic-backend", "桌面端虚拟麦克风后端")
+                                .items(
+                                    relay_core::virtual_mic::VirtualMicBackendKind::ALL
+                                        .into_iter()
+                                        .map(|kind| {
+                                            ButtonGroupItem::new(
+                                                format!("settings-vmic-{}", kind.as_str()),
+                                                kind.short_label(),
+                                            )
+                                            .active(self.ui.virtual_mic_backend == kind)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.ui.virtual_mic_backend = kind;
+                                                this.audio.sync_virtual_mic_backend(&mut this.ui);
+                                                this.ui.settings_notice = Some(format!(
+                                                    "虚拟麦克风后端已切换：{}",
+                                                    kind.label()
+                                                ));
+                                                cx.notify();
+                                            }))
+                                        }),
+                                )
+                                .render(theme),
+                        )
+                    })
+                    .child(
+                        div()
+                            .w_full()
+                            .px_2p5()
+                            .py_2()
+                            .rounded(px(radius::LG))
+                            .bg(theme.surface_base)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .when(vmic_ready, |info| {
+                                        info.child(
+                                            div()
+                                                .text_size(px(typography::MICRO))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme.text_primary)
+                                                .truncate()
+                                                .child(format!(
+                                                    "当前端点：{} ({} kHz)",
+                                                    vmic.endpoint_name,
+                                                    vmic.sample_rate_hz / 1000
+                                                )),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .text_size(px(typography::MICRO))
+                                            .text_color(theme.text_muted)
+                                            .child(vmic_probe_summary),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .flex_shrink_0()
+                                    .when(!vmic_ready && !show_native_ui, |row| {
+                                        row.child(
+                                            Button::new("settings-download-vbcable-btn", "前往下载")
+                                                .variant(ButtonVariant::Primary)
+                                                .size(ButtonSize::Xs)
+                                                .on_click(cx.listener(|_, _, _, cx| {
+                                                    cx.open_url(
+                                                        crate::view_model::VBCABLE_DOWNLOAD_URL,
+                                                    );
+                                                }))
+                                                .render(theme),
+                                        )
+                                    })
+                                    .child(
+                                        Button::new("reprobe-vmic-backend-btn", "重新检测")
+                                            .icon(Icon::Refresh)
+                                            .variant(ButtonVariant::Secondary)
+                                            .size(ButtonSize::Xs)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.refresh_output_devices_async(cx);
+                                                this.ui.settings_notice =
+                                                    Some("正在重新检测虚拟声卡设备...".into());
+                                                cx.notify();
+                                            }))
+                                            .render(theme),
+                                    ),
+                            ),
+                    )
+                    .when(show_native_ui, |col| {
+                        col.child(
+                            div()
+                                .text_size(px(typography::MICRO))
+                                .text_color(theme.text_muted)
+                                .child("自动模式优先接入 AirRelay 自有驱动（native/virtual-mic），未安装时无缝回退至 VB-Cable / VoiceMeeter"),
+                        )
+                    }),
+            )
             // Output buffer latency
             .child(
                 div()
@@ -1491,6 +1697,141 @@ impl DesktopView {
                         self.audio.local_device_id(),
                         theme,
                     )),
+            )
+    }
+
+    /// Lightweight, non-intrusive first-launch onboarding modal shown once when no virtual
+    /// audio cable (VB-Cable / VoiceMeeter) is detected on the host.
+    pub(crate) fn render_vbcable_guide_modal(
+        &self,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id("vbcable-guide-backdrop")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .bg(theme.modal_backdrop)
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_4()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.ui.show_vbcable_guide_modal = false;
+                this.ui.vbcable_guide_dismissed = true;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("vbcable-guide-dialog")
+                    .occlude()
+                    .role(Role::Dialog)
+                    .aria_label("启用虚拟麦克风引导")
+                    .w(px(396.0))
+                    .max_w_full()
+                    .p_5()
+                    .rounded(px(radius::XL))
+                    .bg(theme.popover_bg)
+                    .shadow(theme.shadow_floating())
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_4()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .size(px(46.0))
+                            .rounded(px(radius::XL))
+                            .bg(theme.cyan_tint_bg)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icons::render(Icon::MicrophoneFill, 22.0, theme.cyan_400)),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .text_size(px(typography::BASE))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(theme.text_white)
+                                    .text_center()
+                                    .child("启用虚拟麦克风"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(typography::XS))
+                                    .text_color(theme.text_secondary)
+                                    .text_center()
+                                    .child("未检测到虚拟声卡驱动。若需在 OBS、TeamSpeak、Discord 中接收 AirRelay 混音，推荐安装免费的 VB-Cable（约 1 MB，安装后无需重启软件）。"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .px_3()
+                            .py_2()
+                            .rounded(px(radius::LG))
+                            .bg(theme.surface_base)
+                            .text_size(px(typography::MICRO))
+                            .text_color(theme.text_muted)
+                            .child("小贴士：安装后建议在系统声音设置中将 CABLE Input 与 CABLE Output 采样率均设为 48000 Hz，以获得最佳音质并避免吞音。"),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                Button::new("vbcable-guide-download", "前往官网下载 VB-Cable")
+                                    .variant(ButtonVariant::Primary)
+                                    .size(ButtonSize::Md)
+                                    .full_width(true)
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.open_url(crate::view_model::VBCABLE_DOWNLOAD_URL);
+                                    }))
+                                    .render(theme),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("vbcable-guide-reprobe", "已安装，重新检测")
+                                            .icon(Icon::Refresh)
+                                            .variant(ButtonVariant::Tinted)
+                                            .size(ButtonSize::Sm)
+                                            .full_width(true)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.refresh_output_devices_async(cx);
+                                                cx.notify();
+                                            }))
+                                            .render(theme),
+                                    )
+                                    .child(
+                                        Button::new("vbcable-guide-skip", "暂不需要")
+                                            .variant(ButtonVariant::Secondary)
+                                            .size(ButtonSize::Sm)
+                                            .full_width(true)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.ui.show_vbcable_guide_modal = false;
+                                                this.ui.vbcable_guide_dismissed = true;
+                                                cx.notify();
+                                            }))
+                                            .render(theme),
+                                    ),
+                            ),
+                    ),
             )
     }
 }

@@ -1377,20 +1377,99 @@ impl DesktopView {
                             .flex_col()
                             .gap_1p5()
                             .when(items.is_empty(), |col| {
-                                col.child(
-                                    div()
-                                        .p_3()
-                                        .rounded(px(radius::LG))
-                                        .bg(theme.surface_raised)
-                                        .text_size(px(typography::XXS))
-                                        .text_color(theme.text_muted)
-                                        .text_center()
-                                        .child(if active_filter == OutputRoutesFilter::Selected {
-                                            lang.text(Message::NoActiveOutputRoutes)
-                                        } else {
-                                            lang.text(Message::NoOutputDevices)
-                                        }),
-                                )
+                                if active_filter == OutputRoutesFilter::VirtualMic {
+                                    col.child(
+                                        div()
+                                            .p_3()
+                                            .rounded(px(radius::LG))
+                                            .bg(theme.surface_raised)
+                                            .flex()
+                                            .flex_col()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .size(px(32.0))
+                                                    .rounded(px(radius::LG))
+                                                    .bg(theme.cyan_tint_bg)
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(icons::render(
+                                                        Icon::MicrophoneFill,
+                                                        16.0,
+                                                        theme.cyan_400,
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(typography::XS))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(theme.text_white)
+                                                    .text_center()
+                                                    .child("未检测到虚拟麦克风"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(typography::MICRO))
+                                                    .text_color(theme.text_muted)
+                                                    .text_center()
+                                                    .child("安装免费 VB-Cable 后即可供 OBS / TS / Discord 使用"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_1p5()
+                                                    .child(
+                                                        Button::new(
+                                                            "route-vmic-download-vbcable",
+                                                            "下载 VB-Cable",
+                                                        )
+                                                        .variant(ButtonVariant::Primary)
+                                                        .size(ButtonSize::Xs)
+                                                        .full_width(true)
+                                                        .on_click(cx.listener(|_, _, _, cx| {
+                                                            cx.open_url(
+                                                                crate::view_model::VBCABLE_DOWNLOAD_URL,
+                                                            );
+                                                        }))
+                                                        .render(theme),
+                                                    )
+                                                    .child(
+                                                        Button::new(
+                                                            "route-vmic-reprobe-vbcable",
+                                                            "已安装，重新检测",
+                                                        )
+                                                        .icon(Icon::Refresh)
+                                                        .variant(ButtonVariant::Secondary)
+                                                        .size(ButtonSize::Xs)
+                                                        .full_width(true)
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.refresh_output_devices_async(cx);
+                                                            cx.notify();
+                                                        }))
+                                                        .render(theme),
+                                                    ),
+                                            ),
+                                    )
+                                } else {
+                                    col.child(
+                                        div()
+                                            .p_3()
+                                            .rounded(px(radius::LG))
+                                            .bg(theme.surface_raised)
+                                            .text_size(px(typography::XXS))
+                                            .text_color(theme.text_muted)
+                                            .text_center()
+                                            .child(if active_filter == OutputRoutesFilter::Selected {
+                                                lang.text(Message::NoActiveOutputRoutes)
+                                            } else {
+                                                lang.text(Message::NoOutputDevices)
+                                            }),
+                                    )
+                                }
                             })
                             .children(items),
                     ),

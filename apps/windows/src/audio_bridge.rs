@@ -25,6 +25,7 @@ use relay_core::{
         detect_acoustic_ping_latency, generate_acoustic_ping_chirp,
     },
     denoise::{DenoiseMode, VoiceDenoiser},
+    virtual_mic::{VirtualMicBackendKind, VirtualMicSink},
 };
 use relay_protocol::{
     control::{
@@ -37,7 +38,10 @@ use relay_protocol::{
     },
 };
 use relay_transport::{QuinnAudioTransport, RemoteControlInbound};
-use relay_windows::{WasapiAudioPlayback, WasapiLoopbackCapture, record_default_mic_for_ping};
+use relay_windows::{
+    NativeDriverVirtualMicSink, WasapiAudioPlayback, WasapiLoopbackCapture,
+    probe_virtual_mic_status, record_default_mic_for_ping,
+};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::view_model::{
@@ -67,6 +71,8 @@ const METER_RELEASE_DECAY_PER_TICK: f32 = 0.965;
 const METER_SILENCE_FLOOR: f32 = 0.0005;
 
 // Mixer implementations share the application-level ports and state in this module.
+type NativeVmicSlot = Arc<Mutex<Option<Arc<NativeDriverVirtualMicSink>>>>;
+
 include!("audio_bridge/remote_mixer.rs");
 include!("audio_bridge/local_mixer.rs");
 
@@ -82,6 +88,7 @@ pub struct AudioBridge {
     active_mixer: Option<ActiveMultiAppMixer>,
     quic_tx_slots: QuicOutboundList,
     master_sinks_slot: MasterSinkList,
+    native_vmic_sink: NativeVmicSlot,
     mixer_active: Arc<AtomicBool>,
     test_tone_enabled: Arc<AtomicBool>,
     ping_trigger: Arc<AtomicBool>,
@@ -117,6 +124,7 @@ impl AudioBridge {
             Arc::new(sink)
         });
         let master_sinks_slot: MasterSinkList = Arc::new(Mutex::new(Vec::new()));
+        let native_vmic_sink: NativeVmicSlot = Arc::new(Mutex::new(None));
         let remote_peer_mixer = Arc::new(RemotePeerMixer::new());
         let mixer_active = Arc::new(AtomicBool::new(false));
         let remote_mixer_stop = Arc::new(AtomicBool::new(false));
@@ -124,6 +132,7 @@ impl AudioBridge {
             let mixer_for_thread = Arc::clone(&remote_peer_mixer);
             let monitor_for_thread = playback.clone();
             let master_for_thread = Arc::clone(&master_sinks_slot);
+            let native_vmic_for_thread = Arc::clone(&native_vmic_sink);
             let active_for_thread = Arc::clone(&mixer_active);
             let stop_for_thread = Arc::clone(&remote_mixer_stop);
             thread::Builder::new()
@@ -133,6 +142,7 @@ impl AudioBridge {
                         mixer_for_thread,
                         monitor_for_thread,
                         master_for_thread,
+                        native_vmic_for_thread,
                         active_for_thread,
                         stop_for_thread,
                     );
@@ -162,6 +172,7 @@ impl AudioBridge {
             active_mixer: None,
             quic_tx_slots: Arc::new(Mutex::new(Vec::new())),
             master_sinks_slot,
+            native_vmic_sink,
             mixer_active,
             test_tone_enabled: Arc::new(AtomicBool::new(false)),
             ping_trigger: Arc::new(AtomicBool::new(false)),
@@ -232,6 +243,79 @@ impl AudioBridge {
                 self.open_master_output_sink(id, ui);
             }
         }
+        self.sync_virtual_mic_backend(ui);
+
+        // First-launch VB-Cable detection & auto-attach closure.
+        let has_virtual_cable = ui.virtual_mic_status.bridge_device_count > 0;
+        if has_virtual_cable {
+            if ui.show_vbcable_guide_modal {
+                ui.show_vbcable_guide_modal = false;
+                ui.vbcable_guide_dismissed = true;
+                let any_vmic_enabled = ui
+                    .output_devices
+                    .iter()
+                    .any(|d| d.is_virtual && ui.is_local_output_enabled(&d.id));
+                if !any_vmic_enabled
+                    && let Some(first_vmic_id) = ui
+                        .output_devices
+                        .iter()
+                        .find(|d| d.is_virtual)
+                        .map(|d| d.id.clone())
+                {
+                    self.select_local_output_device(first_vmic_id.clone(), ui);
+                    self.set_local_output_device_enabled(first_vmic_id, true, ui);
+                }
+                ui.settings_notice = Some("已检测到虚拟声卡并自动接入虚拟麦克风".into());
+            }
+        } else if !ui.vbcable_probe_completed && !ui.vbcable_guide_dismissed {
+            ui.show_vbcable_guide_modal = true;
+        }
+        ui.vbcable_probe_completed = true;
+    }
+
+    /// Re-probes host virtual microphone drivers (native SysVAD IPC + third-party virtual cables),
+    /// activates or releases the native IPC sink according to `ui.virtual_mic_backend`, and
+    /// projects an immutable `VirtualMicStatusSnapshot` into `MediaUiState`.
+    pub fn sync_virtual_mic_backend(&self, ui: &mut MediaUiState) {
+        let effective_pref = if crate::view_model::SHOW_NATIVE_VMIC_UI {
+            ui.virtual_mic_backend
+        } else {
+            VirtualMicBackendKind::ThirdPartyBridge
+        };
+        let wants_native = matches!(
+            effective_pref,
+            VirtualMicBackendKind::Auto | VirtualMicBackendKind::NativeDriver
+        );
+        if let Ok(mut slot) = self.native_vmic_sink.lock() {
+            if wants_native {
+                if slot.is_none()
+                    && let Ok(native) = NativeDriverVirtualMicSink::open_default()
+                {
+                    *slot = Some(Arc::new(native));
+                }
+            } else if let Some(prev) = slot.take() {
+                prev.stop();
+            }
+        }
+
+        let active_bridge_names: Vec<String> = ui
+            .output_devices
+            .iter()
+            .filter(|d| d.is_virtual && ui.is_local_output_enabled(&d.id))
+            .map(|d| d.name.clone())
+            .collect();
+
+        let active_native = self
+            .native_vmic_sink
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone());
+        ui.virtual_mic_status = probe_virtual_mic_status(
+            effective_pref,
+            &ui.output_devices,
+            active_native.as_deref().map(|s| s as &dyn VirtualMicSink),
+            &active_bridge_names,
+        );
     }
 
     /// Adds a Windows audio output device to the Selected Output Routes list without
@@ -507,6 +591,7 @@ impl AudioBridge {
             ui,
             Arc::clone(&self.quic_tx_slots),
             Arc::clone(&self.master_sinks_slot),
+            Arc::clone(&self.native_vmic_sink),
             self.playback.clone(),
             Arc::clone(&self.remote_peer_mixer),
             Arc::clone(&self.test_tone_enabled),

@@ -1,4 +1,4 @@
-# Windows MSI 打包与升级
+# Windows 打包与升级
 
 仓库使用 WiX 7.0.1 构建 x64、全机器范围的 AirRelay 桌面安装包。WiX 版本固定在 `.config/dotnet-tools.json`；MSI 源码位于 `installer/AirRelay.wxs`。
 
@@ -15,6 +15,18 @@
 **首次使用 WiX 7 前需要由使用者阅读并接受其 [OSMF EULA](https://docs.firegiant.com/wix/osmf/)**。仓库和脚本不会代替使用者接受。使用者接受后，可在仓库根目录执行 `dotnet tool run wix -- eula accept wix7`，再运行打包脚本。WiX 7 对未接受协议的构建返回 `WIX7015`。
 
 版本从 `apps/windows/Cargo.toml` 的 `version` 读取，必须是三段数字。每次发布更新都应提高该版本；Windows Installer 不把同一三段版本的重新打包当作正常升级。构建出的 MSI 内嵌压缩 CAB，应作为一个完整文件分发，不需要旁置 EXE。使用 `-SkipCargoBuild` 前须确认该 EXE 是从当前源码和当前版本构建的。
+
+## 免安装 EXE
+
+免安装 EXE 使用同一 x64 Release 构建，无需 WiX：
+
+```powershell
+./scripts/build-portable.ps1
+```
+
+输出为 `dist/AirRelay-<version>-x64-portable.exe`，并在 `dist/` 放置 `Phosphor-LICENSE.txt`。分发 EXE 时请一同提供该许可文件。已从当前源码构建 Release EXE 时可加 `-SkipCargoBuild`。该 EXE 可直接运行，不创建安装项；设置和配对记录仍保存在用户的 `%APPDATA%/AirRelay`。开机自启若在应用中启用，会引用当前 EXE 路径，移动或删除 EXE 前应在应用中关闭该设置。
+
+从文件管理器双击打包入口时使用 `scripts/build-portable.cmd`；它会在结束后保留窗口。直接运行 PowerShell 脚本或使用该入口都会将构建输出写入 `dist/build-portable.log`，失败时可从这里查看错误。
 
 ## 安装、卸载与升级约定
 

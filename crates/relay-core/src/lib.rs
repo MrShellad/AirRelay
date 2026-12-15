@@ -5,6 +5,7 @@ pub mod denoise;
 pub mod discovery;
 pub mod pairing;
 pub mod video;
+pub mod virtual_mic;
 
 use relay_protocol::{ProtocolVersion, StreamKind};
 

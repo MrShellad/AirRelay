@@ -380,6 +380,12 @@ impl SettingsTab {
     ];
 }
 
+/// Distribution-channel feature flag: keep native SysVAD driver code wired underneath,
+/// while hiding the native driver switcher in UI until EV/WHQL driver signing is complete.
+pub const SHOW_NATIVE_VMIC_UI: bool = false;
+/// Official VB-Audio Virtual Cable download page opened by the onboarding guide.
+pub const VBCABLE_DOWNLOAD_URL: &str = "https://vb-audio.com/Cable/";
+
 /// Top-level tab of the right sidebar separating track/video settings, local output routing,
 /// and minimal remote-device audio role control.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -642,6 +648,11 @@ pub struct MediaUiState {
     pub allow_remote_control: bool,
     pub encrypted_transport: bool,
     pub force_controller_denoise: bool,
+    pub virtual_mic_backend: relay_core::virtual_mic::VirtualMicBackendKind,
+    pub virtual_mic_status: relay_core::virtual_mic::VirtualMicStatusSnapshot,
+    pub vbcable_guide_dismissed: bool,
+    pub show_vbcable_guide_modal: bool,
+    pub vbcable_probe_completed: bool,
     pub remote_peer_states: HashMap<String, PeerAudioStateSnapshot>,
     pub remote_control_notice: Option<String>,
     /// NDI-inspired tally feedback pushed by a remote receiver/mixer to this desktop endpoint.
@@ -756,6 +767,11 @@ impl Default for MediaUiState {
             allow_remote_control: true,
             encrypted_transport: false,
             force_controller_denoise: false,
+            virtual_mic_backend: relay_core::virtual_mic::VirtualMicBackendKind::Auto,
+            virtual_mic_status: relay_core::virtual_mic::VirtualMicStatusSnapshot::default(),
+            vbcable_guide_dismissed: false,
+            show_vbcable_guide_modal: false,
+            vbcable_probe_completed: false,
             remote_peer_states: HashMap::new(),
             remote_control_notice: None,
             inbound_tally: TallyState::default(),

@@ -4,7 +4,9 @@ members = [
     "crates/relay-core",
     "crates/relay-transport",
     "crates/relay-windows",
+    "crates/relay-mobile-core",
     "crates/relay-ios-ffi",
+    "crates/relay-android-ffi",
     "apps/windows",
 ]
 default-members = ["apps/windows"]

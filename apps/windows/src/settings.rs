@@ -85,6 +85,12 @@ pub struct GeneralSettings {
     /// Per-device custom refined icon overrides (`device_id` -> `"pc" | "mac" | "phone" | "pad"`).
     #[serde(default)]
     pub device_icon_overrides: BTreeMap<String, String>,
+    /// Virtual microphone backend preference (`"auto" | "native_driver" | "third_party_bridge"`).
+    #[serde(default = "default_virtual_mic_backend")]
+    pub virtual_mic_backend: String,
+    /// Whether the user has dismissed (or completed) the first-launch VB-Cable setup guide.
+    #[serde(default)]
+    pub vbcable_guide_dismissed: bool,
 }
 
 impl Default for GeneralSettings {
@@ -102,6 +108,8 @@ impl Default for GeneralSettings {
             encrypted_transport: false,
             force_controller_denoise: false,
             device_icon_overrides: BTreeMap::new(),
+            virtual_mic_backend: default_virtual_mic_backend(),
+            vbcable_guide_dismissed: false,
         }
     }
 }
@@ -609,6 +617,12 @@ fn default_service_port() -> u16 {
 
 fn default_ui_scale_pct() -> u16 {
     115
+}
+
+fn default_virtual_mic_backend() -> String {
+    relay_core::virtual_mic::VirtualMicBackendKind::Auto
+        .as_str()
+        .to_string()
 }
 
 fn default_window_width() -> f32 {

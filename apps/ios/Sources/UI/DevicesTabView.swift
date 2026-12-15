@@ -1,4 +1,13 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
+
+private struct PendingUndoDelete: Equatable {
+    let device: IosPairedDevice
+    let displayName: String
+    var remainingSeconds: Int
+}
 
 /// Tab 3: Devices ("设备") — remote service management only (paired remote services,
 /// per-service routing enablement for future multi-service support, Bonjour discovery, manual pairing).
@@ -12,16 +21,26 @@ struct DevicesTabView: View {
     @State private var openSwipeDeviceId: String?
     @State private var renamingDevice: IosPairedDevice?
     @State private var renameDraft = ""
-    @State private var deletingDevice: IosPairedDevice?
+    @State private var pendingUndoDelete: PendingUndoDelete?
+    @State private var pendingDeleteTask: Task<Void, Never>?
 
     var body: some View {
-        let paired = coordinator.snapshot?.pairedDevices ?? []
+        let allPaired = coordinator.snapshot?.pairedDevices ?? []
+        let paired = allPaired.filter { $0.deviceId != pendingUndoDelete?.device.deviceId }
         let unpaired = (coordinator.snapshot?.discoveredPeers ?? []).filter { !$0.isPaired }
 
         VStack(spacing: 18) {
+            if let pending = pendingUndoDelete {
+                undoDeleteBanner(pending)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
             pairedServicesSection(paired: paired)
             discoveredListSection(unpaired: unpaired)
             pairingToolsSection
+        }
+        .animation(.spring(response: 0.28, dampingFraction: 0.84), value: pendingUndoDelete)
+        .onDisappear {
+            commitPendingDeleteIfNeeded()
         }
         .sheet(isPresented: $showQrScanner) {
             QrCodeScannerSheet(
@@ -54,27 +73,87 @@ struct DevicesTabView: View {
         } message: {
             Text("留空保存将恢复远端设备原始名称。")
         }
-        .alert(
-            "确认删除配对？",
-            isPresented: Binding(
-                get: { deletingDevice != nil },
-                set: { if !$0 { deletingDevice = nil } }
-            )
-        ) {
-            Button("取消", role: .cancel) {
-                deletingDevice = nil
-            }
-            Button("删除配对", role: .destructive) {
-                if let target = deletingDevice {
-                    coordinator.revokePairing(deviceId: target.deviceId)
+    }
+
+    private func undoDeleteBanner(_ pending: PendingUndoDelete) -> some View {
+        HIGCard(padding: 14) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.red.opacity(0.16))
+                    Image(systemName: "trash.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.red)
                 }
-                deletingDevice = nil
-            }
-        } message: {
-            if let target = deletingDevice {
-                Text(localizedUIFormat("删除后将断开与「%@」的配对关系，再次连接需重新验证 6 位配对码。", coordinator.displayName(for: target)))
+                .frame(width: 28, height: 28)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(localizedUIFormat("已删除「%@」", pending.displayName))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(localizedUIFormat("%d 秒后彻底断开配对", pending.remainingSeconds))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer(minLength: 6)
+
+                Button {
+                    cancelPendingDelete()
+                } label: {
+                    Text("撤销")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(Color.accentColor, in: Capsule())
+                }
+                .buttonStyle(.plain)
             }
         }
+    }
+
+    private func scheduleUndoDelete(for device: IosPairedDevice, displayName: String) {
+        commitPendingDeleteIfNeeded()
+        openSwipeDeviceId = nil
+        let countdownSeconds = 4
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+            pendingUndoDelete = PendingUndoDelete(
+                device: device,
+                displayName: displayName,
+                remainingSeconds: countdownSeconds
+            )
+        }
+        pendingDeleteTask = Task { @MainActor in
+            for remaining in stride(from: countdownSeconds - 1, through: 0, by: -1) {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled { return }
+                if remaining == 0 {
+                    commitPendingDeleteIfNeeded()
+                } else if var current = pendingUndoDelete,
+                          current.device.deviceId == device.deviceId {
+                    current.remainingSeconds = remaining
+                    pendingUndoDelete = current
+                }
+            }
+        }
+    }
+
+    private func cancelPendingDelete() {
+        pendingDeleteTask?.cancel()
+        pendingDeleteTask = nil
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+            pendingUndoDelete = nil
+        }
+    }
+
+    private func commitPendingDeleteIfNeeded() {
+        pendingDeleteTask?.cancel()
+        pendingDeleteTask = nil
+        guard let pending = pendingUndoDelete else { return }
+        pendingUndoDelete = nil
+        coordinator.revokePairing(deviceId: pending.device.deviceId)
     }
 
     private func pairedServicesSection(paired: [IosPairedDevice]) -> some View {
@@ -106,13 +185,14 @@ struct DevicesTabView: View {
 
                             PairedDeviceSwipeRow(
                                 deviceId: device.deviceId,
+                                hapticsEnabled: coordinator.hapticsEnabled,
                                 openSwipeDeviceId: $openSwipeDeviceId,
                                 onRename: {
                                     renameDraft = displayTitle
                                     renamingDevice = device
                                 },
                                 onDelete: {
-                                    deletingDevice = device
+                                    scheduleUndoDelete(for: device, displayName: displayTitle)
                                 }
                             ) {
                                 VStack(alignment: .leading, spacing: 12) {
@@ -428,66 +508,106 @@ struct DevicesTabView: View {
     }
 }
 
-/// Native-feeling left/right swipe action row for paired remote devices inside a ScrollView:
-/// - Leading swipe (swipe right): Rename device (blue)
-/// - Trailing swipe (swipe left): Rename (blue) + Delete pairing (red, far-right per iOS HIG)
+/// Elastic left/right swipe action row for paired remote devices inside a ScrollView:
+/// - Leading swipe (swipe right): Full-height 1:1 square Rename background (sharp rectangle,
+///   no rounded button corners) with rubber-band overscroll & spring rebound.
+/// - Trailing swipe (swipe left): Proportional threshold swipe-to-delete (red full-bleed
+///   background) that triggers a brief undoable countdown instead of exposing two actions.
 private struct PairedDeviceSwipeRow<Content: View>: View {
     let deviceId: String
+    let hapticsEnabled: Bool
     @Binding var openSwipeDeviceId: String?
     let onRename: () -> Void
     let onDelete: () -> Void
     @ViewBuilder let content: () -> Content
 
-    private let actionWidth: CGFloat = 78
-    private var trailingWidth: CGFloat { actionWidth * 2 }
-
+    @State private var rowSize: CGSize = CGSize(width: 340, height: 96)
     @State private var offset: CGFloat = 0
     @State private var dragStartOffset: CGFloat?
     @State private var isHorizontalDrag = false
+    @State private var crossedDeleteThreshold = false
+
+    /// Exact 1:1 square width matching the row's measured height.
+    private var renameSquareWidth: CGFloat {
+        max(72, rowSize.height)
+    }
+
+    /// Proportional left-swipe distance required to trigger undoable deletion (~42% of row width).
+    private var deleteThreshold: CGFloat {
+        max(renameSquareWidth * 1.15, rowSize.width * 0.42)
+    }
 
     var body: some View {
+        let deleteArmed = (-offset) >= deleteThreshold
+        let renameFillWidth = max(renameSquareWidth, offset)
+        let deleteFillWidth = max(0, -offset)
+
         ZStack {
-            // Leading action (swipe right): Rename
-            HStack(spacing: 0) {
-                swipeActionButton(
-                    title: "改名",
-                    systemImage: "pencil",
-                    background: Color.accentColor
-                ) {
-                    close()
-                    onRename()
-                }
-                .frame(width: actionWidth)
-                Spacer(minLength: 0)
-            }
-            .opacity(offset > 2 ? 1 : 0)
+            // Leading backdrop (swipe right): Full-height 1:1 square Rename background (no corner radius).
+            if offset > 0.5 {
+                HStack(spacing: 0) {
+                    Button {
+                        close()
+                        onRename()
+                    } label: {
+                        ZStack {
+                            Rectangle()
+                                .fill(Color.accentColor)
+                            VStack(spacing: 5) {
+                                Image(systemName: "pencil")
+                                    .font(.system(size: 17, weight: .semibold))
+                                Text("改名")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .frame(width: renameSquareWidth)
+                        }
+                        .frame(width: renameFillWidth)
+                        .frame(maxHeight: .infinity)
+                    }
+                    .buttonStyle(.plain)
 
-            // Trailing actions (swipe left): Rename + Delete (destructive on far right)
-            HStack(spacing: 0) {
-                Spacer(minLength: 0)
-                swipeActionButton(
-                    title: "改名",
-                    systemImage: "pencil",
-                    background: Color.accentColor
-                ) {
-                    close()
-                    onRename()
+                    Spacer(minLength: 0)
                 }
-                .frame(width: actionWidth)
-
-                swipeActionButton(
-                    title: "删除",
-                    systemImage: "trash.fill",
-                    background: Color.red
-                ) {
-                    close()
-                    onDelete()
-                }
-                .frame(width: actionWidth)
             }
-            .opacity(offset < -2 ? 1 : 0)
+
+            // Trailing backdrop (swipe left): Full-bleed proportional swipe-to-delete background.
+            if offset < -0.5 {
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    ZStack(alignment: .trailing) {
+                        Rectangle()
+                            .fill(deleteArmed ? Color.red : Color.red.opacity(0.86))
+                        VStack(spacing: 5) {
+                            Image(systemName: deleteArmed ? "trash.fill" : "trash")
+                                .font(.system(size: deleteArmed ? 19 : 16, weight: .semibold))
+                                .scaleEffect(deleteArmed ? 1.12 : 1.0)
+                            Text(deleteArmed ? "松开删除" : "左滑删除")
+                                .font(.caption2.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(.white)
+                        .frame(width: min(deleteFillWidth, max(renameSquareWidth, 88)))
+                        .padding(.trailing, 4)
+                    }
+                    .frame(width: deleteFillWidth)
+                    .frame(maxHeight: .infinity)
+                    .animation(.easeOut(duration: 0.14), value: deleteArmed)
+                }
+            }
 
             content()
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear
+                            .onAppear { rowSize = proxy.size }
+                            .onChange(of: proxy.size) { newSize in
+                                if newSize.width > 0 && newSize.height > 0 {
+                                    rowSize = newSize
+                                }
+                            }
+                    }
+                )
                 .offset(x: offset)
                 .contentShape(Rectangle())
                 .onTapGesture {
@@ -496,7 +616,7 @@ private struct PairedDeviceSwipeRow<Content: View>: View {
                     }
                 }
                 .simultaneousGesture(
-                    DragGesture(minimumDistance: 16, coordinateSpace: .local)
+                    DragGesture(minimumDistance: 14, coordinateSpace: .local)
                         .onChanged { value in
                             let dx = value.translation.width
                             let dy = value.translation.height
@@ -507,24 +627,56 @@ private struct PairedDeviceSwipeRow<Content: View>: View {
                                 isHorizontalDrag = true
                             }
                             guard isHorizontalDrag, let start = dragStartOffset else { return }
-                            let proposed = start + dx
-                            offset = max(-trailingWidth - 16, min(actionWidth + 16, proposed))
+                            let raw = start + dx
+                            if raw >= 0 {
+                                // 1:1 tracking up to the square width, then rubber-band resistance for elastic overscroll.
+                                if raw <= renameSquareWidth {
+                                    offset = raw
+                                } else {
+                                    let over = raw - renameSquareWidth
+                                    offset = renameSquareWidth + min(52, over * 0.36)
+                                }
+                                crossedDeleteThreshold = false
+                            } else {
+                                // Smooth left drag up to the delete threshold, then gentle resistance.
+                                let absRaw = -raw
+                                let maxDrag = max(deleteThreshold + 64, rowSize.width * 0.72)
+                                if absRaw <= deleteThreshold {
+                                    offset = raw
+                                } else {
+                                    let over = absRaw - deleteThreshold
+                                    offset = -min(maxDrag, deleteThreshold + over * 0.55)
+                                }
+                                let nowCrossed = (-offset) >= deleteThreshold
+                                if nowCrossed && !crossedDeleteThreshold {
+                                    triggerThresholdHaptic()
+                                }
+                                crossedDeleteThreshold = nowCrossed
+                            }
                         }
                         .onEnded { value in
                             defer {
                                 dragStartOffset = nil
                                 isHorizontalDrag = false
+                                crossedDeleteThreshold = false
                             }
                             guard isHorizontalDrag else { return }
-                            let predicted = offset + value.predictedEndTranslation.width * 0.2
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                                if predicted > actionWidth * 0.45 {
-                                    offset = actionWidth
+                            let predicted = offset + value.predictedEndTranslation.width * 0.18
+                            if (-offset) >= deleteThreshold || (-predicted) >= deleteThreshold * 1.08 {
+                                withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+                                    offset = 0
+                                    if openSwipeDeviceId == deviceId {
+                                        openSwipeDeviceId = nil
+                                    }
+                                }
+                                onDelete()
+                            } else if predicted > renameSquareWidth * 0.42 {
+                                withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
+                                    offset = renameSquareWidth
                                     openSwipeDeviceId = deviceId
-                                } else if predicted < -trailingWidth * 0.35 {
-                                    offset = -trailingWidth
-                                    openSwipeDeviceId = deviceId
-                                } else {
+                                }
+                            } else {
+                                withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
                                     offset = 0
                                     if openSwipeDeviceId == deviceId {
                                         openSwipeDeviceId = nil
@@ -537,7 +689,7 @@ private struct PairedDeviceSwipeRow<Content: View>: View {
         .clipped()
         .onChange(of: openSwipeDeviceId) { currentOpen in
             if currentOpen != deviceId && abs(offset) > 0.5 {
-                withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
                     offset = 0
                 }
             }
@@ -545,7 +697,7 @@ private struct PairedDeviceSwipeRow<Content: View>: View {
     }
 
     private func close() {
-        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
             offset = 0
             if openSwipeDeviceId == deviceId {
                 openSwipeDeviceId = nil
@@ -553,23 +705,10 @@ private struct PairedDeviceSwipeRow<Content: View>: View {
         }
     }
 
-    private func swipeActionButton(
-        title: String,
-        systemImage: String,
-        background: Color,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 16, weight: .semibold))
-                Text(LocalizedStringKey(title))
-                    .font(.caption2.weight(.semibold))
-            }
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(background)
-        }
-        .buttonStyle(.plain)
+    private func triggerThresholdHaptic() {
+        guard hapticsEnabled else { return }
+        #if canImport(UIKit)
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        #endif
     }
 }

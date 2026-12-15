@@ -14,7 +14,7 @@
           <Shortcut Id="AirRelayStartMenuShortcut"
                     Directory="ProgramMenuFolder"
                     Name="AirRelay"
-                    Advertise="yes"
+                    Advertise="no"
                     WorkingDirectory="INSTALLFOLDER" />
         </File>
         <File Id="PhosphorLicense"

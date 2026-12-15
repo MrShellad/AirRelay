@@ -51,7 +51,8 @@ impl PairingCodeGenerator for SystemPairingCodeGenerator {
     fn next_pairing_id(&mut self) -> PairingId {
         let mut rng = rand::rng();
         loop {
-            let id: u64 = rng.random();
+            // Keep within positive 63-bit range so signed-64 JSON/JNI/SQLite consumers never overflow.
+            let id: u64 = rng.random::<u64>() & (i64::MAX as u64);
             if id != 0 {
                 return PairingId(id);
             }

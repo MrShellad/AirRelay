@@ -249,6 +249,10 @@ impl DesktopView {
             allow_remote_control: initial_settings.general.allow_remote_control,
             encrypted_transport: initial_settings.general.encrypted_transport,
             force_controller_denoise: initial_settings.general.force_controller_denoise,
+            virtual_mic_backend: relay_core::virtual_mic::VirtualMicBackendKind::from_str_lossy(
+                &initial_settings.general.virtual_mic_backend,
+            ),
+            vbcable_guide_dismissed: initial_settings.general.vbcable_guide_dismissed,
             device_icon_overrides: initial_settings
                 .general
                 .device_icon_overrides
@@ -676,6 +680,8 @@ impl DesktopView {
                 close_to_tray: self.ui.close_to_tray,
                 encrypted_transport: self.ui.encrypted_transport,
                 force_controller_denoise: self.ui.force_controller_denoise,
+                virtual_mic_backend: self.ui.virtual_mic_backend.as_str().to_string(),
+                vbcable_guide_dismissed: self.ui.vbcable_guide_dismissed,
                 device_icon_overrides: self
                     .ui
                     .device_icon_overrides
@@ -1388,6 +1394,9 @@ impl Render for DesktopView {
                     })
                     .when_some(self.ui.active_pairing.clone(), |view, active_pairing| {
                         view.child(self.render_pairing_modal(&active_pairing, theme, cx))
+                    })
+                    .when(self.ui.show_vbcable_guide_modal, |view| {
+                        view.child(self.render_vbcable_guide_modal(theme, cx))
                     })
                     .when(self.ui.show_settings_modal, |view| {
                         view.child(self.render_settings_modal(theme, cx))
