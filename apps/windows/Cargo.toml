@@ -15,6 +15,7 @@ smallvec = "1"
 qrcode = { version = "0.14", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sys-locale = "0.3.2"
 gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", default-features = false }
 

@@ -8,6 +8,10 @@ struct ContentView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
 
+    private func localizedTabTitle(_ tab: AppTab) -> String {
+        NSLocalizedString(tab.title, comment: "Main tab title")
+    }
+
     var body: some View {
         rootTabView
             .background(
@@ -70,25 +74,25 @@ struct ContentView: View {
     @available(iOS 18.0, *)
     private var modernTabView: some View {
         TabView(selection: $coordinator.currentTab) {
-            Tab(AppTab.stream.title, systemImage: AppTab.stream.symbolName, value: AppTab.stream) {
+            Tab(localizedTabTitle(.stream), systemImage: AppTab.stream.symbolName, value: AppTab.stream) {
                 tabPage(for: .stream) {
                     StreamTabView(coordinator: coordinator)
                 }
             }
 
-            Tab(AppTab.video.title, systemImage: AppTab.video.symbolName, value: AppTab.video) {
+            Tab(localizedTabTitle(.video), systemImage: AppTab.video.symbolName, value: AppTab.video) {
                 tabPage(for: .video) {
                     VideoTabView(coordinator: coordinator)
                 }
             }
 
-            Tab(AppTab.devices.title, systemImage: AppTab.devices.symbolName, value: AppTab.devices) {
+            Tab(localizedTabTitle(.devices), systemImage: AppTab.devices.symbolName, value: AppTab.devices) {
                 tabPage(for: .devices) {
                     DevicesTabView(coordinator: coordinator)
                 }
             }
 
-            Tab(AppTab.settings.title, systemImage: AppTab.settings.symbolName, value: AppTab.settings) {
+            Tab(localizedTabTitle(.settings), systemImage: AppTab.settings.symbolName, value: AppTab.settings) {
                 tabPage(for: .settings) {
                     SettingsTabView(coordinator: coordinator)
                 }
@@ -102,7 +106,7 @@ struct ContentView: View {
                 StreamTabView(coordinator: coordinator)
             }
             .tabItem {
-                Label(AppTab.stream.title, systemImage: AppTab.stream.symbolName)
+                Label(localizedTabTitle(.stream), systemImage: AppTab.stream.symbolName)
             }
             .tag(AppTab.stream)
 
@@ -110,7 +114,7 @@ struct ContentView: View {
                 VideoTabView(coordinator: coordinator)
             }
             .tabItem {
-                Label(AppTab.video.title, systemImage: AppTab.video.symbolName)
+                Label(localizedTabTitle(.video), systemImage: AppTab.video.symbolName)
             }
             .tag(AppTab.video)
 
@@ -118,7 +122,7 @@ struct ContentView: View {
                 DevicesTabView(coordinator: coordinator)
             }
             .tabItem {
-                Label(AppTab.devices.title, systemImage: AppTab.devices.symbolName)
+                Label(localizedTabTitle(.devices), systemImage: AppTab.devices.symbolName)
             }
             .tag(AppTab.devices)
 
@@ -126,7 +130,7 @@ struct ContentView: View {
                 SettingsTabView(coordinator: coordinator)
             }
             .tabItem {
-                Label(AppTab.settings.title, systemImage: AppTab.settings.symbolName)
+                Label(localizedTabTitle(.settings), systemImage: AppTab.settings.symbolName)
             }
             .tag(AppTab.settings)
         }
@@ -188,7 +192,7 @@ struct ContentView: View {
                 coordinator.refreshDiscovery()
                 coordinator.refreshInputDevices(configureSessionIfNeeded: false)
             }
-            .navigationTitle(tab.title)
+            .navigationTitle(localizedTabTitle(tab))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -199,7 +203,7 @@ struct ContentView: View {
                             Circle()
                                 .fill(statusDotColor(streaming: streaming, receiving: receiving))
                                 .frame(width: 8, height: 8)
-                            Text(topStatusPillText(streaming: streaming, receiving: receiving))
+            Text(topStatusPillText(streaming: streaming, receiving: receiving))
                                 .font(.caption.weight(.semibold).monospacedDigit())
                                 .lineLimit(1)
                         }
@@ -214,7 +218,7 @@ struct ContentView: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
                 .font(.subheadline)
-            Text(message)
+            Text(localizedUIString(message))
                 .font(.caption)
                 .foregroundStyle(.primary)
             Spacer()
@@ -258,54 +262,54 @@ struct ContentView: View {
 
     private func topStatusPillText(streaming: IosStreamingStatus, receiving: IosReceivingStatus) -> String {
         guard coordinator.isSessionActive else {
-            return "待机中"
+            return localizedUIString("待机中")
         }
         if coordinator.isPausedByInterruption {
-            return "通话避让中"
+            return localizedUIString("通话避让中")
         }
         if streaming.active && receiving.active {
             if let ms = coordinator.effectiveLatencyMs {
-                return "双向 · \(ms) ms"
+                return localizedUIFormat("双向 · %d ms", ms)
             }
-            return "双向串流"
+            return localizedUIString("双向串流")
         }
         if streaming.active {
             switch streaming.status {
             case "connected":
                 if let ms = coordinator.effectiveLatencyMs {
-                    return "串流 · \(ms) ms"
+                    return localizedUIFormat("串流 · %d ms", ms)
                 }
                 if let bps = streaming.measuredBitrateBps {
-                    return "串流 · \(AudioBitratePreset.formatMeasuredBitrate(bps))"
+                    return localizedUIFormat("串流 · %@", AudioBitratePreset.formatMeasuredBitrate(bps))
                 }
-                return streaming.encryptedTransport ? "QUIC 串流" : "直连串流"
+                return localizedUIString(streaming.encryptedTransport ? "QUIC 串流" : "直连串流")
             case "connecting":
-                return "连接中..."
+                return localizedUIString("连接中...")
             case "reconnecting":
-                return "重连中..."
+                return localizedUIString("重连中...")
             case "rejected_unpaired":
-                return "未配对"
+                return localizedUIString("未配对")
             default:
-                return "串流中"
+                return localizedUIString("串流中")
             }
         }
         if receiving.active {
             if let ms = coordinator.effectiveLatencyMs {
-                return "接收 · \(ms) ms"
+                return localizedUIFormat("接收 · %d ms", ms)
             }
-            return "接收 PC 音频"
+            return localizedUIString("接收 PC 音频")
         }
         if coordinator.videoTelemetry.active {
             let fps = coordinator.videoTelemetry.fps
-            return fps > 0 ? "视频 · \(fps)fps" : "视频串流"
+            return fps > 0 ? localizedUIFormat("视频 · %d fps", fps) : localizedUIString("视频串流")
         }
         if coordinator.isSessionCurrentlyIdle {
             if let countdown = coordinator.formattedIdleCountdown {
-                return "待命 · \(countdown)"
+                return localizedUIFormat("待命 · %@", countdown)
             }
-            return "串流待命"
+            return localizedUIString("串流待命")
         }
-        return "串流就绪"
+        return localizedUIString("串流就绪")
     }
 
     @ViewBuilder
@@ -313,7 +317,7 @@ struct ContentView: View {
         let isProgram = tally.onProgram
         let accent: Color = isProgram ? .red : .green
         let badge = isProgram ? "ON AIR" : "PREVIEW"
-        let detail = isProgram ? "正在被远端混音或播出" : "正在被远端监听预览"
+        let detail = localizedUIString(isProgram ? "正在被远端混音或播出" : "正在被远端监听预览")
 
         HStack(spacing: 8) {
             Circle()

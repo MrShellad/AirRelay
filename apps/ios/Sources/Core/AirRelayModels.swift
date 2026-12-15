@@ -390,6 +390,18 @@ struct IosRemoteMicControl: Decodable, Equatable {
     }
 }
 
+struct IosRemotePlaybackControl: Decodable, Equatable {
+    let playbackRequestSeq: UInt64
+    let requestedPlaybackEnabled: Bool?
+    let requestedSourceDeviceId: String?
+
+    enum CodingKeys: String, CodingKey {
+        case playbackRequestSeq = "playback_request_seq"
+        case requestedPlaybackEnabled = "requested_playback_enabled"
+        case requestedSourceDeviceId = "requested_source_device_id"
+    }
+}
+
 struct IosTallyState: Decodable, Equatable {
     let onProgram: Bool
     let onPreview: Bool
@@ -457,6 +469,7 @@ struct IosCoreSnapshot: Decodable, Equatable {
     let streaming: IosStreamingStatus
     let receiving: IosReceivingStatus
     let remoteMicControl: IosRemoteMicControl?
+    let remotePlaybackControl: IosRemotePlaybackControl?
     let remoteVideoControl: IosRemoteVideoControl?
     let inboundTally: IosTallyState?
     let lastError: String?
@@ -474,6 +487,7 @@ struct IosCoreSnapshot: Decodable, Equatable {
         case streaming
         case receiving
         case remoteMicControl = "remote_mic_control"
+        case remotePlaybackControl = "remote_playback_control"
         case remoteVideoControl = "remote_video_control"
         case inboundTally = "inbound_tally"
         case lastError = "last_error"

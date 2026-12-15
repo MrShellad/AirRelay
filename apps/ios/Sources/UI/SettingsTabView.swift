@@ -84,7 +84,13 @@ struct SettingsTabView: View {
                                 }
                             } label: {
                                 HStack(spacing: 5) {
-                                    Text(coordinator.autoStartTargetDisplayName)
+                                    Group {
+                                        if coordinator.autoStartTargetDeviceId == nil {
+                                            Text("上次使用的设备")
+                                        } else {
+                                            Text(coordinator.autoStartTargetDisplayName)
+                                        }
+                                    }
                                         .font(.caption.weight(.semibold))
                                         .lineLimit(1)
                                     Image(systemName: "chevron.up.chevron.down")
@@ -145,7 +151,7 @@ struct SettingsTabView: View {
                             Text("音频编码质量")
                                 .font(.subheadline.weight(.medium))
                             Spacer()
-                            Text(coordinator.selectedBitrate.label)
+                            Text(LocalizedStringKey(coordinator.selectedBitrate.label))
                                 .font(.caption.monospacedDigit().weight(.semibold))
                                 .foregroundStyle(coordinator.selectedBitrate.isHiRes24Bit ? Color.orange : Color.accentColor)
                         }
@@ -161,7 +167,7 @@ struct SettingsTabView: View {
                             }
                         )) {
                             ForEach(AudioBitratePreset.primaryTiers) { preset in
-                                Text(preset.shortLabel).tag(preset)
+                                Text(LocalizedStringKey(preset.shortLabel)).tag(preset)
                             }
                         }
                         .pickerStyle(.segmented)
@@ -283,7 +289,7 @@ struct SettingsTabView: View {
                             Text("闲置自动关闭串流")
                                 .font(.subheadline.weight(.medium))
                             Spacer()
-                            Text(coordinator.idleAutoStopPreset.label)
+                            Text(LocalizedStringKey(coordinator.idleAutoStopPreset.label))
                                 .font(.caption.monospacedDigit().weight(.semibold))
                                 .foregroundStyle(Color.accentColor)
                         }
@@ -293,7 +299,7 @@ struct SettingsTabView: View {
                             set: { coordinator.updateIdleAutoStopPreset($0) }
                         )) {
                             ForEach(IdleAutoStopPreset.allCases) { preset in
-                                Text(preset.shortLabel).tag(preset)
+                                Text(LocalizedStringKey(preset.shortLabel)).tag(preset)
                             }
                         }
                         .pickerStyle(.segmented)
@@ -307,7 +313,7 @@ struct SettingsTabView: View {
                             Text("非正常断线最大重连次数")
                                 .font(.subheadline.weight(.medium))
                             Spacer()
-                            Text(coordinator.maxReconnectAttempts.label)
+                            Text(LocalizedStringKey(coordinator.maxReconnectAttempts.label))
                                 .font(.caption.monospacedDigit().weight(.semibold))
                                 .foregroundStyle(Color.accentColor)
                         }
@@ -317,7 +323,7 @@ struct SettingsTabView: View {
                             set: { coordinator.updateMaxReconnectAttempts($0) }
                         )) {
                             ForEach(MaxReconnectAttemptsPreset.allCases) { preset in
-                                Text(preset.shortLabel).tag(preset)
+                                Text(LocalizedStringKey(preset.shortLabel)).tag(preset)
                             }
                         }
                         .pickerStyle(.segmented)
@@ -339,7 +345,7 @@ struct SettingsTabView: View {
                             Text("界面外观")
                                 .font(.subheadline.weight(.medium))
                             Spacer()
-                            Text(coordinator.appearanceMode.label)
+                            Text(LocalizedStringKey(coordinator.appearanceMode.label))
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.secondary)
                         }
@@ -349,7 +355,7 @@ struct SettingsTabView: View {
                             set: { coordinator.updateAppearanceMode($0) }
                         )) {
                             ForEach(AppAppearanceMode.allCases) { mode in
-                                Text(mode.label).tag(mode)
+                                Text(LocalizedStringKey(mode.label)).tag(mode)
                             }
                         }
                         .pickerStyle(.segmented)
@@ -441,7 +447,7 @@ struct SettingsTabView: View {
 
     private func infoRow(title: String, value: String) -> some View {
         HStack(spacing: 8) {
-            Text(title)
+            Text(LocalizedStringKey(title))
                 .font(.subheadline)
             Spacer()
             Text(value)

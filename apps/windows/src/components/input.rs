@@ -6,6 +6,7 @@ use gpui::{App, ClickEvent, KeyDownEvent, Role, SharedString, Window, div, prelu
 
 use crate::{
     icons::{self, Icon},
+    localization::{Language, Message},
     theme::{Theme, radius, sp as px, typography},
 };
 
@@ -51,6 +52,7 @@ pub struct Input {
     on_click: Option<ClickHandler>,
     on_key_down: Option<KeyHandler>,
     on_clear: Option<ClickHandler>,
+    language: Language,
 }
 
 #[allow(dead_code, reason = "full Input builder API")]
@@ -71,11 +73,17 @@ impl Input {
             on_click: None,
             on_key_down: None,
             on_clear: None,
+            language: Language::SimplifiedChinese,
         }
     }
 
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    pub fn language(mut self, language: Language) -> Self {
+        self.language = language;
         self
     }
 
@@ -228,7 +236,7 @@ impl Input {
                 div()
                     .id(format!("{}-clear", self.id))
                     .role(Role::Button)
-                    .aria_label("清空输入")
+                    .aria_label(self.language.text(Message::ClearInput))
                     .size(px(18.0))
                     .rounded(px(radius::FULL))
                     .bg(theme.chrome)

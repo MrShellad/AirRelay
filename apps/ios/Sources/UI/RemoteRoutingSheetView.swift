@@ -26,7 +26,7 @@ struct RemoteRoutingSheetView: View {
                 .padding(.bottom, 24)
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
-            .navigationTitle("发送与接收对象")
+            .navigationTitle("输入轨与输出轨")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -52,12 +52,12 @@ struct RemoteRoutingSheetView: View {
         HIGCard(padding: 14) {
             HStack(spacing: 10) {
                 HIGBadgePill(
-                    text: "发送 \(sendCount) 台",
+                    text: localizedUIFormat("输入轨 %d 台", sendCount),
                     foreground: sendCount > 0 ? Color.accentColor : Color.secondary,
                     background: (sendCount > 0 ? Color.accentColor : Color.secondary).opacity(0.15)
                 )
                 HIGBadgePill(
-                    text: "接收 \(receiveCount) 台",
+                    text: localizedUIFormat("输出轨 %d 台", receiveCount),
                     foreground: receiveCount > 0 ? Color.cyan : Color.secondary,
                     background: (receiveCount > 0 ? Color.cyan : Color.secondary).opacity(0.15)
                 )
@@ -99,7 +99,7 @@ struct RemoteRoutingSheetView: View {
                                 }
 
                                 HStack(spacing: 5) {
-                                    Text(device.resolvedDeviceKind.displayLabel)
+                                    Text(localizedUIString(device.resolvedDeviceKind.displayLabel))
                                         .font(.caption2.weight(.medium))
                                         .foregroundStyle(.secondary)
                                     if let versionText = device.displayVersionText {
@@ -121,8 +121,8 @@ struct RemoteRoutingSheetView: View {
 
                         HStack(spacing: 10) {
                             directionChip(
-                                title: "发送",
-                                icon: isSend ? "arrow.up.circle.fill" : "arrow.up.circle",
+                                title: "输入轨",
+                                icon: isSend ? "mic.circle.fill" : "mic.circle",
                                 selected: isSend,
                                 accent: Color.accentColor
                             ) {
@@ -130,8 +130,8 @@ struct RemoteRoutingSheetView: View {
                             }
 
                             directionChip(
-                                title: "接收",
-                                icon: isReceive ? "arrow.down.circle.fill" : "arrow.down.circle",
+                                title: "输出轨",
+                                icon: isReceive ? "speaker.wave.2.circle.fill" : "speaker.wave.2.circle",
                                 selected: isReceive,
                                 accent: Color.cyan
                             ) {
@@ -162,7 +162,7 @@ struct RemoteRoutingSheetView: View {
             HStack(spacing: 6) {
                 Image(systemName: icon)
                     .font(.subheadline.weight(.semibold))
-                Text(title)
+                Text(LocalizedStringKey(title))
                     .font(.caption.weight(.semibold))
             }
             .foregroundStyle(selected ? accent : Color.secondary)

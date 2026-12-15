@@ -3,7 +3,10 @@
 
 use gpui::{App, ClickEvent, Rgba, Role, SharedString, Window, div, prelude::*};
 
-use crate::theme::{Theme, radius, sp as px, typography};
+use crate::{
+    localization::{Language, Message},
+    theme::{Theme, radius, sp as px, typography},
+};
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -15,6 +18,7 @@ pub struct Switch {
     loading: bool,
     show_state_text: bool,
     active_bg: Option<Rgba>,
+    language: Language,
     on_toggle: Option<ClickHandler>,
 }
 
@@ -33,6 +37,7 @@ impl Switch {
             loading: false,
             show_state_text: false,
             active_bg: None,
+            language: Language::SimplifiedChinese,
             on_toggle: None,
         }
     }
@@ -54,6 +59,11 @@ impl Switch {
 
     pub fn active_color(mut self, color: Rgba) -> Self {
         self.active_bg = Some(color);
+        self
+    }
+
+    pub fn language(mut self, language: Language) -> Self {
+        self.language = language;
         self
     }
 
@@ -83,13 +93,13 @@ impl Switch {
             theme.text_muted
         };
         let state_text = if self.loading {
-            "切换中"
+            self.language.text(Message::Switching)
         } else if self.disabled {
-            "不可用"
+            self.language.text(Message::Unavailable)
         } else if self.checked {
-            "开启"
+            self.language.text(Message::On)
         } else {
-            "关闭"
+            self.language.text(Message::Off)
         };
 
         let mut track = div()

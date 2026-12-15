@@ -79,7 +79,7 @@ struct StreamTabView: View {
                 Spacer()
                 if let countdown = coordinator.formattedIdleCountdown {
                     HIGBadgePill(
-                        text: "\(countdown) 后省电",
+                        text: localizedUIFormat("%@ 后省电", countdown),
                         foreground: .cyan,
                         background: Color.cyan.opacity(0.15)
                     )
@@ -133,7 +133,7 @@ struct StreamTabView: View {
                             background: Color.accentColor.opacity(0.16)
                         )
 
-                        Text("发送与接收对象")
+                        Text("输入轨与输出轨")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
 
@@ -159,7 +159,7 @@ struct StreamTabView: View {
                                 .frame(width: 7, height: 7)
                             Text(
                                 coordinator.enabledRemoteServices.count > 1
-                                    ? "\(targetName) 等 \(coordinator.enabledRemoteServices.count) 台"
+                                    ? localizedUIFormat("%@ 等 %d 台", targetName, coordinator.enabledRemoteServices.count)
                                     : "\(targetName) · \(target.address)"
                             )
                             .font(.subheadline.weight(.semibold).monospacedDigit())
@@ -170,14 +170,14 @@ struct StreamTabView: View {
 
                             if !sendTargets.isEmpty {
                                 HIGBadgePill(
-                                    text: "发 \(sendTargets.count)",
+                                    text: localizedUIFormat("输入 %d", sendTargets.count),
                                     foreground: Color.accentColor,
                                     background: Color.accentColor.opacity(0.15)
                                 )
                             }
                             if !receiveSources.isEmpty {
                                 HIGBadgePill(
-                                    text: "收 \(receiveSources.count)",
+                                    text: localizedUIFormat("输出 %d", receiveSources.count),
                                     foreground: Color.cyan,
                                     background: Color.cyan.opacity(0.15)
                                 )
@@ -185,7 +185,7 @@ struct StreamTabView: View {
                         }
                         .padding(.leading, 34)
                     } else {
-                        Text("点击选择需要发送或接收的已配对设备")
+                        Text("点击选择作为输入轨或输出轨的已配对设备")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .lineSpacing(3)
@@ -412,22 +412,22 @@ struct StreamTabView: View {
     private var videoCardPrimaryDetail: String {
         switch coordinator.videoSourceMode {
         case .camera:
-            return "\(coordinator.selectedCameraLens?.name ?? "后置广角") · \(coordinator.videoResolution.label) \(coordinator.videoFps.label)"
+            return localizedUIFormat("%@ · %@ %@", coordinator.selectedCameraLens?.name ?? localizedUIString("后置广角"), coordinator.videoResolution.label, coordinator.videoFps.label)
         case .screenBroadcast:
-            return coordinator.isBroadcastReceiving ? "屏幕广播推送中" : "屏幕录制"
+            return localizedUIString(coordinator.isBroadcastReceiving ? "屏幕广播推送中" : "屏幕录制")
         case .systemAudioOnly:
-            return coordinator.isBroadcastReceiving ? "系统声音采集中 · 48kHz" : "仅采集系统声音"
+            return localizedUIString(coordinator.isBroadcastReceiving ? "系统声音采集中 · 48kHz" : "仅采集系统声音")
         }
     }
 
     private func videoCardSecondaryDetail(telemetry: VideoStreamTelemetry) -> String? {
         if coordinator.videoSourceMode == .systemAudioOnly {
-            return coordinator.micEnabled ? "关闭麦克风后将发送系统声音" : nil
+            return coordinator.micEnabled ? localizedUIString("关闭麦克风后将发送系统声音") : nil
         }
         if telemetry.active && telemetry.bitrateBps > 0 {
-            return "\(AudioBitratePreset.formatMeasuredBitrate(telemetry.bitrateBps)) · \(telemetry.framesSent) 帧"
+            return localizedUIFormat("%@ · %d 帧", AudioBitratePreset.formatMeasuredBitrate(telemetry.bitrateBps), telemetry.framesSent)
         }
-        return "\(coordinator.videoBitrate.label) · UDP \(coordinator.activeVideoPort)"
+        return localizedUIFormat("%@ · UDP %d", coordinator.videoBitrate.label, coordinator.activeVideoPort)
     }
 
     private func pcAudioReceiveCard(receiving: IosReceivingStatus) -> some View {
@@ -476,7 +476,7 @@ struct StreamTabView: View {
                                         coordinator.updateOutputRoutePreference(pref)
                                     } label: {
                                         Label(
-                                            pref.title,
+                                            localizedUIString(pref.title),
                                             systemImage: coordinator.outputRoutePreference == pref
                                                 ? "checkmark"
                                                 : pref.symbolName

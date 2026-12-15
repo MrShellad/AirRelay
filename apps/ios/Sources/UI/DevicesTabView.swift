@@ -72,7 +72,7 @@ struct DevicesTabView: View {
             }
         } message: {
             if let target = deletingDevice {
-                Text("删除后将断开与「\(coordinator.displayName(for: target))」的配对关系，再次连接需重新验证 6 位配对码。")
+                Text(localizedUIFormat("删除后将断开与「%@」的配对关系，再次连接需重新验证 6 位配对码。", coordinator.displayName(for: target)))
             }
         }
     }
@@ -83,7 +83,7 @@ struct DevicesTabView: View {
             HIGSectionHeader("已配对远端服务") {
                 if !paired.isEmpty {
                     HIGBadgePill(
-                        text: "已启用 \(enabledCount)/\(paired.count)",
+                        text: localizedUIFormat("已启用 %d/%d", enabledCount, paired.count),
                         foreground: enabledCount > 0 ? Color.accentColor : Color.secondary,
                         background: (enabledCount > 0 ? Color.accentColor : Color.secondary).opacity(0.15)
                     )
@@ -100,7 +100,8 @@ struct DevicesTabView: View {
                     VStack(spacing: 0) {
                         ForEach(Array(paired.enumerated()), id: \.element.id) { index, device in
                             let isEnabled = coordinator.isRemoteServiceEnabled(device.deviceId)
-                            let isPrimary = coordinator.selectedTargetDevice?.deviceId == device.deviceId
+                            let isInputTrack = coordinator.isSendTargetEnabled(device.deviceId)
+                            let isOutputTrack = coordinator.isReceiveSourceEnabled(device.deviceId)
                             let displayTitle = coordinator.displayName(for: device)
 
                             PairedDeviceSwipeRow(
@@ -137,7 +138,7 @@ struct DevicesTabView: View {
                                             }
 
                                             HStack(spacing: 5) {
-                                                Text(device.resolvedDeviceKind.displayLabel)
+                                                Text(localizedUIString(device.resolvedDeviceKind.displayLabel))
                                                     .font(.caption2.weight(.medium))
                                                     .foregroundStyle(.secondary)
                                                 if let versionText = device.displayVersionText {
@@ -165,22 +166,21 @@ struct DevicesTabView: View {
                                     }
 
                                     HStack(spacing: 8) {
-                                        if isPrimary {
+                                        if isInputTrack {
                                             HIGBadgePill(
-                                                text: "主远端服务",
+                                                text: "输入轨",
                                                 foreground: Color.accentColor,
                                                 background: Color.accentColor.opacity(0.15)
                                             )
-                                        } else if isEnabled {
-                                            Button("设为主服务") {
-                                                coordinator.selectTargetDevice(device.deviceId)
-                                            }
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(Color.accentColor)
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 5)
-                                            .background(Color.accentColor.opacity(0.14), in: Capsule())
-                                        } else {
+                                        }
+                                        if isOutputTrack {
+                                            HIGBadgePill(
+                                                text: "输出轨",
+                                                foreground: Color.cyan,
+                                                background: Color.cyan.opacity(0.15)
+                                            )
+                                        }
+                                        if !isInputTrack && !isOutputTrack {
                                             HIGBadgePill(
                                                 text: "未启用",
                                                 foreground: .secondary,
@@ -258,7 +258,7 @@ struct DevicesTabView: View {
                                         .lineLimit(1)
 
                                     HStack(spacing: 5) {
-                                        Text(peer.resolvedDeviceKind.displayLabel)
+                                        Text(localizedUIString(peer.resolvedDeviceKind.displayLabel))
                                             .font(.caption2.weight(.medium))
                                             .foregroundStyle(.secondary)
                                         if let versionText = peer.displayVersionText {
@@ -563,7 +563,7 @@ private struct PairedDeviceSwipeRow<Content: View>: View {
             VStack(spacing: 4) {
                 Image(systemName: systemImage)
                     .font(.system(size: 16, weight: .semibold))
-                Text(title)
+                Text(LocalizedStringKey(title))
                     .font(.caption2.weight(.semibold))
             }
             .foregroundStyle(.white)

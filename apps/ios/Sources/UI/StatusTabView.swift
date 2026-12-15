@@ -82,11 +82,11 @@ struct DiagnosticsView: View {
 
     private func statTile(title: String, value: String, tint: Color) -> some View {
         VStack(spacing: 5) {
-            Text(title)
+            Text(LocalizedStringKey(title))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-            Text(value)
+            Text(localizedUIString(value))
                 .font(.subheadline.bold().monospacedDigit())
                 .foregroundStyle(tint)
                 .lineLimit(1)
@@ -134,7 +134,7 @@ struct DiagnosticsView: View {
                     diagnosticRow(
                         title: "回调帧数 / 平均间隔",
                         value: cap.callbackCount > 0
-                            ? "\(cap.lastFrameCount) 帧 · \(String(format: "%.1f", cap.avgCallbackIntervalMs)) ms"
+                            ? localizedUIFormat("%@ 帧 · %@ ms", String(cap.lastFrameCount), String(format: "%.1f", cap.avgCallbackIntervalMs))
                             : "—"
                     )
                     HIGCardDivider().padding(.leading, 16)
@@ -216,7 +216,7 @@ struct DiagnosticsView: View {
                             .foregroundStyle(.red)
                         } else {
                             HIGBadgePill(
-                                text: coordinator.micPermission.label,
+                                text: localizedUIString(coordinator.micPermission.label),
                                 foreground: coordinator.micPermission == .granted ? .green : .secondary,
                                 background: (coordinator.micPermission == .granted ? Color.green : Color.secondary).opacity(0.15)
                             )
@@ -239,7 +239,7 @@ struct DiagnosticsView: View {
                             .foregroundStyle(.red)
                         } else {
                             HIGBadgePill(
-                                text: coordinator.cameraPermission.label,
+                                text: localizedUIString(coordinator.cameraPermission.label),
                                 foreground: coordinator.cameraPermission == .granted ? .green : .secondary,
                                 background: (coordinator.cameraPermission == .granted ? Color.green : Color.secondary).opacity(0.15)
                             )
@@ -271,7 +271,7 @@ struct DiagnosticsView: View {
                             .font(.subheadline)
                         Spacer()
                         HIGBadgePill(
-                            text: coordinator.bonjourPublishing ? "已发布 · _airrelay._udp" : "未就绪",
+                            text: localizedUIString(coordinator.bonjourPublishing ? "已发布 · _airrelay._udp" : "未就绪"),
                             foreground: coordinator.bonjourPublishing ? .green : .orange,
                             background: (coordinator.bonjourPublishing ? Color.green : Color.orange).opacity(0.15)
                         )
@@ -339,10 +339,10 @@ struct DiagnosticsView: View {
 
     private func diagnosticRow(title: String, value: String) -> some View {
         HStack(spacing: 8) {
-            Text(title)
+            Text(LocalizedStringKey(title))
                 .font(.subheadline)
             Spacer()
-            Text(value)
+            Text(localizedUIString(value))
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.trailing)
@@ -359,23 +359,23 @@ struct DiagnosticsView: View {
         let rxCodec = receiving.codec ?? coordinator.selectedBitrate.shortLabel
 
         if streaming.active && receiving.active {
-            return "双向串流 · \(txCodec)"
+            return localizedUIFormat("双向串流 · %@", txCodec)
         }
         if streaming.active {
             let source = streaming.testToneEnabled ? "440Hz 纯音" : "RemoteIO 48kHz"
             return "\(source) · \(txCodec)"
         }
         if receiving.active {
-            return "接收 PC · \(rxCodec)"
+            return localizedUIFormat("接收 PC · %@", rxCodec)
         }
         if coordinator.videoTelemetry.active {
             let fps = coordinator.videoTelemetry.fps
             let fpsText = fps > 0 ? " \(fps)fps" : ""
-            return "视频推流 · \(coordinator.videoTelemetry.resolutionLabel)\(fpsText)"
+            return localizedUIFormat("视频推流 · %@%@", coordinator.videoTelemetry.resolutionLabel, fpsText)
         }
         if coordinator.isSessionActive {
-            return "串流待命 · \(coordinator.selectedBitrate.shortLabel)"
+            return localizedUIFormat("串流待命 · %@", coordinator.selectedBitrate.shortLabel)
         }
-        return "待机中 · \(coordinator.selectedBitrate.label)"
+        return localizedUIFormat("待机中 · %@", coordinator.selectedBitrate.label)
     }
 }

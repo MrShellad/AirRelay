@@ -8,6 +8,7 @@ use crate::{
     DesktopView,
     components::button::{Button, ButtonSize, ButtonVariant},
     icons::{self, Icon},
+    localization::Message,
     settings,
     theme::{Theme, layout, radius, sp as px, typography},
 };
@@ -20,6 +21,7 @@ impl DesktopView {
     ) -> impl IntoElement {
         let active_mix = self.ui.active_virtual_mic_track_count();
         let total_mix = self.ui.mixer_tracks.len();
+        let lang = self.ui.language;
 
         div()
             .id("bottom-status-bar")
@@ -40,21 +42,24 @@ impl DesktopView {
                     .child(telemetry_item(
                         Icon::DeviceMobile,
                         theme.emerald_400,
-                        "混音总线:",
-                        format!("{active_mix}/{total_mix} 轨活跃"),
+                        lang.text(Message::MixBus),
+                        format!(
+                            "{active_mix}/{total_mix} {}",
+                            lang.text(Message::ActiveTracks)
+                        ),
                         theme.emerald_400,
                     ))
                     .child(telemetry_item(
                         Icon::WifiHigh,
                         theme.cyan_400,
-                        "端到端延迟:",
+                        lang.text(Message::EndToEndLatency),
                         self.ui.live_latency_text(),
                         theme.text_primary,
                     ))
                     .child(telemetry_item(
                         Icon::Refresh,
                         theme.blue_400,
-                        "实时码率:",
+                        lang.text(Message::LiveBitrateColon),
                         self.ui.live_bitrate_text(),
                         theme.text_primary,
                     )),
@@ -70,7 +75,7 @@ impl DesktopView {
                             .items_center()
                             .gap_1()
                             .text_color(theme.text_dim)
-                            .child("丢包率:")
+                            .child(lang.text(Message::PacketLossColon))
                             .child(
                                 div()
                                     .text_color(theme.text_secondary)
@@ -83,7 +88,7 @@ impl DesktopView {
                             .items_center()
                             .gap_1()
                             .text_color(theme.text_dim)
-                            .child("传输协议:")
+                            .child(lang.text(Message::TransportProtocol))
                             .child(
                                 div()
                                     .text_color(theme.text_secondary)
@@ -96,15 +101,16 @@ impl DesktopView {
                             .items_center()
                             .gap_1()
                             .text_color(theme.text_dim)
-                            .child("音频链路:")
+                            .child(lang.text(Message::AudioLink))
                             .child({
                                 let (label, color) = match self.ui.audio_connection_status {
                                     AudioConnectionStatus::Idle => {
                                         ("Opus 48kHz / 5ms".to_string(), theme.text_secondary)
                                     }
-                                    AudioConnectionStatus::Connecting => {
-                                        ("正在连接…".to_string(), theme.cyan_400)
-                                    }
+                                    AudioConnectionStatus::Connecting => (
+                                        format!("{}…", lang.text(Message::Connecting)),
+                                        theme.cyan_400,
+                                    ),
                                     AudioConnectionStatus::Connected {
                                         codec: AudioCodec::Opus,
                                     } => ("Opus 48kHz / 5ms".to_string(), theme.emerald_400),
@@ -114,12 +120,17 @@ impl DesktopView {
                                     AudioConnectionStatus::Connected {
                                         codec: AudioCodec::PcmI24,
                                     } => ("Hi-Res 24-bit / 2.5ms".to_string(), theme.amber_400),
-                                    AudioConnectionStatus::Reconnecting { attempt } => {
-                                        (format!("自动重连中 (#{attempt})…"), theme.amber_400)
-                                    }
-                                    AudioConnectionStatus::RejectedUnpaired => {
-                                        ("未配对已拦截".to_string(), theme.rose_400)
-                                    }
+                                    AudioConnectionStatus::Reconnecting { attempt } => (
+                                        format!(
+                                            "{}{attempt})…",
+                                            lang.text(Message::ReconnectingShortPrefix)
+                                        ),
+                                        theme.amber_400,
+                                    ),
+                                    AudioConnectionStatus::RejectedUnpaired => (
+                                        lang.text(Message::UnpairedBlocked).to_string(),
+                                        theme.rose_400,
+                                    ),
                                 };
                                 let is_hires_live = matches!(
                                     self.ui.audio_connection_status,
@@ -143,7 +154,7 @@ impl DesktopView {
                             }),
                     )
                     .child(
-                        Button::new("status-diagnostics-btn", "诊断")
+                        Button::new("status-diagnostics-btn", lang.text(Message::Diagnostics))
                             .variant(if self.ui.show_diagnostics_popover {
                                 ButtonVariant::Selected
                             } else {
@@ -169,6 +180,7 @@ impl DesktopView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let lang = self.ui.language;
         let buffer_text = self
             .ui
             .live_buffer_depth_ms
@@ -187,32 +199,38 @@ impl DesktopView {
             })
             .collect();
         let output_name = if selected_outputs.is_empty() {
-            "仅远端推流".into()
+            lang.text(Message::RemoteOnly).into()
         } else {
             selected_outputs.join(" / ")
         };
         let status_label = match self.ui.audio_connection_status {
-            AudioConnectionStatus::Idle => "空闲就绪".to_string(),
-            AudioConnectionStatus::Connecting => "正在连接".to_string(),
+            AudioConnectionStatus::Idle => lang.text(Message::IdleReady).to_string(),
+            AudioConnectionStatus::Connecting => lang.text(Message::Connecting).to_string(),
             AudioConnectionStatus::Connected {
                 codec: AudioCodec::Opus,
-            } => "已连接 · Opus 48kHz / 5ms".to_string(),
+            } => lang.text(Message::ConnectedOpus).to_string(),
             AudioConnectionStatus::Connected {
                 codec: AudioCodec::PcmI16,
-            } => "已连接 · PCM 48kHz / 5ms".to_string(),
+            } => lang.text(Message::ConnectedPcm16).to_string(),
             AudioConnectionStatus::Connected {
                 codec: AudioCodec::PcmI24,
-            } => "已连接 · Hi-Res PCM 24-bit / 2.5ms".to_string(),
+            } => lang.text(Message::ConnectedPcm24).to_string(),
             AudioConnectionStatus::Reconnecting { attempt } => {
-                format!("自动重连中（第 {attempt} 次）")
+                format!(
+                    "{}{attempt}{}",
+                    lang.text(Message::ReconnectingPrefix),
+                    lang.text(Message::ReconnectingSuffix)
+                )
             }
-            AudioConnectionStatus::RejectedUnpaired => "未配对已拦截".to_string(),
+            AudioConnectionStatus::RejectedUnpaired => {
+                lang.text(Message::UnpairedBlocked).to_string()
+            }
         };
 
         div()
             .id("diagnostics-popover")
             .role(Role::Dialog)
-            .aria_label("网络与音频实时诊断")
+            .aria_label(lang.text(Message::DiagnosticsDialog))
             .occlude()
             .absolute()
             .right(px(12.0))
@@ -245,11 +263,11 @@ impl DesktopView {
                                     .text_size(px(typography::XS))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text_white)
-                                    .child("实时网络与音频诊断"),
+                                    .child(lang.text(Message::DiagnosticsTitle)),
                             ),
                     )
                     .child(
-                        Button::icon_only("close-diagnostics-btn", Icon::Close, "关闭诊断面板")
+                        Button::icon_only("close-diagnostics-btn", Icon::Close, lang.text(Message::CloseDiagnostics))
                             .variant(ButtonVariant::Secondary)
                             .size(ButtonSize::Xs)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -263,36 +281,37 @@ impl DesktopView {
             // 1. Network & Transport
             .child({
                 let diag = self.ui.effective_diagnostics_counters();
-                diag_section("网络与传输", theme)
-                    .child(diag_row("链路状态", status_label, theme))
+                diag_section(lang.text(Message::NetworkTransport), theme)
+                    .child(diag_row(lang.text(Message::LinkStatus), status_label, theme))
                     .child(diag_row(
-                        "本机地址 / 已配对",
+                        lang.text(Message::LocalAddressPaired),
                         format!(
-                            "{} · {} 台",
+                            "{} · {}{}",
                             self.ui
                                 .local_address_text()
-                                .unwrap_or_else(|| "未获取".into()),
-                            self.ui.paired_device_ids.len()
+                                .unwrap_or_else(|| lang.text(Message::NotAvailable).into()),
+                            self.ui.paired_device_ids.len(),
+                            lang.text(Message::DeviceCountSuffix)
                         ),
                         theme,
                     ))
                     .child(diag_row(
-                        "网络单程延迟",
+                        lang.text(Message::OneWayLatency),
                         self.ui.live_latency_text(),
                         theme,
                     ))
                     .child(diag_row(
-                        "实时码率",
+                        lang.text(Message::LiveBitrate),
                         self.ui.live_bitrate_text(),
                         theme,
                     ))
                     .child(diag_row(
-                        "丢包率 / 抖动缓冲",
+                        lang.text(Message::PacketLossBuffer),
                         format!("{} / {buffer_text}", self.ui.live_packet_loss_text()),
                         theme,
                     ))
                     .child(diag_row(
-                        "发 / 收 / 丢包计数",
+                        lang.text(Message::PacketCounters),
                         format!(
                             "{} / {} / {}",
                             diag.packets_sent, diag.packets_received, diag.packets_dropped
@@ -303,10 +322,10 @@ impl DesktopView {
             // 2. Audio Engine & Buffers
             .child({
                 let diag = self.ui.effective_diagnostics_counters();
-                diag_section("音频引擎与缓冲", theme)
-                    .child(diag_row("主总线输出设备", output_name, theme))
+                diag_section(lang.text(Message::AudioEngineBuffers), theme)
+                    .child(diag_row(lang.text(Message::MasterOutputDevice), output_name, theme))
                     .child(diag_row(
-                        "采集 帧/断流/丢帧",
+                        lang.text(Message::CaptureCounters),
                         format!(
                             "{} / {} / {}",
                             diag.capture_frames,
@@ -316,12 +335,12 @@ impl DesktopView {
                         theme,
                     ))
                     .child(diag_row(
-                        "混音输出帧",
+                        lang.text(Message::MixerOutputFrames),
                         diag.mixer_frames_out.to_string(),
                         theme,
                     ))
                     .child(diag_row(
-                        "远端混音 水位/欠载/裁剪",
+                        lang.text(Message::RemoteMixCounters),
                         format!(
                             "{} ms / {} / {}",
                             self.ui.pipeline_debug.remote_mix_fill_ms,
@@ -331,7 +350,7 @@ impl DesktopView {
                         theme,
                     ))
                     .child(diag_row(
-                        "播放 水位/重载/溢出",
+                        lang.text(Message::PlaybackCounters),
                         format!(
                             "{} ms / {} / {}",
                             self.ui.pipeline_debug.playback_ring_fill_ms,
@@ -341,7 +360,7 @@ impl DesktopView {
                         theme,
                     ))
                     .child(diag_row(
-                        "播放欠载采样",
+                        lang.text(Message::PlaybackUnderrun),
                         diag.playback_underrun_samples.to_string(),
                         theme,
                     ))
@@ -349,14 +368,14 @@ impl DesktopView {
             // 3. Quality & Acoustic Calibration
             .child({
                 let diag = self.ui.effective_diagnostics_counters();
-                diag_section("质量与延迟校对", theme)
+                diag_section(lang.text(Message::QualityLatency), theme)
                     .child(diag_row(
-                        "削波采样 (发/收)",
+                        lang.text(Message::ClippedSamples),
                         format!("{} / {}", diag.tx_clipped_samples, diag.rx_clipped_samples),
                         theme,
                     ))
                     .child(diag_row(
-                        "解码异常 / PLC / 乱序",
+                        lang.text(Message::DecodeCounters),
                         format!(
                             "{} / {} / {}",
                             diag.decode_errors, diag.plc_frames, diag.out_of_order_drops
@@ -364,17 +383,17 @@ impl DesktopView {
                         theme,
                     ))
                     .child(diag_row(
-                        "声学实测总延迟",
+                        lang.text(Message::AcousticLatency),
                         match &self.ui.latency_ping_status {
-                            crate::view_model::LatencyPingStatus::Idle => "未校对".into(),
+                            crate::view_model::LatencyPingStatus::Idle => lang.text(Message::Uncalibrated).into(),
                             crate::view_model::LatencyPingStatus::Running => {
-                                "正在发射脉冲并监听...".into()
+                                lang.text(Message::CalibrationRunning).into()
                             }
                             crate::view_model::LatencyPingStatus::Measured {
                                 latency_ms,
                                 confidence,
-                            } => format!("{latency_ms:.1} ms (置信 {:.0}%)", confidence * 100.0),
-                            crate::view_model::LatencyPingStatus::Failed(msg) => msg.clone(),
+                            } => format!("{latency_ms:.1} ms{}{:.0}%)", lang.text(Message::ConfidencePrefix), confidence * 100.0),
+                            crate::view_model::LatencyPingStatus::Failed(msg) => lang.notice(msg),
                         },
                         theme,
                     ))
@@ -391,31 +410,31 @@ impl DesktopView {
                         crate::video_bridge::format_video_bitrate(vt.bitrate_bps)
                     )
                 } else {
-                    format!("待机 · UDP {}", self.ui.video_listen_port)
+                    format!("{} · UDP {}", lang.text(Message::Standby), self.ui.video_listen_port)
                 };
                 let backend_label = if vt.decoder_backend.is_empty() {
-                    "未初始化".to_string()
+                    lang.text(Message::Uninitialized).to_string()
                 } else if vt.transport_mode.is_empty() {
                     vt.decoder_backend.clone()
                 } else {
                     format!("{} · {}", vt.transport_mode, vt.decoder_backend)
                 };
-                diag_section("视频管线诊断", theme)
+                diag_section(lang.text(Message::VideoDiagnostics), theme)
                     .child(diag_row(
-                        "解码后端 / 视频源",
+                        lang.text(Message::DecoderSource),
                         format!("{backend_label} · {video_src}"),
                         theme,
                     ))
                     .child(diag_row(
-                        "收片 / 重组→解码",
+                        lang.text(Message::ChunksDecode),
                         format!(
-                            "{} 片/s · {} → {} FPS",
-                            vt.chunks_per_sec, vt.assembled_fps, vt.fps
+                            "{}{} · {} → {} FPS",
+                            vt.chunks_per_sec, lang.text(Message::ChunksPerSecond), vt.assembled_fps, vt.fps
                         ),
                         theme,
                     ))
                     .child(diag_row(
-                        "丢帧 / 队列 / 错 / 耗时",
+                        lang.text(Message::VideoDropCounters),
                         format!(
                             "{} / {} / {} · {} ms",
                             diag.video_frames_dropped,
@@ -457,9 +476,9 @@ impl DesktopView {
                                         self.ui.latency_ping_status,
                                         crate::view_model::LatencyPingStatus::Running
                                     ) {
-                                        "校对中..."
+                                        lang.text(Message::Calibrating)
                                     } else {
-                                        "延迟校对"
+                                        lang.text(Message::CalibrateLatency)
                                     },
                                 )
                                 .variant(
@@ -487,9 +506,9 @@ impl DesktopView {
                                 Button::new(
                                     "toggle-test-tone-btn",
                                     if self.ui.test_tone_active {
-                                        "停止测试音"
+                                        lang.text(Message::StopTestTone)
                                     } else {
-                                        "440Hz 测试音"
+                                        lang.text(Message::TestTone)
                                     },
                                 )
                                 .variant(if self.ui.test_tone_active {
@@ -511,7 +530,7 @@ impl DesktopView {
                             .items_center()
                             .gap_1p5()
                             .child(
-                                Button::new("reset-diagnostics-btn", "重置")
+                                Button::new("reset-diagnostics-btn", lang.text(Message::Reset))
                                     .icon(Icon::Refresh)
                                     .variant(ButtonVariant::Secondary)
                                     .size(ButtonSize::Xs)
@@ -522,7 +541,7 @@ impl DesktopView {
                                     .render(theme),
                             )
                             .child(
-                                Button::new("export-diagnostics-btn", "导出诊断报告")
+                                Button::new("export-diagnostics-btn", lang.text(Message::ExportDiagnostics))
                                     .variant(ButtonVariant::Tinted)
                                     .size(ButtonSize::Xs)
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -566,11 +585,11 @@ impl DesktopView {
                                                     .and_then(|n| n.to_str())
                                                     .unwrap_or("diagnostics.json");
                                                 this.ui.diagnostics_export_notice =
-                                                    Some(format!("已导出：{name}"));
+                                                    Some(format!("{}{name}", this.ui.language.text(Message::ExportedPrefix)));
                                             }
                                             Err(err) => {
                                                 this.ui.diagnostics_export_notice =
-                                                    Some(format!("导出失败：{err}"));
+                                                    Some(format!("{}{err}", this.ui.language.text(Message::ExportFailedPrefix)));
                                             }
                                         }
                                         cx.notify();

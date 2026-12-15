@@ -1,6 +1,8 @@
 name: AirRelay
 options:
   bundleIdPrefix: com.airrelay
+  developmentLanguage: zh-Hans
+  useBaseInternationalization: false
   deploymentTarget:
     iOS: "16.0"
   xcodeVersion: "16.0"
@@ -27,6 +29,10 @@ targets:
       path: Config/Info.plist
       properties:
         CFBundleDisplayName: AirRelay
+        CFBundleDevelopmentRegion: zh-Hans
+        CFBundleLocalizations:
+          - zh-Hans
+          - en
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}

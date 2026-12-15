@@ -1,7 +1,6 @@
 //! Right Context-Sensitive Inspector built with unified Switch, ButtonGroup, and Select components.
 
 use gpui::{Context, FontWeight, IntoElement, Rgba, Role, div, prelude::*};
-use relay_protocol::control::PeerAudioRole;
 
 use crate::{
     DesktopView,
@@ -12,6 +11,7 @@ use crate::{
         switch::Switch,
     },
     icons::{self, Icon},
+    localization::Message,
     theme::{Theme, radius, sp as px, typography},
     view_model::{
         AUDIO_BITRATE_OPTIONS_KBPS, CODEC_OPTIONS, ChannelMode, DenoiseLevel, FPS_OPTIONS,
@@ -27,12 +27,13 @@ impl DesktopView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active_tab = self.ui.inspector_panel_tab;
+        let lang = self.ui.language;
         let output_count =
             self.ui.master_output_device_ids.len() + self.ui.audio_streaming_target_ids.len();
         let output_tab_label = if output_count > 0 {
-            format!("混音输出 ({output_count})")
+            format!("{} ({output_count})", lang.text(Message::MixerOutput))
         } else {
-            "混音输出".into()
+            lang.text(Message::MixerOutput).into()
         };
 
         div()
@@ -47,14 +48,17 @@ impl DesktopView {
             // Pinned top segmented control separating Track Settings from Mixer Output
             .child(
                 div().w_full().flex_shrink_0().px_4().pt_4().pb_1p5().child(
-                    ButtonGroup::new("inspector-top-tabs", "右侧栏功能切换")
+                    ButtonGroup::new("inspector-top-tabs", lang.text(Message::InspectorTabs))
                         .item(
-                            ButtonGroupItem::new("inspector-tab-settings", "音轨设置")
-                                .active(active_tab == InspectorPanelTab::TrackSettings)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.ui.inspector_panel_tab = InspectorPanelTab::TrackSettings;
-                                    cx.notify();
-                                })),
+                            ButtonGroupItem::new(
+                                "inspector-tab-settings",
+                                lang.text(Message::TrackSettings),
+                            )
+                            .active(active_tab == InspectorPanelTab::TrackSettings)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ui.inspector_panel_tab = InspectorPanelTab::TrackSettings;
+                                cx.notify();
+                            })),
                         )
                         .item(
                             ButtonGroupItem::new("inspector-tab-output", output_tab_label)
@@ -65,27 +69,29 @@ impl DesktopView {
                                 })),
                         )
                         .item(
-                            ButtonGroupItem::new("inspector-tab-remote", "远端控制")
-                                .active(active_tab == InspectorPanelTab::RemoteDevice)
-                                .disabled(self.devices.is_empty())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.ui.inspector_panel_tab = InspectorPanelTab::RemoteDevice;
-                                    if this.selected_device_id.is_none()
-                                        && let Some(first) = this.devices.first()
-                                    {
-                                        this.selected_device_id = Some(first.id.clone());
-                                        if let Ok(addr) = first.address.parse() {
-                                            this.audio.query_remote_peer_state(addr);
-                                        }
-                                    } else if let Some(sel_id) = this.selected_device_id.as_deref()
-                                        && let Some(dev) =
-                                            this.devices.iter().find(|d| d.id == sel_id)
-                                        && let Ok(addr) = dev.address.parse()
-                                    {
+                            ButtonGroupItem::new(
+                                "inspector-tab-remote",
+                                lang.text(Message::RemoteControlTab),
+                            )
+                            .active(active_tab == InspectorPanelTab::RemoteDevice)
+                            .disabled(self.devices.is_empty())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ui.inspector_panel_tab = InspectorPanelTab::RemoteDevice;
+                                if this.selected_device_id.is_none()
+                                    && let Some(first) = this.devices.first()
+                                {
+                                    this.selected_device_id = Some(first.id.clone());
+                                    if let Ok(addr) = first.address.parse() {
                                         this.audio.query_remote_peer_state(addr);
                                     }
-                                    cx.notify();
-                                })),
+                                } else if let Some(sel_id) = this.selected_device_id.as_deref()
+                                    && let Some(dev) = this.devices.iter().find(|d| d.id == sel_id)
+                                    && let Ok(addr) = dev.address.parse()
+                                {
+                                    this.audio.query_remote_peer_state(addr);
+                                }
+                                cx.notify();
+                            })),
                         )
                         .render(theme),
                 ),
@@ -114,6 +120,7 @@ impl DesktopView {
     }
 
     fn render_track_settings_panel(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let lang = self.ui.language;
         let show_video = self.ui.inspector_target == InspectorTarget::VideoStage;
         let selected_track_id = match &self.ui.inspector_target {
             InspectorTarget::Track(id) => Some(id.clone()),
@@ -127,29 +134,32 @@ impl DesktopView {
             .flex_col()
             .gap_3()
             .child(
-                ButtonGroup::new("inspector-context-tabs", "检查器上下文切换")
-                    .surface_active_style()
-                    .item(
-                        ButtonGroupItem::new("ctx-tab-track", "当前音轨")
-                            .active(!show_video)
-                            .disabled(self.ui.mixer_tracks.is_empty())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(first) = this.ui.mixer_tracks.first() {
-                                    this.ui.inspector_target =
-                                        InspectorTarget::Track(first.source_id.clone());
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    .item(
-                        ButtonGroupItem::new("ctx-tab-video", "视频画面")
-                            .active(show_video)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.ui.inspector_target = InspectorTarget::VideoStage;
+                ButtonGroup::new(
+                    "inspector-context-tabs",
+                    lang.text(Message::InspectorContext),
+                )
+                .surface_active_style()
+                .item(
+                    ButtonGroupItem::new("ctx-tab-track", lang.text(Message::CurrentTrack))
+                        .active(!show_video)
+                        .disabled(self.ui.mixer_tracks.is_empty())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(first) = this.ui.mixer_tracks.first() {
+                                this.ui.inspector_target =
+                                    InspectorTarget::Track(first.source_id.clone());
                                 cx.notify();
-                            })),
-                    )
-                    .render(theme),
+                            }
+                        })),
+                )
+                .item(
+                    ButtonGroupItem::new("ctx-tab-video", lang.text(Message::VideoFrame))
+                        .active(show_video)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.ui.inspector_target = InspectorTarget::VideoStage;
+                            cx.notify();
+                        })),
+                )
+                .render(theme),
             )
             .child(if show_video {
                 self.render_video_inspector(theme, cx)
@@ -162,11 +172,12 @@ impl DesktopView {
                     .bg(theme.surface_raised)
                     .text_size(px(typography::XS))
                     .text_color(theme.text_muted)
-                    .child("请先在混音台添加或选中一条音轨。")
+                    .child(lang.text(Message::SelectTrackHint))
             })
     }
 
     fn render_output_sidebar_panel(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let lang = self.ui.language;
         let active_tracks = self.ui.active_virtual_mic_track_count();
 
         div()
@@ -183,15 +194,15 @@ impl DesktopView {
                     .gap(px(10.0))
                     .child(section_header(
                         Icon::DeviceMobile,
-                        "PC 虚拟驱动输出状态",
+                        lang.text(Message::VirtualDriverStatus),
                         theme,
                     ))
                     .child(virtual_device_card(
                         "AirRelay Virtual Camera",
                         if self.ui.vcam_enabled {
-                            "本地预览已就绪 · 等待虚拟摄像头驱动".into()
+                            lang.text(Message::VideoDriverWaiting).into()
                         } else {
-                            "已禁用 · 预览输出暂停".into()
+                            lang.text(Message::VideoOutputPaused).into()
                         },
                         self.ui.vcam_enabled,
                         theme.blue_tint_bg,
@@ -210,20 +221,13 @@ impl DesktopView {
                         theme,
                     ))
                     .child(virtual_device_card(
-                        "混音总线总输出",
+                        lang.text(Message::MasterBusOutput),
                         if !self.ui.vmic_enabled {
-                            "已禁用 · 本机总输出静音".into()
+                            lang.text(Message::MasterBusMuted).into()
                         } else {
                             let local_count = self.ui.master_output_device_ids.len();
                             let remote_on = !self.ui.audio_streaming_target_ids.is_empty();
-                            match (local_count, remote_on) {
-                                (0, false) => format!("未选输出目标 · {active_tracks} 路活跃"),
-                                (0, true) => format!("远端推流中 · {active_tracks} 路活跃"),
-                                (n, false) => format!("本机 {n} 路输出 · {active_tracks} 路活跃"),
-                                (n, true) => {
-                                    format!("本机 {n} 路 + 远端推流 · {active_tracks} 路活跃")
-                                }
-                            }
+                            lang.mixer_output_summary(local_count, remote_on, active_tracks)
                         },
                         self.ui.vmic_enabled,
                         theme.cyan_tint_bg,
@@ -268,18 +272,21 @@ impl DesktopView {
                 let vmic_trigger = match selected_vmics.len() {
                     0 => {
                         if virtual_devices.is_empty() {
-                            "未检测到虚拟音频设备（可安装 VB-Cable）".to_string()
+                            lang.text(Message::NoVirtualAudioDevice).to_string()
                         } else {
-                            "未启用虚拟麦克风".to_string()
+                            lang.text(Message::VirtualMicDisabled).to_string()
                         }
                     }
                     1 => selected_vmics[0].to_string(),
-                    n => format!("已选 {n} 个虚拟麦克风"),
+                    n => match lang {
+                        crate::localization::Language::SimplifiedChinese => format!("已选 {n} 个虚拟麦克风"),
+                        crate::localization::Language::English => format!("{n} virtual microphones selected"),
+                    },
                 };
                 let mut vmic_options: Vec<SelectOption> = Vec::new();
                 if !selected_vmics.is_empty() {
                     vmic_options.push(
-                        SelectOption::new("vmic-opt-clear", "清空虚拟麦克风输出")
+                        SelectOption::new("vmic-opt-clear", lang.text(Message::ClearVirtualMic))
                             .selected(false)
                             .on_select(cx.listener(|this, _, _, cx| {
                                 this.audio
@@ -312,14 +319,17 @@ impl DesktopView {
                     .map(|d| d.name.as_str())
                     .collect();
                 let spk_trigger = match selected_spks.len() {
-                    0 => "未启用本机扬声器 / 耳机".to_string(),
+                    0 => lang.text(Message::LocalSpeakersDisabled).to_string(),
                     1 => selected_spks[0].to_string(),
-                    n => format!("已选 {n} 台扬声器 / 耳机"),
+                    n => match lang {
+                        crate::localization::Language::SimplifiedChinese => format!("已选 {n} 台扬声器 / 耳机"),
+                        crate::localization::Language::English => format!("{n} speakers / headphones selected"),
+                    },
                 };
                 let mut spk_options: Vec<SelectOption> = Vec::new();
                 if !selected_spks.is_empty() {
                     spk_options.push(
-                        SelectOption::new("spk-opt-clear", "清空本机扬声器 / 耳机输出")
+                        SelectOption::new("spk-opt-clear", lang.text(Message::ClearLocalSpeakers))
                             .selected(false)
                             .on_select(cx.listener(|this, _, _, cx| {
                                 this.audio
@@ -333,7 +343,7 @@ impl DesktopView {
                     let is_selected = self.ui.master_output_device_ids.contains(&dev.id);
                     let dev_id = dev.id.clone();
                     let label = if dev.is_default {
-                        format!("{} · 默认", dev.name)
+                        format!("{}{}", dev.name, lang.text(Message::DefaultSuffix))
                     } else {
                         dev.name.clone()
                     };
@@ -359,15 +369,21 @@ impl DesktopView {
                     .map(|d| d.name.as_str())
                     .collect();
                 let peer_trigger = match active_peer_names.len() {
-                    0 if self.devices.is_empty() => "暂无已配对设备".to_string(),
-                    0 => "未推流至已配对设备".to_string(),
-                    1 => format!("推流中 · {}", active_peer_names[0]),
-                    n => format!("已同时推流至 {n} 台设备"),
+                    0 if self.devices.is_empty() => lang.text(Message::NoPairedDevices).to_string(),
+                    0 => lang.text(Message::NoRemoteStream).to_string(),
+                    1 => match lang {
+                        crate::localization::Language::SimplifiedChinese => format!("推流中 · {}", active_peer_names[0]),
+                        crate::localization::Language::English => format!("Streaming · {}", active_peer_names[0]),
+                    },
+                    n => match lang {
+                        crate::localization::Language::SimplifiedChinese => format!("已同时推流至 {n} 台设备"),
+                        crate::localization::Language::English => format!("Streaming to {n} devices"),
+                    },
                 };
                 let mut peer_options: Vec<SelectOption> = Vec::new();
                 if !self.ui.audio_streaming_target_ids.is_empty() {
                     peer_options.push(
-                        SelectOption::new("peer-opt-stop", "停止全部远端设备推流")
+                        SelectOption::new("peer-opt-stop", lang.text(Message::StopAllRemoteStreams))
                             .selected(false)
                             .on_select(cx.listener(|this, _, _, cx| {
                                 this.audio.stop_sending(&mut this.ui);
@@ -381,11 +397,11 @@ impl DesktopView {
                     let dev_id = dev.id.clone();
                     let dev_addr = dev.address.clone();
                     let status_suffix = if is_streaming {
-                        " · 推流中"
+                        lang.text(Message::StreamingSuffix)
                     } else if dev.is_online {
-                        " · 在线"
+                        lang.text(Message::OnlineSuffix)
                     } else {
-                        " · 离线"
+                        lang.text(Message::OfflineSuffix)
                     };
                     peer_options.push(
                         SelectOption::new(
@@ -417,12 +433,12 @@ impl DesktopView {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child(section_header(Icon::WifiHigh, "混音输出目标", theme))
+                            .child(section_header(Icon::WifiHigh, lang.text(Message::MixOutputTargets), theme))
                             .child(
                                 Button::icon_only(
                                     "refresh-output-devices",
                                     Icon::Refresh,
-                                    "刷新 Windows 输出音频设备",
+                                    lang.text(Message::RefreshOutputDevices),
                                 )
                                 .variant(ButtonVariant::Secondary)
                                 .size(ButtonSize::Xs)
@@ -434,7 +450,7 @@ impl DesktopView {
                     )
                     .child(
                         Select::new("select-output-virtual-mic", vmic_trigger)
-                            .label("虚拟麦克风（支持多选）")
+                            .label(lang.text(Message::VirtualMicMulti))
                             .open(vmic_open && !vmic_options.is_empty())
                             .on_toggle(cx.listener(|this, _, _, cx| {
                                 this.ui.toggle_select("select-output-virtual-mic");
@@ -445,7 +461,7 @@ impl DesktopView {
                     )
                     .child(
                         Select::new("select-output-local-speakers", spk_trigger)
-                            .label("本机扬声器 / 耳机（支持多选）")
+                            .label(lang.text(Message::LocalSpeakersMulti))
                             .open(spk_open && !spk_options.is_empty())
                             .on_toggle(cx.listener(|this, _, _, cx| {
                                 this.ui.toggle_select("select-output-local-speakers");
@@ -456,7 +472,7 @@ impl DesktopView {
                     )
                     .child(
                         Select::new("select-output-paired-devices", peer_trigger)
-                            .label("已配对设备（支持多选推流）")
+                            .label(lang.text(Message::PairedDevicesMulti))
                             .open(peer_open && !peer_options.is_empty())
                             .on_toggle(cx.listener(|this, _, _, cx| {
                                 this.ui.toggle_select("select-output-paired-devices");
@@ -477,7 +493,7 @@ impl DesktopView {
                     .gap_3()
                     .child(section_header(
                         Icon::SlidersHorizontal,
-                        "输出与延迟参数",
+                        lang.text(Message::OutputLatencyParams),
                         theme,
                     ))
                     .child(
@@ -492,7 +508,7 @@ impl DesktopView {
                                 div()
                                     .text_size(px(typography::XS))
                                     .text_color(theme.text_muted)
-                                    .child("混音总线采样率"),
+                                    .child(lang.text(Message::MixerSampleRate)),
                             )
                             .child(
                                 div()
@@ -501,8 +517,9 @@ impl DesktopView {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.cyan_400)
                                     .child(format!(
-                                        "{} kHz · 浮点 PCM",
-                                        self.ui.master_bus.sample_rate_khz
+                                        "{} kHz · {}",
+                                        self.ui.master_bus.sample_rate_khz,
+                                        lang.text(Message::FloatPcm)
                                     )),
                             ),
                     )
@@ -528,23 +545,24 @@ impl DesktopView {
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(theme.text_primary)
                                             .truncate()
-                                            .child("防削波软限幅器 (Limiter)"),
+                                            .child(lang.text(Message::LimiterTitle)),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(typography::MICRO))
                                             .text_color(theme.text_dim)
-                                            .child("防止多路音频叠加时爆音失真"),
+                                            .child(lang.text(Message::LimiterHint)),
                                     ),
                             )
                             .child(
                                 div().flex_shrink_0().child(
                                     Switch::new(
                                         "toggle-master-limiter",
-                                        "防削波软限幅器",
+                                        lang.text(Message::LimiterLabel),
                                         self.ui.master_bus.limiter_enabled,
                                     )
                                     .show_state_text(true)
+                                    .language(lang)
                                     .active_color(theme.emerald_600)
                                     .on_toggle(cx.listener(|this, _, _, cx| {
                                         this.ui.master_bus.limiter_enabled =
@@ -576,7 +594,7 @@ impl DesktopView {
                                             .text_size(px(typography::XS))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(theme.text_primary)
-                                            .child("串流码率与缓冲设置"),
+                                            .child(lang.text(Message::BitrateBufferSettings)),
                                     )
                                     .child(
                                         div()
@@ -595,7 +613,8 @@ impl DesktopView {
                                                     == 0
                                                 {
                                                     format!(
-                                                        "无损 PCM · {} ms",
+                                                        "{} · {} ms",
+                                                        lang.text(Message::LosslessPcmShort),
                                                         self.ui.master_bus.output_buffer_ms
                                                     )
                                                 } else {
@@ -609,7 +628,7 @@ impl DesktopView {
                                     ),
                             )
                             .child(
-                                Button::new("open-audio-settings-from-output", "设置")
+                                Button::new("open-audio-settings-from-output", lang.text(Message::SettingsButton))
                                     .icon(Icon::Gear)
                                     .variant(ButtonVariant::Secondary)
                                     .size(ButtonSize::Xs)
@@ -624,7 +643,7 @@ impl DesktopView {
                             "select-master-sync",
                             format!("{} ms", self.ui.master_bus.sync_offset_ms),
                         )
-                        .label("音画同步偏移")
+                        .label(lang.text(Message::SyncOffset))
                         .open(sync_open)
                         .on_toggle(cx.listener(|this, _, _, cx| {
                             this.ui.toggle_select("select-master-sync");
@@ -650,6 +669,7 @@ impl DesktopView {
     }
 
     fn render_remote_device_panel(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let lang = self.ui.language;
         let target_device = self
             .selected_device_id
             .as_deref()
@@ -670,15 +690,13 @@ impl DesktopView {
                         .text_size(px(typography::SM))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text_white)
-                        .child("暂无可控制的远端设备"),
+                        .child(lang.text(Message::NoRemoteDevice)),
                 )
                 .child(
                     div()
                         .text_size(px(typography::XS))
                         .text_color(theme.text_muted)
-                        .child(
-                            "请先在左侧添加并配对设备，点击设备卡片即可切换其输入 / 临时喇叭状态。",
-                        ),
+                        .child(lang.text(Message::NoRemoteDeviceHint)),
                 );
         };
 
@@ -690,32 +708,16 @@ impl DesktopView {
         let snapshot = self.ui.remote_peer_states.get(&dev_id);
 
         let local_id = self.audio.local_device_id();
-        let desired = self.ui.desired_remote_roles.get(&dev_id).copied();
-        let peer_sending_to_me = self.ui.is_receiving_audio_from(&dev_id)
+        let input_active = self.ui.has_track(&device.audio_source_id)
+            || self.ui.is_receiving_audio_from(&dev_id)
             || snapshot
                 .and_then(|s| s.sending_to_device_id.as_deref())
-                .is_some_and(|target| target == local_id)
-            || desired.is_some_and(PeerAudioRole::wants_peer_send);
-        let me_sending_to_peer =
-            self.ui.is_streaming_to(&dev_id) || desired.is_some_and(PeerAudioRole::wants_peer_play);
-        let active_role = PeerAudioRole::from_directions(peer_sending_to_me, me_sending_to_peer);
+                .is_some_and(|target| target == local_id);
+        let output_active = self.ui.is_streaming_to(&dev_id);
 
         let remote_allowed = snapshot.map(|s| s.allow_remote_control).unwrap_or(true);
         let remote_muted = snapshot.map(|s| s.playback_muted).unwrap_or(false);
         let refresh_addr = dev_addr_str.clone();
-
-        let role_badge_bg = match active_role {
-            PeerAudioRole::Standby => theme.surface_control,
-            PeerAudioRole::InputSource => theme.emerald_tint_bg,
-            PeerAudioRole::OutputSpeaker => theme.cyan_tint_bg,
-            PeerAudioRole::Duplex => theme.blue_tint_bg,
-        };
-        let role_badge_fg = match active_role {
-            PeerAudioRole::Standby => theme.text_secondary,
-            PeerAudioRole::InputSource => theme.emerald_400,
-            PeerAudioRole::OutputSpeaker => theme.cyan_400,
-            PeerAudioRole::Duplex => theme.blue_400,
-        };
 
         let mut panel = div()
             .w_full()
@@ -784,19 +786,53 @@ impl DesktopView {
                                                             .text_size(px(typography::MICRO))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(theme.cyan_400)
-                                                            .child("远端设备"),
+                                                            .child(
+                                                                lang.text(Message::RemoteDevice),
+                                                            ),
                                                     )
-                                                    .child(
-                                                        div()
-                                                            .px(px(6.0))
-                                                            .py(px(1.0))
-                                                            .rounded(px(radius::MD))
-                                                            .bg(role_badge_bg)
-                                                            .text_size(px(typography::MICRO))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(role_badge_fg)
-                                                            .child(active_role.label()),
-                                                    ),
+                                                    .when(input_active, |row| {
+                                                        row.child(
+                                                            div()
+                                                                .px(px(6.0))
+                                                                .py(px(1.0))
+                                                                .rounded(px(radius::MD))
+                                                                .bg(theme.emerald_tint_bg)
+                                                                .text_size(px(typography::MICRO))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(theme.emerald_400)
+                                                                .child(
+                                                                    lang.text(Message::InputTrack),
+                                                                ),
+                                                        )
+                                                    })
+                                                    .when(output_active, |row| {
+                                                        row.child(
+                                                            div()
+                                                                .px(px(6.0))
+                                                                .py(px(1.0))
+                                                                .rounded(px(radius::MD))
+                                                                .bg(theme.cyan_tint_bg)
+                                                                .text_size(px(typography::MICRO))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(theme.cyan_400)
+                                                                .child(
+                                                                    lang.text(Message::OutputTrack),
+                                                                ),
+                                                        )
+                                                    })
+                                                    .when(!input_active && !output_active, |row| {
+                                                        row.child(
+                                                            div()
+                                                                .px(px(6.0))
+                                                                .py(px(1.0))
+                                                                .rounded(px(radius::MD))
+                                                                .bg(theme.surface_control)
+                                                                .text_size(px(typography::MICRO))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(theme.text_secondary)
+                                                                .child(lang.display_label("待机")),
+                                                        )
+                                                    }),
                                             )
                                             .child(
                                                 div()
@@ -821,9 +857,19 @@ impl DesktopView {
                                                             .and_then(|h| {
                                                                 h.battery_percent.map(|pct| {
                                                                     if h.is_charging {
-                                                                        format!(" · 充电 {pct}%")
+                                                                        format!(
+                                                                            " · {}{pct}%",
+                                                                            lang.text(
+                                                                                Message::Charging
+                                                                            )
+                                                                        )
                                                                     } else {
-                                                                        format!(" · 电量 {pct}%")
+                                                                        format!(
+                                                                            " · {}{pct}%",
+                                                                            lang.text(
+                                                                                Message::Battery
+                                                                            )
+                                                                        )
                                                                     }
                                                                 })
                                                             })
@@ -831,14 +877,17 @@ impl DesktopView {
                                                         if dev_online {
                                                             format!("{dev_addr_str}{health_suffix}")
                                                         } else {
-                                                            format!("{dev_addr_str} · 离线")
+                                                            format!(
+                                                                "{dev_addr_str} · {}",
+                                                                lang.text(Message::Offline)
+                                                            )
                                                         }
                                                     }),
                                             ),
                                     ),
                             )
                             .child(
-                                Button::new("btn-refresh-remote-state", "同步")
+                                Button::new("btn-refresh-remote-state", lang.text(Message::Sync))
                                     .icon(Icon::Refresh)
                                     .variant(ButtonVariant::Secondary)
                                     .size(ButtonSize::Xs)
@@ -873,7 +922,11 @@ impl DesktopView {
                                     div()
                                         .id(format!("remote-switch-{}", peer.id))
                                         .role(Role::Button)
-                                        .aria_label(format!("切换到远端设备 {}", peer.name))
+                                        .aria_label(format!(
+                                            "{} {}",
+                                            lang.text(Message::SwitchRemoteDevice),
+                                            peer.name
+                                        ))
                                         .focusable()
                                         .tab_stop(true)
                                         .px(px(8.0))
@@ -946,62 +999,38 @@ impl DesktopView {
                     .bg(theme.surface_raised)
                     .text_size(px(typography::XS))
                     .text_color(theme.amber_400)
-                    .child("对方已关闭「允许已配对设备远程控制」，目前仅可查看状态。"),
+                    .child(lang.text(Message::RemoteControlDenied)),
             );
         }
 
-        // 2. Role Switcher (Standby / InputSource / OutputSpeaker / Duplex)
-        panel = panel.child(
-            div()
-                .w_full()
-                .p_3()
-                .rounded(px(radius::XL))
-                .bg(theme.surface_raised)
-                .flex()
-                .flex_col()
-                .gap_2p5()
-                .child(section_header(
-                    Icon::SlidersHorizontal,
-                    "切换音频角色",
-                    theme,
-                ))
-                .child(
-                    ButtonGroup::new("remote-role-switcher", "切换远端设备音频角色")
-                        .items(PeerAudioRole::ALL.into_iter().map(|role| {
-                            let target_id = dev_id.clone();
-                            let target_addr_s = dev_addr_str.clone();
-                            ButtonGroupItem::new(format!("remote-role-{role:?}"), role.label())
-                                .active(active_role == role)
-                                .disabled(!dev_online || !remote_allowed)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Ok(addr) = target_addr_s.parse() {
-                                        this.audio.apply_remote_peer_role(
-                                            &target_id,
-                                            addr,
-                                            role,
-                                            &mut this.ui,
-                                        );
-                                    }
-                                    cx.notify();
-                                }))
-                        }))
-                        .render(theme),
-                )
-                .child(
-                    div()
-                        .text_size(px(typography::XXS))
-                        .text_color(theme.text_muted)
-                        .child(active_role.description()),
-                )
-                .when_some(self.ui.remote_control_notice.clone(), |col, notice| {
-                    col.child(
+        // 2. Routing guidance when neither Input Track nor Output Track is active
+        // (Input tracks are managed in the Device Sidebar / Mixer; Output tracks are uniformly controlled in Output Routes.)
+        if !input_active && !output_active {
+            panel = panel.child(
+                div()
+                    .w_full()
+                    .p_3()
+                    .rounded(px(radius::XL))
+                    .bg(theme.surface_raised)
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
                         div()
-                            .text_size(px(typography::MICRO))
-                            .text_color(theme.cyan_400)
-                            .child(notice),
+                            .text_size(px(typography::XXS))
+                            .text_color(theme.text_muted)
+                            .child(lang.text(Message::RemoteRoutingHint)),
                     )
-                }),
-        );
+                    .when_some(self.ui.remote_control_notice.clone(), |col, notice| {
+                        col.child(
+                            div()
+                                .text_size(px(typography::MICRO))
+                                .text_color(theme.cyan_400)
+                                .child(lang.notice(&notice)),
+                        )
+                    }),
+            );
+        }
 
         // 2.5 Real-time Link Telemetry & Latency Waveform Chart
         let is_this_peer_streaming =
@@ -1017,8 +1046,8 @@ impl DesktopView {
             .map(|s| s.input_devices.clone())
             .unwrap_or_default();
 
-        // 3. Output Speaker Controls (only when acting as OutputSpeaker or Duplex)
-        if active_role.wants_peer_play() {
+        // 3. Output Track Hardware Controls (only when active in Output Routes)
+        if output_active {
             let output_select_id = "select-remote-output-device";
             let output_open = self.ui.open_select_id.as_deref() == Some(output_select_id);
             let active_out_id = snapshot
@@ -1035,16 +1064,16 @@ impl DesktopView {
                 })
                 .unwrap_or_else(|| {
                     if snapshot.is_some() {
-                        "自动使用默认扬声器".into()
+                        lang.text(Message::AutoDefaultSpeaker).into()
                     } else {
-                        "等待对方同步设备列表...".into()
+                        lang.text(Message::WaitingRemoteDevices).into()
                     }
                 });
 
             let mut options = Vec::new();
             let none_addr = dev_addr_str.clone();
             options.push(
-                SelectOption::new("remote-out-none", "关闭远端播放")
+                SelectOption::new("remote-out-none", lang.text(Message::DisableRemotePlayback))
                     .selected(active_out_id.is_none())
                     .on_select(cx.listener(move |this, _, _, cx| {
                         if let Ok(addr) = none_addr.parse() {
@@ -1059,9 +1088,9 @@ impl DesktopView {
                     let opt_id = dev.id.clone();
                     let opt_addr = dev_addr_str.clone();
                     let tag = if dev.is_virtual {
-                        " [虚拟麦]"
+                        lang.text(Message::VirtualMicTag)
                     } else if dev.is_default {
-                        " [默认]"
+                        lang.text(Message::DefaultTag)
                     } else {
                         ""
                     };
@@ -1095,12 +1124,12 @@ impl DesktopView {
                     .gap_3()
                     .child(section_header(
                         Icon::WifiHigh,
-                        "远端播放落点（临时喇叭）",
+                        lang.text(Message::RemotePlaybackTarget),
                         theme,
                     ))
                     .child(
                         Select::new(output_select_id, trigger_label)
-                            .label("对端输出设备")
+                            .label(lang.text(Message::RemoteOutputDevice))
                             .open(output_open && remote_allowed)
                             .on_toggle(cx.listener(move |this, _, _, cx| {
                                 this.ui.toggle_select(output_select_id);
@@ -1122,15 +1151,16 @@ impl DesktopView {
                                 div()
                                     .text_size(px(typography::XS))
                                     .text_color(theme.text_primary)
-                                    .child("远端播放静音"),
+                                    .child(lang.text(Message::RemotePlaybackMute)),
                             )
                             .child(
                                 Switch::new(
                                     "toggle-remote-playback-mute",
-                                    "远端播放静音",
+                                    lang.text(Message::RemotePlaybackMute),
                                     remote_muted,
                                 )
                                 .show_state_text(true)
+                                .language(lang)
                                 .active_color(theme.rose_500)
                                 .disabled(!dev_online || !remote_allowed)
                                 .on_toggle(cx.listener(move |this, _, _, cx| {
@@ -1145,11 +1175,9 @@ impl DesktopView {
             );
         }
 
-        // 4. Remote Input Sources + Remote Streaming Quality (only when acting as InputSource or Duplex)
-        if active_role.wants_peer_send() {
+        // 4. Remote Input Hardware & Quality Controls (only when Input Track is in the Mixer)
+        if input_active {
             if is_mobile_peer || !remote_input_devices.is_empty() {
-                let remote_mic_on = snapshot.map(|s| s.mic_enabled).unwrap_or(false)
-                    || self.ui.is_receiving_audio_from(&dev_id);
                 let selected_input_id = snapshot.and_then(|s| s.selected_input_device_id.clone());
                 let input_select_id = "select-remote-input-device";
                 let input_open = self.ui.open_select_id.as_deref() == Some(input_select_id);
@@ -1163,9 +1191,9 @@ impl DesktopView {
                     })
                     .unwrap_or_else(|| {
                         if remote_input_devices.is_empty() {
-                            "默认麦克风（点击右上角「同步」刷新）".into()
+                            lang.text(Message::DefaultMicRefresh).into()
                         } else {
-                            "跟随设备默认麦克风".into()
+                            lang.text(Message::FollowDefaultMic).into()
                         }
                     });
 
@@ -1173,7 +1201,7 @@ impl DesktopView {
                 let default_input_addr = dev_addr_str.clone();
                 let default_input_dev_id = dev_id.clone();
                 input_options.push(
-                    SelectOption::new("remote-in-default", "跟随设备默认麦克风")
+                    SelectOption::new("remote-in-default", lang.text(Message::FollowDefaultMic))
                         .selected(selected_input_id.is_none())
                         .on_select(cx.listener(move |this, _, _, cx| {
                             if let Some(snap) =
@@ -1192,7 +1220,11 @@ impl DesktopView {
                     let opt_id = mic.id.clone();
                     let opt_addr = dev_addr_str.clone();
                     let opt_dev_id = dev_id.clone();
-                    let tag = if mic.is_default { " [默认]" } else { "" };
+                    let tag = if mic.is_default {
+                        lang.text(Message::DefaultTag)
+                    } else {
+                        ""
+                    };
                     input_options.push(
                         SelectOption::new(format!("remote-in-{idx}"), format!("{}{tag}", mic.name))
                             .selected(selected_input_id.as_deref() == Some(mic.id.as_str()))
@@ -1211,8 +1243,6 @@ impl DesktopView {
                     );
                 }
 
-                let mic_toggle_id = dev_id.clone();
-                let mic_toggle_addr = dev_addr_str.clone();
                 panel = panel.child(
                     div()
                         .w_full()
@@ -1222,37 +1252,14 @@ impl DesktopView {
                         .flex()
                         .flex_col()
                         .gap_2p5()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(section_header(Icon::DeviceMobile, "移动设备麦克风", theme))
-                                .child(
-                                    Switch::new(
-                                        "remote-mobile-mic-switch",
-                                        "启用移动设备麦克风",
-                                        remote_mic_on,
-                                    )
-                                    .disabled(!dev_online || !remote_allowed)
-                                    .on_toggle(cx.listener(move |this, _, _, cx| {
-                                        if let Ok(addr) = mic_toggle_addr.parse() {
-                                            this.audio.set_remote_mic_enabled(
-                                                &mic_toggle_id,
-                                                addr,
-                                                !remote_mic_on,
-                                                &mut this.ui,
-                                            );
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .render(theme),
-                                ),
-                        )
+                        .child(section_header(
+                            Icon::DeviceMobile,
+                            lang.text(Message::MobileMic),
+                            theme,
+                        ))
                         .child(
                             Select::new(input_select_id, input_trigger)
-                                .label("麦克风输入设备")
+                                .label(lang.text(Message::MicInputDevice))
                                 .open(input_open)
                                 .on_toggle(cx.listener(move |this, _, _, cx| {
                                     if dev_online && remote_allowed {
@@ -1274,55 +1281,63 @@ impl DesktopView {
             let remote_quality_label = if remote_is_hires {
                 "Hi-Res 24-bit · 2.30 Mbps".to_string()
             } else if remote_kbps == 0 {
-                "无损 PCM · 1.54 Mbps".to_string()
+                lang.text(Message::LosslessPcm).to_string()
             } else {
                 format!("Opus {remote_kbps} kbps")
             };
             let hires_addr_s = dev_addr_str.clone();
             let hires_dev_id = dev_id.clone();
-            panel = panel.child(
-                div()
-                    .w_full()
-                    .p_3()
-                    .rounded(px(radius::XL))
-                    .bg(theme.surface_raised)
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(typography::XS))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text_white)
-                                    .child("远端串流码率品质"),
+            panel =
+                panel.child(
+                    div()
+                        .w_full()
+                        .p_3()
+                        .rounded(px(radius::XL))
+                        .bg(theme.surface_raised)
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(typography::XS))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text_white)
+                                        .child(lang.text(Message::RemoteStreamQuality)),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(typography::FONT_MONO)
+                                        .text_size(px(typography::MICRO))
+                                        .text_color(if remote_is_hires {
+                                            theme.amber_400
+                                        } else {
+                                            theme.cyan_400
+                                        })
+                                        .child(remote_quality_label),
+                                ),
+                        )
+                        .child(
+                            ButtonGroup::new(
+                                "remote-stream-bitrate-group",
+                                lang.text(Message::RemoteBitrateControl),
                             )
-                            .child(
-                                div()
-                                    .font_family(typography::FONT_MONO)
-                                    .text_size(px(typography::MICRO))
-                                    .text_color(if remote_is_hires {
-                                        theme.amber_400
-                                    } else {
-                                        theme.cyan_400
-                                    })
-                                    .child(remote_quality_label),
-                            ),
-                    )
-                    .child(
-                        ButtonGroup::new("remote-stream-bitrate-group", "遥控远端串流码率")
                             .items(AUDIO_BITRATE_OPTIONS_KBPS.into_iter().map(
                                 |(kbps, label, _)| {
                                     let target_addr_s = dev_addr_str.clone();
                                     let target_dev_id = dev_id.clone();
-                                    ButtonGroupItem::new(format!("remote-bitrate-{kbps}"), label)
-                                        .active(remote_kbps == kbps)
-                                        .disabled(!dev_online || !remote_allowed)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                    ButtonGroupItem::new(
+                                        format!("remote-bitrate-{kbps}"),
+                                        lang.display_label(label),
+                                    )
+                                    .active(remote_kbps == kbps)
+                                    .disabled(!dev_online || !remote_allowed)
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
                                             if let Some(snap) =
                                                 this.ui.remote_peer_states.get_mut(&target_dev_id)
                                             {
@@ -1332,85 +1347,86 @@ impl DesktopView {
                                                 this.audio.set_remote_stream_bitrate(addr, kbps);
                                             }
                                             cx.notify();
-                                        }))
+                                        },
+                                    ))
                                 },
                             ))
                             .render(theme),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .px(px(8.0))
-                            .py(px(6.0))
-                            .rounded(px(radius::LG))
-                            .bg(if remote_is_hires {
-                                theme.surface_selected
-                            } else {
-                                theme.surface_base
-                            })
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(icons::render(
-                                        Icon::HiResBadge,
-                                        18.0,
-                                        if remote_is_hires {
-                                            theme.amber_400
-                                        } else {
-                                            theme.text_muted
-                                        },
-                                    ))
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .flex_1()
-                                            .text_size(px(typography::MICRO))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(if remote_is_hires {
-                                                theme.text_white
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .px(px(8.0))
+                                .py(px(6.0))
+                                .rounded(px(radius::LG))
+                                .bg(if remote_is_hires {
+                                    theme.surface_selected
+                                } else {
+                                    theme.surface_base
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(icons::render(
+                                            Icon::HiResBadge,
+                                            18.0,
+                                            if remote_is_hires {
+                                                theme.amber_400
                                             } else {
-                                                theme.text_secondary
-                                            })
-                                            .truncate()
-                                            .child("Hi-Res 24-bit 无损母带 (2.30 Mbps)"),
-                                    ),
-                            )
-                            .child(
-                                Switch::new(
-                                    "remote-hires-pcm24-switch",
-                                    "切换远端 Hi-Res 24-bit 无损",
-                                    remote_is_hires,
+                                                theme.text_muted
+                                            },
+                                        ))
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .flex_1()
+                                                .text_size(px(typography::MICRO))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(if remote_is_hires {
+                                                    theme.text_white
+                                                } else {
+                                                    theme.text_secondary
+                                                })
+                                                .truncate()
+                                                .child(lang.text(Message::HiResRemote)),
+                                        ),
                                 )
-                                .active_color(theme.amber_400)
-                                .disabled(!dev_online || !remote_allowed)
-                                .on_toggle(cx.listener(move |this, _, _, cx| {
-                                    let next_kbps = if remote_is_hires {
-                                        0
-                                    } else {
-                                        relay_protocol::media::HIRES_PCM24_BITRATE_KBPS
-                                    };
-                                    if let Some(snap) =
-                                        this.ui.remote_peer_states.get_mut(&hires_dev_id)
-                                    {
-                                        snap.stream_bitrate_kbps = next_kbps;
-                                    }
-                                    if let Ok(addr) = hires_addr_s.parse() {
-                                        this.audio.set_remote_stream_bitrate(addr, next_kbps);
-                                    }
-                                    cx.notify();
-                                }))
-                                .render(theme),
-                            ),
-                    ),
-            );
+                                .child(
+                                    Switch::new(
+                                        "remote-hires-pcm24-switch",
+                                        lang.text(Message::ToggleRemoteHiRes),
+                                        remote_is_hires,
+                                    )
+                                    .active_color(theme.amber_400)
+                                    .disabled(!dev_online || !remote_allowed)
+                                    .on_toggle(cx.listener(move |this, _, _, cx| {
+                                        let next_kbps = if remote_is_hires {
+                                            0
+                                        } else {
+                                            relay_protocol::media::HIRES_PCM24_BITRATE_KBPS
+                                        };
+                                        if let Some(snap) =
+                                            this.ui.remote_peer_states.get_mut(&hires_dev_id)
+                                        {
+                                            snap.stream_bitrate_kbps = next_kbps;
+                                        }
+                                        if let Ok(addr) = hires_addr_s.parse() {
+                                            this.audio.set_remote_stream_bitrate(addr, next_kbps);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .render(theme),
+                                ),
+                        ),
+                );
             // Remote Sender-Side Voice Denoise Control (executes on the controlled sender peer)
             let remote_denoise_level =
                 DenoiseLevel::from_u8(snapshot.map(|s| s.denoise_level).unwrap_or(0));
@@ -1430,7 +1446,7 @@ impl DesktopView {
                             .justify_between()
                             .child(section_header(
                                 Icon::SlidersHorizontal,
-                                "远端语音降噪",
+                                lang.text(Message::RemoteDenoise),
                                 theme,
                             ))
                             .child(
@@ -1443,50 +1459,53 @@ impl DesktopView {
                                         theme.cyan_400
                                     })
                                     .child(format!(
-                                        "{} · 被控端执行",
-                                        remote_denoise_level.label()
+                                        "{} · {}",
+                                        lang.display_label(remote_denoise_level.label()),
+                                        lang.text(Message::RemoteExecuted)
                                     )),
                             ),
                     )
                     .child(
-                        ButtonGroup::new("remote-denoise-group", "远端语音降噪等级")
-                            .items(DenoiseLevel::ALL.into_iter().map(|level| {
-                                let denoise_addr_s = dev_addr_str.clone();
-                                let denoise_dev_id = dev_id.clone();
-                                ButtonGroupItem::new(
-                                    format!("remote-denoise-{}", level.as_u8()),
-                                    level.label(),
-                                )
-                                .active(remote_denoise_level == level)
-                                .disabled(!dev_online || !remote_allowed)
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        if let Some(snap) =
-                                            this.ui.remote_peer_states.get_mut(&denoise_dev_id)
-                                        {
-                                            snap.denoise_level = level.as_u8();
+                        ButtonGroup::new(
+                            "remote-denoise-group",
+                            lang.text(Message::RemoteDenoiseGroup),
+                        )
+                        .items(DenoiseLevel::ALL.into_iter().map(|level| {
+                            let denoise_addr_s = dev_addr_str.clone();
+                            let denoise_dev_id = dev_id.clone();
+                            ButtonGroupItem::new(
+                                format!("remote-denoise-{}", level.as_u8()),
+                                lang.display_label(level.label()),
+                            )
+                            .active(remote_denoise_level == level)
+                            .disabled(!dev_online || !remote_allowed)
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if let Some(snap) =
+                                        this.ui.remote_peer_states.get_mut(&denoise_dev_id)
+                                    {
+                                        snap.denoise_level = level.as_u8();
+                                    }
+                                    if !this.ui.force_controller_denoise {
+                                        let track_id = format!("dev-{denoise_dev_id}");
+                                        if let Some(t) = this.ui.track_mut(&track_id) {
+                                            t.denoise = level;
                                         }
-                                        if !this.ui.force_controller_denoise {
-                                            let track_id = format!("dev-{denoise_dev_id}");
-                                            if let Some(t) = this.ui.track_mut(&track_id) {
-                                                t.denoise = level;
-                                            }
-                                        }
-                                        if let Ok(addr) = denoise_addr_s.parse() {
-                                            this.audio
-                                                .set_remote_denoise_level(addr, level.as_u8());
-                                        }
-                                        cx.notify();
-                                    },
-                                ))
-                            }))
-                            .render(theme),
+                                    }
+                                    if let Ok(addr) = denoise_addr_s.parse() {
+                                        this.audio.set_remote_denoise_level(addr, level.as_u8());
+                                    }
+                                    cx.notify();
+                                },
+                            ))
+                        }))
+                        .render(theme),
                     )
                     .child(
                         div()
                             .text_size(px(typography::MICRO))
                             .text_color(theme.text_muted)
-                            .child("降噪计算保留在推流被控端，本机仅作远程遥控以降低负载"),
+                            .child(lang.text(Message::RemoteDenoiseHint)),
                     ),
             );
             if !is_mobile_peer || !apps.is_empty() {
@@ -1499,7 +1518,11 @@ impl DesktopView {
                         .flex()
                         .flex_col()
                         .gap_2p5()
-                        .child(section_header(Icon::MusicNotes, "远端采集音源", theme))
+                        .child(section_header(
+                            Icon::MusicNotes,
+                            lang.text(Message::RemoteCaptureSources),
+                            theme,
+                        ))
                         .when(apps.is_empty(), |col| {
                             col.child(
                                 div()
@@ -1508,9 +1531,7 @@ impl DesktopView {
                                     .bg(theme.surface_base)
                                     .text_size(px(typography::XXS))
                                     .text_color(theme.text_muted)
-                                    .child(
-                                        "未检测到对方正在运行的白名单媒体软件，或尚未同步状态。",
-                                    ),
+                                    .child(lang.text(Message::NoRemoteApps)),
                             )
                         })
                         .when(!apps.is_empty(), |col| {
@@ -1592,9 +1613,9 @@ impl DesktopView {
                                                     theme.text_muted
                                                 })
                                                 .child(if is_active {
-                                                    "采集中"
+                                                    lang.text(Message::Capturing)
                                                 } else {
-                                                    "点击拉取"
+                                                    lang.text(Message::ClickToCapture)
                                                 }),
                                         )
                                 }),
@@ -1604,7 +1625,7 @@ impl DesktopView {
                             div()
                                 .text_size(px(typography::MICRO))
                                 .text_color(theme.text_dim)
-                                .child("声音已汇入本机混音台，请在本机混音台调节音量与静音。"),
+                                .child(lang.text(Message::RemoteMixHint)),
                         ),
                 );
             }
@@ -1619,6 +1640,7 @@ impl DesktopView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let lang = self.ui.language;
         let Some(track) = self.ui.track(&source_id) else {
             return div()
                 .p_3()
@@ -1626,7 +1648,7 @@ impl DesktopView {
                 .bg(theme.surface_raised)
                 .text_size(px(typography::XS))
                 .text_color(theme.text_muted)
-                .child("请先在混音台添加或选中一条音轨。");
+                .child(lang.text(Message::SelectTrackHint));
         };
 
         let chan_open = self.ui.open_select_id.as_deref() == Some("select-channel-mode");
@@ -1648,13 +1670,21 @@ impl DesktopView {
                             .text_size(px(typography::XS))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text_white)
-                            .child(format!("{} · {}", track.device_name, track.source_label)),
+                            .child(format!(
+                                "{} · {}",
+                                track.device_name,
+                                self.ui.language.display_label(&track.source_label)
+                            )),
                     )
                     .child(
                         div()
                             .text_size(px(typography::XXS))
                             .text_color(theme.cyan_400)
-                            .child(format!("输出路由：{}", track.route.label())),
+                            .child(format!(
+                                "{}{}",
+                                lang.text(Message::OutputRoutePrefix),
+                                lang.display_label(track.route.label())
+                            )),
                     ),
             )
             // Voice Denoise ButtonGroup:
@@ -1666,19 +1696,27 @@ impl DesktopView {
                     let remote_peer_id = source_id.strip_prefix("dev-").map(str::to_string);
                     let force_local = self.ui.force_controller_denoise;
                     let title = if force_local {
-                        "语音降噪（控制端强制）"
+                        lang.text(Message::ForcedDenoiseTitle)
                     } else {
-                        "远端语音降噪"
+                        lang.text(Message::RemoteDenoise)
                     };
                     let mode_badge = if force_local {
-                        format!("{} · 本机执行", track.denoise.label())
+                        format!(
+                            "{} · {}",
+                            lang.display_label(track.denoise.label()),
+                            lang.text(Message::LocalExecuted)
+                        )
                     } else {
-                        format!("{} · 被控端执行", track.denoise.label())
+                        format!(
+                            "{} · {}",
+                            lang.display_label(track.denoise.label()),
+                            lang.text(Message::RemoteExecuted)
+                        )
                     };
                     let hint = if force_local {
-                        "已在设置中开启控制端强制降噪，本机将对本轨执行实时降噪"
+                        lang.text(Message::ForcedDenoiseHint)
                     } else {
-                        "本机仅作远程遥控开关，降噪由推流被控端执行（可在设置中强制本机开启）"
+                        lang.text(Message::TrackDenoiseHint)
                     };
                     col.child(
                         div()
@@ -1709,47 +1747,46 @@ impl DesktopView {
                                     ),
                             )
                             .child(
-                                ButtonGroup::new("track-denoise-group", "语音降噪等级")
-                                    .items(DenoiseLevel::ALL.into_iter().map(|level| {
-                                        let id_clone = source_id.clone();
-                                        let peer_id_clone = remote_peer_id.clone();
-                                        ButtonGroupItem::new(
-                                            format!("denoise-{}", level.as_u8()),
-                                            level.label(),
-                                        )
-                                        .active(track.denoise == level)
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                if let Some(t) = this.ui.track_mut(&id_clone) {
-                                                    t.denoise = level;
-                                                }
-                                                if this.ui.force_controller_denoise {
-                                                    this.audio.sync_playback_controls(&this.ui);
-                                                } else if let Some(peer_id) =
-                                                    peer_id_clone.as_deref()
+                                ButtonGroup::new(
+                                    "track-denoise-group",
+                                    lang.text(Message::DenoiseLevel),
+                                )
+                                .items(DenoiseLevel::ALL.into_iter().map(|level| {
+                                    let id_clone = source_id.clone();
+                                    let peer_id_clone = remote_peer_id.clone();
+                                    ButtonGroupItem::new(
+                                        format!("denoise-{}", level.as_u8()),
+                                        lang.display_label(level.label()),
+                                    )
+                                    .active(track.denoise == level)
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if let Some(t) = this.ui.track_mut(&id_clone) {
+                                                t.denoise = level;
+                                            }
+                                            if this.ui.force_controller_denoise {
+                                                this.audio.sync_playback_controls(&this.ui);
+                                            } else if let Some(peer_id) = peer_id_clone.as_deref() {
+                                                if let Some(snap) =
+                                                    this.ui.remote_peer_states.get_mut(peer_id)
                                                 {
-                                                    if let Some(snap) =
-                                                        this.ui.remote_peer_states.get_mut(peer_id)
-                                                    {
-                                                        snap.denoise_level = level.as_u8();
-                                                    }
-                                                    if let Some(dev) = this
-                                                        .devices
-                                                        .iter()
-                                                        .find(|d| d.id == peer_id)
-                                                        && let Ok(addr) = dev.address.parse()
-                                                    {
-                                                        this.audio.set_remote_denoise_level(
-                                                            addr,
-                                                            level.as_u8(),
-                                                        );
-                                                    }
+                                                    snap.denoise_level = level.as_u8();
                                                 }
-                                                cx.notify();
-                                            }),
-                                        )
-                                    }))
-                                    .render(theme),
+                                                if let Some(dev) =
+                                                    this.devices.iter().find(|d| d.id == peer_id)
+                                                    && let Ok(addr) = dev.address.parse()
+                                                {
+                                                    this.audio.set_remote_denoise_level(
+                                                        addr,
+                                                        level.as_u8(),
+                                                    );
+                                                }
+                                            }
+                                            cx.notify();
+                                        },
+                                    ))
+                                }))
+                                .render(theme),
                             )
                             .child(
                                 div()
@@ -1762,30 +1799,38 @@ impl DesktopView {
             )
             // Channel Mode & Sync Offset Select dropdowns
             .child(
-                Select::new("select-channel-mode", track.channel_mode.label())
-                    .label("声道映射")
-                    .open(chan_open)
-                    .on_toggle(cx.listener(|this, _, _, cx| {
-                        this.ui.toggle_select("select-channel-mode");
-                        cx.notify();
-                    }))
-                    .options(
-                        [ChannelMode::Stereo, ChannelMode::MonoSum]
-                            .into_iter()
-                            .map(|mode| {
-                                let id_clone = source_id.clone();
-                                SelectOption::new(format!("chan-{}", mode.label()), mode.label())
-                                    .selected(track.channel_mode == mode)
-                                    .on_select(cx.listener(move |this, _, _, cx| {
-                                        if let Some(t) = this.ui.track_mut(&id_clone) {
-                                            t.channel_mode = mode;
-                                        }
-                                        this.ui.open_select_id = None;
-                                        cx.notify();
-                                    }))
-                            }),
-                    )
-                    .render(theme),
+                Select::new(
+                    "select-channel-mode",
+                    lang.display_label(track.channel_mode.label()),
+                )
+                .label(lang.text(Message::ChannelMapping))
+                .open(chan_open)
+                .on_toggle(cx.listener(|this, _, _, cx| {
+                    this.ui.toggle_select("select-channel-mode");
+                    cx.notify();
+                }))
+                .options(
+                    [ChannelMode::Stereo, ChannelMode::MonoSum]
+                        .into_iter()
+                        .map(|mode| {
+                            let id_clone = source_id.clone();
+                            SelectOption::new(
+                                format!("chan-{}", mode.label()),
+                                lang.display_label(mode.label()),
+                            )
+                            .selected(track.channel_mode == mode)
+                            .on_select(cx.listener(
+                                move |this, _, _, cx| {
+                                    if let Some(t) = this.ui.track_mut(&id_clone) {
+                                        t.channel_mode = mode;
+                                    }
+                                    this.ui.open_select_id = None;
+                                    cx.notify();
+                                },
+                            ))
+                        }),
+                )
+                .render(theme),
             )
     }
 
@@ -1838,6 +1883,7 @@ impl DesktopView {
     }
 
     fn render_video_inspector(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let lang = self.ui.language;
         let lens_open = self.ui.open_select_id.as_deref() == Some("select-lens");
         let res_open = self.ui.open_select_id.as_deref() == Some("select-resolution");
         let fps_open = self.ui.open_select_id.as_deref() == Some("select-fps");
@@ -1848,15 +1894,15 @@ impl DesktopView {
             .flex_col()
             .gap_3()
             .child(
-                Select::new("select-lens", self.ui.lens_label())
-                    .label("手机镜头源")
+                Select::new("select-lens", lang.display_label(self.ui.lens_label()))
+                    .label(lang.text(Message::PhoneLens))
                     .open(lens_open)
                     .on_toggle(cx.listener(|this, _, _, cx| {
                         this.ui.toggle_select("select-lens");
                         cx.notify();
                     }))
                     .options(LENS_OPTIONS.into_iter().enumerate().map(|(idx, label)| {
-                        SelectOption::new(format!("lens-{idx}"), label)
+                        SelectOption::new(format!("lens-{idx}"), lang.display_label(label))
                             .selected(self.ui.lens_index == idx)
                             .on_select(cx.listener(move |this, _, _, cx| {
                                 this.ui.lens_index = idx;
@@ -1869,7 +1915,7 @@ impl DesktopView {
             )
             .child(
                 Select::new("select-resolution", self.ui.resolution_label())
-                    .label("输出分辨率")
+                    .label(lang.text(Message::OutputResolution))
                     .open(res_open)
                     .on_toggle(cx.listener(|this, _, _, cx| {
                         this.ui.toggle_select("select-resolution");
@@ -1893,8 +1939,8 @@ impl DesktopView {
                     .render(theme),
             )
             .child(
-                Select::new("select-fps", self.ui.fps_label())
-                    .label("目标帧率")
+                Select::new("select-fps", lang.display_label(self.ui.fps_label()))
+                    .label(lang.text(Message::TargetFrameRate))
                     .open(fps_open)
                     .on_toggle(cx.listener(|this, _, _, cx| {
                         this.ui.toggle_select("select-fps");
@@ -1905,7 +1951,7 @@ impl DesktopView {
                             .into_iter()
                             .enumerate()
                             .map(|(idx, (_, label))| {
-                                SelectOption::new(format!("fps-{idx}"), label)
+                                SelectOption::new(format!("fps-{idx}"), lang.display_label(label))
                                     .selected(self.ui.fps_index == idx)
                                     .on_select(cx.listener(move |this, _, _, cx| {
                                         this.ui.fps_index = idx;
@@ -1918,8 +1964,8 @@ impl DesktopView {
                     .render(theme),
             )
             .child(
-                Select::new("select-codec", self.ui.codec_label())
-                    .label("硬件解码与编码格式")
+                Select::new("select-codec", lang.display_label(self.ui.codec_label()))
+                    .label(lang.text(Message::CodecFormat))
                     .open(codec_open)
                     .on_toggle(cx.listener(|this, _, _, cx| {
                         this.ui.toggle_select("select-codec");
@@ -1930,7 +1976,7 @@ impl DesktopView {
                             .into_iter()
                             .enumerate()
                             .map(|(idx, (_, label))| {
-                                SelectOption::new(format!("codec-{idx}"), label)
+                                SelectOption::new(format!("codec-{idx}"), lang.display_label(label))
                                     .selected(self.ui.codec_index == idx)
                                     .on_select(cx.listener(move |this, _, _, cx| {
                                         this.ui.codec_index = idx;
@@ -1951,6 +1997,7 @@ impl DesktopView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let lang = self.ui.language;
         let current_ms = if active {
             self.ui.live_latency_ms
         } else {
@@ -2027,7 +2074,11 @@ impl DesktopView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(section_header(Icon::WifiHigh, "实时链路与延迟", theme))
+                    .child(section_header(
+                        Icon::WifiHigh,
+                        lang.text(Message::LiveLinkLatency),
+                        theme,
+                    ))
                     .child(
                         div()
                             .font_family(typography::FONT_MONO)
@@ -2054,7 +2105,7 @@ impl DesktopView {
                             div()
                                 .text_size(px(typography::MICRO))
                                 .text_color(theme.text_dim)
-                                .child("等待音频流建立后显示延迟波形..."),
+                                .child(lang.text(Message::WaitingLatencyWave)),
                         )
                     })
                     .when(!samples.is_empty(), |box_el| {
@@ -2085,13 +2136,13 @@ impl DesktopView {
                             .flex()
                             .gap_1p5()
                             .child(telemetry_metric_tile(
-                                "平均延迟",
+                                lang.text(Message::AverageLatency),
                                 avg_text,
                                 theme.text_white,
                                 theme,
                             ))
                             .child(telemetry_metric_tile(
-                                "最大延迟",
+                                lang.text(Message::MaxLatency),
                                 max_text,
                                 theme.amber_400,
                                 theme,
@@ -2103,13 +2154,13 @@ impl DesktopView {
                             .flex()
                             .gap_1p5()
                             .child(telemetry_metric_tile(
-                                "抖动缓冲",
+                                lang.text(Message::JitterBuffer),
                                 jitter_buf_text,
                                 theme.cyan_400,
                                 theme,
                             ))
                             .child(telemetry_metric_tile(
-                                "播放缓冲",
+                                lang.text(Message::PlaybackBuffer),
                                 playback_buf_text,
                                 theme.cyan_400,
                                 theme,
@@ -2121,13 +2172,13 @@ impl DesktopView {
                             .flex()
                             .gap_1p5()
                             .child(telemetry_metric_tile(
-                                "丢包 / 补帧",
+                                lang.text(Message::LossConcealment),
                                 loss_text,
                                 loss_color,
                                 theme,
                             ))
                             .child(telemetry_metric_tile(
-                                "实时码率",
+                                lang.text(Message::LiveBitrate),
                                 bitrate_text,
                                 theme.text_primary,
                                 theme,
@@ -2141,26 +2192,22 @@ impl DesktopView {
                     crate::view_model::LatencyPingStatus::Running
                 );
                 let (ping_text, ping_color) = match &self.ui.latency_ping_status {
-                    crate::view_model::LatencyPingStatus::Idle => (
-                        "发送 20ms 声学脉冲并由本机麦克风测回声总延迟".to_string(),
-                        theme.text_dim,
-                    ),
+                    crate::view_model::LatencyPingStatus::Idle => {
+                        (lang.text(Message::PingIdleHint).to_string(), theme.text_dim)
+                    }
                     crate::view_model::LatencyPingStatus::Running => (
-                        "正在发射脉冲并监听远端扬声器回声...".to_string(),
+                        lang.text(Message::PingRunningHint).to_string(),
                         theme.cyan_400,
                     ),
                     crate::view_model::LatencyPingStatus::Measured {
                         latency_ms,
                         confidence,
                     } => (
-                        format!(
-                            "实测总延迟 {latency_ms:.1} ms · 置信度 {:.0}%",
-                            confidence * 100.0
-                        ),
+                        lang.measured_latency(*latency_ms, *confidence),
                         theme.emerald_400,
                     ),
                     crate::view_model::LatencyPingStatus::Failed(msg) => {
-                        (msg.clone(), theme.amber_400)
+                        (lang.notice(msg), theme.amber_400)
                     }
                 };
                 div()
@@ -2185,9 +2232,9 @@ impl DesktopView {
                         Button::new(
                             "remote-latency-ping-btn",
                             if ping_running {
-                                "校对中..."
+                                lang.text(Message::Calibrating)
                             } else {
-                                "延迟校对"
+                                lang.text(Message::CalibrateLatency)
                             },
                         )
                         .variant(if ping_running {

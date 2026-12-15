@@ -15,8 +15,12 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    localization::LanguageChoice,
     theme::{AppThemePreset, layout},
-    view_model::{CODEC_OPTIONS, FPS_OPTIONS, LENS_OPTIONS, MixerTab, RESOLUTION_OPTIONS},
+    view_model::{
+        CODEC_OPTIONS, FPS_OPTIONS, LENS_OPTIONS, MixerTab, OutputRoutesFilter, RESOLUTION_OPTIONS,
+        SidebarTab,
+    },
 };
 
 const CURRENT_SCHEMA_VERSION: u32 = 1;
@@ -58,6 +62,8 @@ pub struct GeneralSettings {
     pub launch_at_startup: bool,
     #[serde(default = "default_theme_name")]
     pub theme: String,
+    #[serde(default = "default_language_choice")]
+    pub language: String,
     /// Installed UI font family name (`""` uses system default `Segoe UI`).
     #[serde(default)]
     pub font_family: String,
@@ -87,6 +93,7 @@ impl Default for GeneralSettings {
             device_name: String::new(),
             launch_at_startup: false,
             theme: default_theme_name(),
+            language: default_language_choice(),
             font_family: String::new(),
             service_port: default_service_port(),
             allow_remote_control: true,
@@ -153,7 +160,7 @@ pub struct MixerSettings {
     pub master_muted: bool,
     #[serde(default = "default_true")]
     pub master_local_enabled: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub master_remote_enabled: bool,
     #[serde(default = "default_true")]
     pub master_limiter_enabled: bool,
@@ -176,6 +183,16 @@ pub struct MixerSettings {
     #[serde(default)]
     pub master_output_device_ids: Vec<String>,
     #[serde(default)]
+    pub enabled_local_output_device_ids: Vec<String>,
+    #[serde(default)]
+    pub selected_remote_output_device_ids: Vec<String>,
+    #[serde(default)]
+    pub enabled_remote_output_device_ids: Vec<String>,
+    #[serde(default)]
+    pub output_routes_filter: String,
+    #[serde(default)]
+    pub sidebar_tab: String,
+    #[serde(default)]
     pub saved_apps: Vec<SavedCaptureApp>,
     #[serde(default)]
     pub saved_device_tracks: Vec<SavedDeviceTrack>,
@@ -188,7 +205,7 @@ impl Default for MixerSettings {
             master_gain: default_gain(),
             master_muted: false,
             master_local_enabled: true,
-            master_remote_enabled: true,
+            master_remote_enabled: false,
             master_limiter_enabled: true,
             master_sample_rate_khz: default_sample_rate_khz(),
             master_stream_bitrate_kbps: default_stream_bitrate_kbps(),
@@ -199,6 +216,11 @@ impl Default for MixerSettings {
             selected_device_id: None,
             master_output_device_id: None,
             master_output_device_ids: Vec::new(),
+            enabled_local_output_device_ids: Vec::new(),
+            selected_remote_output_device_ids: Vec::new(),
+            enabled_remote_output_device_ids: Vec::new(),
+            output_routes_filter: String::new(),
+            sidebar_tab: String::new(),
             saved_apps: Vec::new(),
             saved_device_tracks: Vec::new(),
         }
@@ -217,6 +239,38 @@ impl MixerSettings {
         match tab {
             MixerTab::Devices => "devices".into(),
             MixerTab::Apps => "apps".into(),
+        }
+    }
+
+    pub fn parsed_output_routes_filter(&self) -> OutputRoutesFilter {
+        match self.output_routes_filter.as_str() {
+            "virtual_mic" => OutputRoutesFilter::VirtualMic,
+            "local_audio" => OutputRoutesFilter::LocalAudio,
+            "paired_devices" => OutputRoutesFilter::PairedDevices,
+            _ => OutputRoutesFilter::Selected,
+        }
+    }
+
+    pub fn output_routes_filter_as_str(filter: OutputRoutesFilter) -> String {
+        match filter {
+            OutputRoutesFilter::Selected => "selected".into(),
+            OutputRoutesFilter::VirtualMic => "virtual_mic".into(),
+            OutputRoutesFilter::LocalAudio => "local_audio".into(),
+            OutputRoutesFilter::PairedDevices => "paired_devices".into(),
+        }
+    }
+
+    pub fn parsed_sidebar_tab(&self) -> SidebarTab {
+        match self.sidebar_tab.as_str() {
+            "apps" => SidebarTab::AppSources,
+            _ => SidebarTab::Devices,
+        }
+    }
+
+    pub fn sidebar_tab_as_str(tab: SidebarTab) -> String {
+        match tab {
+            SidebarTab::Devices => "devices".into(),
+            SidebarTab::AppSources => "apps".into(),
         }
     }
 }
@@ -327,6 +381,9 @@ impl AppSettings {
         self.general.theme = AppThemePreset::from_str_lossy(&self.general.theme)
             .as_str()
             .to_string();
+        self.general.language = LanguageChoice::from_str_lossy(&self.general.language)
+            .as_str()
+            .to_string();
         self.general.font_family = self.general.font_family.trim().chars().take(64).collect();
         if self.general.service_port != 0 && self.general.service_port < 1024 {
             self.general.service_port = default_service_port();
@@ -371,16 +428,22 @@ impl AppSettings {
             self.mixer.master_output_device_ids.push(legacy_id);
         }
         self.mixer.master_output_device_id = None;
+        self.mixer.master_output_device_ids =
+            dedup_non_empty(self.mixer.master_output_device_ids.clone());
+        self.mixer.enabled_local_output_device_ids =
+            dedup_non_empty(self.mixer.enabled_local_output_device_ids.clone());
         self.mixer
-            .master_output_device_ids
-            .retain(|id| !id.trim().is_empty());
-        let mut deduped = Vec::with_capacity(self.mixer.master_output_device_ids.len());
-        for id in self.mixer.master_output_device_ids.drain(..) {
-            if !deduped.contains(&id) {
-                deduped.push(id);
-            }
-        }
-        self.mixer.master_output_device_ids = deduped;
+            .enabled_local_output_device_ids
+            .retain(|id| self.mixer.master_output_device_ids.contains(id));
+        self.mixer.enabled_local_output_device_ids.sort();
+        self.mixer.selected_remote_output_device_ids =
+            dedup_non_empty(self.mixer.selected_remote_output_device_ids.clone());
+        self.mixer.enabled_remote_output_device_ids =
+            dedup_non_empty(self.mixer.enabled_remote_output_device_ids.clone());
+        self.mixer
+            .enabled_remote_output_device_ids
+            .retain(|id| self.mixer.selected_remote_output_device_ids.contains(id));
+        self.mixer.enabled_remote_output_device_ids.sort();
 
         self.mixer.master_gain = self.mixer.master_gain.min(150);
         if self.mixer.master_sample_rate_khz != 44 && self.mixer.master_sample_rate_khz != 48 {
@@ -500,6 +563,17 @@ pub fn default_settings_path() -> PathBuf {
     base.join("AirRelay").join("settings.json")
 }
 
+fn dedup_non_empty(ids: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
 fn temp_path_for(path: &Path) -> PathBuf {
     let file_name = path
         .file_name()
@@ -523,6 +597,10 @@ fn default_schema_version() -> u32 {
 
 fn default_theme_name() -> String {
     AppThemePreset::ObsidianDark.as_str().to_string()
+}
+
+fn default_language_choice() -> String {
+    LanguageChoice::SimplifiedChinese.as_str().to_string()
 }
 
 fn default_service_port() -> u16 {
@@ -615,6 +693,7 @@ mod tests {
 
         let mut custom = initial;
         custom.window.x = Some(120.0);
+        custom.general.language = "en-US".into();
         custom.window.y = Some(80.0);
         custom.window.width = 1480.0;
         custom.window.height = 920.0;
@@ -651,6 +730,7 @@ mod tests {
         store.save(&custom).expect("save succeeds");
         let loaded = store.load_or_default();
         assert_eq!(loaded.window.x, Some(120.0));
+        assert_eq!(loaded.general.language, "en-US");
         assert_eq!(loaded.window.width, 1480.0);
         assert_eq!(loaded.window.sidebar_width, 310.0);
         assert_eq!(loaded.window.mixer_height, 280.0);
@@ -686,6 +766,7 @@ mod tests {
 
         let store = JsonSettingsStore::new(&path);
         let loaded = store.load_or_default();
+        assert_eq!(loaded.general.language, "zh-CN");
         assert_eq!(loaded.window.width, crate::theme::layout::WINDOW_MIN_WIDTH);
         assert_eq!(
             loaded.window.height,

@@ -1,5 +1,13 @@
 import SwiftUI
 
+func localizedUIString(_ key: String) -> String {
+    NSLocalizedString(key, comment: "")
+}
+
+func localizedUIFormat(_ key: String, _ arguments: CVarArg...) -> String {
+    String(format: localizedUIString(key), locale: .current, arguments: arguments)
+}
+
 /// Reusable Apple HIG grouped card container matching the iOS dark/light surface hierarchy.
 struct HIGCard<Content: View>: View {
     let padding: CGFloat
@@ -33,7 +41,7 @@ struct HIGSectionHeader<Trailing: View>: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Text(title)
+            Text(LocalizedStringKey(title))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .textCase(.uppercase)
@@ -84,7 +92,7 @@ struct HIGBadgePill: View {
     let background: Color
 
     var body: some View {
-        Text(text)
+        Text(localizedUIString(text))
             .font(.caption2.weight(.semibold))
             .foregroundStyle(foreground)
             .padding(.horizontal, 8)

@@ -19,6 +19,7 @@ use crate::{
         tooltip::{AnchoredTooltipExt, Tooltip, TooltipTone},
     },
     icons::{self, Icon},
+    localization::Message,
     theme::{Theme, radius, sp as px, typography},
     view_model::{
         AudioSourceKind, InspectorPanelTab, InspectorTarget, MixerTab, MixerTrack,
@@ -70,6 +71,7 @@ impl DesktopView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        let lang = self.ui.language;
         let pip_pos = self.ui.video_pip_position;
         let pip_grid_popover = div()
             .id("pip-position-grid-popover")
@@ -92,7 +94,11 @@ impl DesktopView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.text_muted)
                     .whitespace_nowrap()
-                    .child(format!("画中画 · {}", pip_pos.label())),
+                    .child(format!(
+                        "{} · {}",
+                        lang.text(Message::PictureInPicture),
+                        lang.display_label(pip_pos.label())
+                    )),
             )
             .children(VideoPipPosition::GRID_3X3.into_iter().map(|row| {
                 div()
@@ -104,7 +110,7 @@ impl DesktopView {
                         div()
                             .id(format!("pip-pos-{}", pos.as_str()))
                             .role(Role::Button)
-                            .aria_label(pos.label())
+                            .aria_label(lang.display_label(pos.label()))
                             .w(px(30.0))
                             .h(px(22.0))
                             .rounded(px(radius::MD))
@@ -124,7 +130,7 @@ impl DesktopView {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .anchored_tooltip(Tooltip::text(pos.label()), theme)
+                            .anchored_tooltip(Tooltip::text(lang.display_label(pos.label())), theme)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.ui.video_pip_position = pos;
                                 this.ui.show_pip_position_picker = false;
@@ -142,14 +148,14 @@ impl DesktopView {
         let video_active = video_telemetry.active && live_video_frame.is_some();
 
         let status_label = if !self.ui.vcam_enabled {
-            "已暂停".to_string()
+            lang.text(Message::VideoPaused).to_string()
         } else if video_active {
             format!(
                 "{}×{} · {} FPS",
                 video_telemetry.width, video_telemetry.height, video_telemetry.fps
             )
         } else {
-            "等待画面".to_string()
+            lang.text(Message::WaitingVideo).to_string()
         };
         let live_dot_color = if !self.ui.vcam_enabled {
             theme.text_dim
@@ -179,7 +185,7 @@ impl DesktopView {
         let camera_locked_badge = active_camera_meta
             .as_ref()
             .filter(|cam| cam.ae_af_locked)
-            .map(|_| "AE/AF 锁定".to_string());
+            .map(|_| lang.text(Message::AeAfLocked).to_string());
 
         // In-viewport collapsible camera control drawer
         let camera_drawer = div()
@@ -206,7 +212,7 @@ impl DesktopView {
                             .gap(px(6.0))
                             .flex_wrap()
                             .child(
-                                Button::new("btn-rotate", "旋转 90°")
+                                Button::new("btn-rotate", lang.text(Message::Rotate90))
                                     .variant(if self.ui.rotation_deg != 0 {
                                         ButtonVariant::Selected
                                     } else {
@@ -220,7 +226,7 @@ impl DesktopView {
                                     .render(theme),
                             )
                             .child(
-                                Button::new("btn-flip-h", "水平镜像")
+                                Button::new("btn-flip-h", lang.text(Message::FlipHorizontal))
                                     .variant(if self.ui.flip_h {
                                         ButtonVariant::Selected
                                     } else {
@@ -235,7 +241,7 @@ impl DesktopView {
                                     .render(theme),
                             )
                             .child(
-                                Button::new("btn-flip-v", "垂直翻转")
+                                Button::new("btn-flip-v", lang.text(Message::FlipVertical))
                                     .variant(if self.ui.flip_v {
                                         ButtonVariant::Selected
                                     } else {
@@ -249,7 +255,7 @@ impl DesktopView {
                                     .render(theme),
                             )
                             .child(
-                                Button::new("btn-grid", "参考线")
+                                Button::new("btn-grid", lang.text(Message::GridLines))
                                     .variant(if self.ui.show_grid {
                                         ButtonVariant::Selected
                                     } else {
@@ -264,7 +270,7 @@ impl DesktopView {
                             ),
                     )
                     .child(
-                        Button::new("btn-reset-video", "重置画面")
+                        Button::new("btn-reset-video", lang.text(Message::ResetVideo))
                             .icon(Icon::Refresh)
                             .variant(ButtonVariant::Secondary)
                             .size(ButtonSize::Sm)
@@ -286,7 +292,7 @@ impl DesktopView {
                     .gap_4()
                     .child(slider_control(
                         "slider-brightness",
-                        "画面亮度",
+                        lang.text(Message::Brightness),
                         format!("{}%", self.ui.brightness),
                         f32::from(self.ui.brightness - 50) / 100.0,
                         theme,
@@ -301,7 +307,7 @@ impl DesktopView {
                     ))
                     .child(slider_control(
                         "slider-contrast",
-                        "对比度",
+                        lang.text(Message::Contrast),
                         format!("{}%", self.ui.contrast),
                         f32::from(self.ui.contrast - 60) / 80.0,
                         theme,
@@ -316,7 +322,7 @@ impl DesktopView {
                     ))
                     .child(slider_control(
                         "slider-zoom",
-                        "数码裁切缩放",
+                        lang.text(Message::DigitalZoom),
                         self.ui.zoom_text(),
                         f32::from(self.ui.zoom_tenths - 10) / 15.0,
                         theme,
@@ -428,7 +434,7 @@ impl DesktopView {
                                 .text_size(px(typography::XS))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.text_muted)
-                                .child("等待移动端视频推流"),
+                                .child(lang.text(Message::WaitingMobileVideo)),
                         ),
                 )
             })
@@ -458,7 +464,7 @@ impl DesktopView {
                                 .text_size(px(typography::XS))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.text_secondary)
-                                .child("视频流输出已暂停"),
+                                .child(lang.text(Message::VideoStreamPaused)),
                         ),
                 )
             })
@@ -534,11 +540,14 @@ impl DesktopView {
                             .child(
                                 div()
                                     .relative()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
                                     .child(
                                         Button::icon_only(
                                             "pip-position-picker-btn",
                                             Icon::SquaresFour,
-                                            "切换画中画停靠位置（居中 / 四角 / 两侧）",
+                                            lang.text(Message::PipPositionHint),
                                         )
                                         .variant(if self.ui.show_pip_position_picker {
                                             ButtonVariant::Selected
@@ -547,8 +556,8 @@ impl DesktopView {
                                         })
                                         .size(ButtonSize::Xs)
                                         .tooltip(Tooltip::state(
-                                            "画中画停靠位置",
-                                            pip_pos.label(),
+                                            lang.text(Message::PipPosition),
+                                            lang.display_label(pip_pos.label()),
                                             TooltipTone::Info,
                                         ))
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -566,7 +575,7 @@ impl DesktopView {
                                 Button::icon_only(
                                     "close-floating-video-preview",
                                     Icon::Close,
-                                    "关闭临时画面预览（虚拟摄像头保持后台转发）",
+                                    lang.text(Message::CloseTemporaryPreview),
                                 )
                                 .variant(ButtonVariant::Secondary)
                                 .size(ButtonSize::Xs)
@@ -585,9 +594,9 @@ impl DesktopView {
                     .flex_col()
                     .when(self.ui.vcam_enabled, |col| {
                         let label = if self.ui.show_camera_drawer {
-                            "收起调节"
+                            lang.text(Message::HideVideoControls)
                         } else {
-                            "画面调节"
+                            lang.text(Message::VideoControls)
                         };
                         col.child(
                             div()
@@ -750,6 +759,7 @@ impl DesktopView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        let lang = self.ui.language;
         let virtual_devices: Vec<_> = self
             .ui
             .output_devices
@@ -778,6 +788,8 @@ impl DesktopView {
         let active_local_count = self.ui.master_output_device_ids.len();
         let active_remote_count = self.ui.audio_streaming_target_ids.len();
         let active_total = active_local_count + active_remote_count;
+        let enabled_total = self.ui.enabled_local_output_device_ids.len()
+            + self.ui.enabled_remote_output_device_ids.len();
         let has_saved_resume = !self.last_virtual_mic_ids.is_empty()
             || !self.last_local_speaker_ids.is_empty()
             || !self.last_remote_stream_ids.is_empty();
@@ -791,28 +803,60 @@ impl DesktopView {
             OutputRoutesFilter::Selected | OutputRoutesFilter::VirtualMic
         ) {
             for (idx, dev) in virtual_devices.into_iter().enumerate() {
-                let active = self.ui.master_output_device_ids.contains(&dev.id);
-                if active_filter == OutputRoutesFilter::Selected && !active {
+                let selected = self.ui.master_output_device_ids.contains(&dev.id);
+                let enabled = self.ui.is_local_output_enabled(&dev.id);
+                if active_filter == OutputRoutesFilter::Selected && !selected {
                     continue;
                 }
-                let dev_id = dev.id.clone();
+                let dev_id_card = dev.id.clone();
+                let dev_id_toggle = dev.id.clone();
+                let sublabel = if enabled {
+                    format!(
+                        "{} · {}",
+                        lang.text(Message::VirtualMicrophone),
+                        lang.text(Message::RouteEnabled)
+                    )
+                } else if selected {
+                    format!(
+                        "{} · {}",
+                        lang.text(Message::VirtualMicrophone),
+                        lang.text(Message::RouteDisabled)
+                    )
+                } else {
+                    lang.text(Message::VirtualMicrophone).to_string()
+                };
                 items.push(output_route_item_card(
                     format!("stage-route-vmic-{idx}"),
                     dev.name,
-                    "虚拟麦克风".to_string(),
-                    if active {
+                    sublabel,
+                    if enabled {
                         Icon::MicrophoneFill
                     } else {
                         Icon::Microphone
                     },
-                    active,
+                    selected,
+                    enabled,
                     false,
                     theme.cyan_400,
                     theme.cyan_tint_bg,
                     theme,
                     cx.listener(move |this, _, _, cx| {
-                        this.audio
-                            .toggle_master_output_device(dev_id.clone(), &mut this.ui);
+                        if !this.ui.master_output_device_ids.contains(&dev_id_card) {
+                            this.audio
+                                .select_local_output_device(dev_id_card.clone(), &mut this.ui);
+                        } else if !this.ui.is_local_output_enabled(&dev_id_card) {
+                            this.audio
+                                .deselect_local_output_device(&dev_id_card, &mut this.ui);
+                        }
+                        cx.notify();
+                    }),
+                    cx.listener(move |this, _, _, cx| {
+                        let next = !this.ui.is_local_output_enabled(&dev_id_toggle);
+                        this.audio.set_local_output_device_enabled(
+                            dev_id_toggle.clone(),
+                            next,
+                            &mut this.ui,
+                        );
                         cx.notify();
                     }),
                 ));
@@ -825,19 +869,38 @@ impl DesktopView {
             OutputRoutesFilter::Selected | OutputRoutesFilter::LocalAudio
         ) {
             for (idx, dev) in physical_devices.into_iter().enumerate() {
-                let active = self.ui.master_output_device_ids.contains(&dev.id);
-                if active_filter == OutputRoutesFilter::Selected && !active {
+                let selected = self.ui.master_output_device_ids.contains(&dev.id);
+                let enabled = self.ui.is_local_output_enabled(&dev.id);
+                if active_filter == OutputRoutesFilter::Selected && !selected {
                     continue;
                 }
-                let dev_id = dev.id.clone();
+                let dev_id_card = dev.id.clone();
+                let dev_id_toggle = dev.id.clone();
                 let is_hp = is_headphone_device(&dev.name);
                 let kind_label = if is_hp {
-                    "本机耳机"
+                    lang.text(Message::LocalHeadphones)
                 } else {
-                    "本机扬声器"
+                    lang.text(Message::LocalSpeakers)
                 };
-                let default_tag = if dev.is_default { " · 默认" } else { "" };
-                let icon = match (is_hp, active) {
+                let default_tag = if dev.is_default {
+                    lang.text(Message::DefaultSuffix)
+                } else {
+                    ""
+                };
+                let sublabel = if enabled {
+                    format!(
+                        "{kind_label}{default_tag} · {}",
+                        lang.text(Message::RouteEnabled)
+                    )
+                } else if selected {
+                    format!(
+                        "{kind_label}{default_tag} · {}",
+                        lang.text(Message::RouteDisabled)
+                    )
+                } else {
+                    format!("{kind_label}{default_tag}")
+                };
+                let icon = match (is_hp, enabled) {
                     (true, true) => Icon::HeadphonesFill,
                     (true, false) => Icon::Headphones,
                     (false, true) => Icon::SpeakerHighFill,
@@ -846,16 +909,31 @@ impl DesktopView {
                 items.push(output_route_item_card(
                     format!("stage-route-local-{idx}"),
                     dev.name,
-                    format!("{kind_label}{default_tag}"),
+                    sublabel,
                     icon,
-                    active,
+                    selected,
+                    enabled,
                     false,
                     theme.emerald_400,
                     theme.emerald_tint_bg,
                     theme,
                     cx.listener(move |this, _, _, cx| {
-                        this.audio
-                            .toggle_master_output_device(dev_id.clone(), &mut this.ui);
+                        if !this.ui.master_output_device_ids.contains(&dev_id_card) {
+                            this.audio
+                                .select_local_output_device(dev_id_card.clone(), &mut this.ui);
+                        } else if !this.ui.is_local_output_enabled(&dev_id_card) {
+                            this.audio
+                                .deselect_local_output_device(&dev_id_card, &mut this.ui);
+                        }
+                        cx.notify();
+                    }),
+                    cx.listener(move |this, _, _, cx| {
+                        let next = !this.ui.is_local_output_enabled(&dev_id_toggle);
+                        this.audio.set_local_output_device_enabled(
+                            dev_id_toggle.clone(),
+                            next,
+                            &mut this.ui,
+                        );
                         cx.notify();
                     }),
                 ));
@@ -868,20 +946,54 @@ impl DesktopView {
             OutputRoutesFilter::Selected | OutputRoutesFilter::PairedDevices
         ) {
             for (idx, dev) in paired_devices.into_iter().enumerate() {
-                let active = self.ui.is_streaming_to(&dev.id);
-                if active_filter == OutputRoutesFilter::Selected && !active {
+                let selected = self.ui.is_streaming_to(&dev.id);
+                let enabled = self.ui.is_remote_output_enabled(&dev.id);
+                if active_filter == OutputRoutesFilter::Selected && !selected {
                     continue;
                 }
-                let offline = !dev.is_online && !active;
-                let dev_id = dev.id.clone();
-                let dev_addr = dev.address.clone();
+                let offline = !dev.is_online && !selected;
+                let is_live = enabled && self.ui.master_bus.remote_enabled;
+                let dev_id_card = dev.id.clone();
+                let dev_addr_card = dev.address.clone();
+                let dev_id_toggle = dev.id.clone();
+                let dev_addr_toggle = dev.address.clone();
                 let sublabel = if offline {
-                    format!("{} · 离线", dev.transport_badge)
+                    format!(
+                        "{} · {} · {}",
+                        lang.text(Message::OutputTrack),
+                        lang.display_label(&dev.transport_badge),
+                        lang.text(Message::Offline)
+                    )
+                } else if is_live {
+                    format!(
+                        "{} · {} · {}",
+                        lang.text(Message::OutputTrack),
+                        lang.text(Message::StreamingLive),
+                        lang.display_label(&dev.transport_badge)
+                    )
+                } else if enabled {
+                    format!(
+                        "{} · {} · {}",
+                        lang.text(Message::OutputTrack),
+                        lang.text(Message::ReadyToStream),
+                        lang.display_label(&dev.transport_badge)
+                    )
+                } else if selected {
+                    format!(
+                        "{} · {} · {}",
+                        lang.text(Message::OutputTrack),
+                        lang.text(Message::RouteDisabled),
+                        lang.display_label(&dev.transport_badge)
+                    )
                 } else {
-                    dev.transport_badge
+                    format!(
+                        "{} · {}",
+                        lang.text(Message::OutputTrack),
+                        lang.display_label(&dev.transport_badge)
+                    )
                 };
                 let resolved_icon = icons::for_device_icon(self.ui.resolved_device_icon(
-                    &dev_id,
+                    &dev_id_card,
                     dev.device_kind,
                     &dev.name,
                 ));
@@ -890,16 +1002,33 @@ impl DesktopView {
                     dev.name,
                     sublabel,
                     resolved_icon,
-                    active,
+                    selected,
+                    enabled,
                     offline,
                     theme.blue_400,
                     theme.blue_tint_bg,
                     theme,
                     cx.listener(move |this, _, _, cx| {
-                        if this.audio.is_sending_to(&dev_id) {
-                            this.audio.stop_sending_to(&dev_id, &mut this.ui);
-                        } else if let Ok(addr) = dev_addr.parse() {
-                            this.audio.start_sending_to(&dev_id, addr, &mut this.ui);
+                        if !this.audio.is_sending_to(&dev_id_card) {
+                            if let Ok(addr) = dev_addr_card.parse() {
+                                this.audio
+                                    .start_sending_to(&dev_id_card, addr, &mut this.ui);
+                            }
+                        } else if !this.ui.is_remote_output_enabled(&dev_id_card) {
+                            this.audio
+                                .deselect_remote_output_route(&dev_id_card, &mut this.ui);
+                        }
+                        cx.notify();
+                    }),
+                    cx.listener(move |this, _, _, cx| {
+                        let next = !this.ui.is_remote_output_enabled(&dev_id_toggle);
+                        if let Ok(addr) = dev_addr_toggle.parse() {
+                            this.audio.set_remote_output_route_enabled(
+                                &dev_id_toggle,
+                                addr,
+                                next,
+                                &mut this.ui,
+                            );
                         }
                         cx.notify();
                     }),
@@ -940,7 +1069,7 @@ impl DesktopView {
                                     .text_size(px(typography::XS))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text_white)
-                                    .child("输出路径"),
+                                    .child(lang.text(Message::OutputRoutes)),
                             )
                             .child(
                                 div()
@@ -968,139 +1097,191 @@ impl DesktopView {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .when(active_total > 0 || has_saved_resume, |row| {
-                                let is_pause = active_total > 0;
-                                row.child(
-                                    Button::icon_only(
-                                        "stage-routes-pause-all",
-                                        if is_pause {
-                                            Icon::PauseFill
+                            .when(
+                                enabled_total > 0 || active_total > 0 || has_saved_resume,
+                                |row| {
+                                    let is_pause = enabled_total > 0;
+                                    row.child(
+                                        Button::icon_only(
+                                            "stage-routes-pause-all",
+                                            if is_pause {
+                                                Icon::PauseFill
+                                            } else {
+                                                Icon::PlayFill
+                                            },
+                                            if is_pause {
+                                                lang.text(Message::PauseAllOutputs)
+                                            } else {
+                                                lang.text(Message::RestoreOutputs)
+                                            },
+                                        )
+                                        .variant(if is_pause {
+                                            ButtonVariant::Danger
                                         } else {
-                                            Icon::PlayFill
-                                        },
-                                        if is_pause {
-                                            "一键暂停全部输出"
-                                        } else {
-                                            "一键恢复上次输出"
-                                        },
-                                    )
-                                    .variant(if is_pause {
-                                        ButtonVariant::Danger
-                                    } else {
-                                        ButtonVariant::Tinted
-                                    })
-                                    .size(ButtonSize::Xs)
-                                    .tooltip(Tooltip::state(
-                                        if is_pause {
-                                            "暂停全部输出路径"
-                                        } else {
-                                            "恢复上次输出路径"
-                                        },
-                                        if is_pause {
-                                            format!("当前 {active_total} 路活跃")
-                                        } else {
-                                            "已全部暂停".into()
-                                        },
-                                        if is_pause {
-                                            TooltipTone::Warning
-                                        } else {
-                                            TooltipTone::Info
-                                        },
-                                    ))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if is_pause {
-                                            this.last_virtual_mic_ids = this
-                                                .ui
-                                                .output_devices
-                                                .iter()
-                                                .filter(|d| {
-                                                    d.is_virtual
-                                                        && this
-                                                            .ui
-                                                            .master_output_device_ids
-                                                            .contains(&d.id)
-                                                })
-                                                .map(|d| d.id.clone())
-                                                .collect();
-                                            this.last_local_speaker_ids = this
-                                                .ui
-                                                .output_devices
-                                                .iter()
-                                                .filter(|d| {
-                                                    !d.is_virtual
-                                                        && this
-                                                            .ui
-                                                            .master_output_device_ids
-                                                            .contains(&d.id)
-                                                })
-                                                .map(|d| d.id.clone())
-                                                .collect();
-                                            this.last_remote_stream_ids =
-                                                this.ui.audio_streaming_target_ids.clone();
-                                            this.audio.clear_master_output_devices_by_virtual(
-                                                true,
-                                                &mut this.ui,
-                                            );
-                                            this.audio.clear_master_output_devices_by_virtual(
-                                                false,
-                                                &mut this.ui,
-                                            );
-                                            this.audio.stop_sending(&mut this.ui);
-                                        } else {
-                                            let local_ids: Vec<String> = this
-                                                .last_virtual_mic_ids
-                                                .iter()
-                                                .chain(this.last_local_speaker_ids.iter())
-                                                .filter(|id| {
-                                                    this.ui
-                                                        .output_devices
-                                                        .iter()
-                                                        .any(|d| &d.id == *id)
-                                                })
-                                                .cloned()
-                                                .collect();
-                                            for id in local_ids {
-                                                if !this.ui.master_output_device_ids.contains(&id) {
-                                                    this.audio.toggle_master_output_device(
+                                            ButtonVariant::Tinted
+                                        })
+                                        .size(ButtonSize::Xs)
+                                        .tooltip(Tooltip::state(
+                                            if is_pause {
+                                                lang.text(Message::PauseAllOutputRoutes)
+                                            } else {
+                                                lang.text(Message::RestoreOutputRoutes)
+                                            },
+                                            if is_pause {
+                                                lang.active_outputs(enabled_total)
+                                            } else {
+                                                lang.text(Message::AllOutputsPaused).into()
+                                            },
+                                            if is_pause {
+                                                TooltipTone::Warning
+                                            } else {
+                                                TooltipTone::Info
+                                            },
+                                        ))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if is_pause {
+                                                this.last_virtual_mic_ids = this
+                                                    .ui
+                                                    .output_devices
+                                                    .iter()
+                                                    .filter(|d| {
+                                                        d.is_virtual
+                                                            && this
+                                                                .ui
+                                                                .is_local_output_enabled(&d.id)
+                                                    })
+                                                    .map(|d| d.id.clone())
+                                                    .collect();
+                                                this.last_local_speaker_ids = this
+                                                    .ui
+                                                    .output_devices
+                                                    .iter()
+                                                    .filter(|d| {
+                                                        !d.is_virtual
+                                                            && this
+                                                                .ui
+                                                                .is_local_output_enabled(&d.id)
+                                                    })
+                                                    .map(|d| d.id.clone())
+                                                    .collect();
+                                                this.last_remote_stream_ids = this
+                                                    .ui
+                                                    .enabled_remote_output_device_ids
+                                                    .iter()
+                                                    .cloned()
+                                                    .collect();
+                                                let local_to_disable: Vec<String> = this
+                                                    .ui
+                                                    .enabled_local_output_device_ids
+                                                    .iter()
+                                                    .cloned()
+                                                    .collect();
+                                                for id in local_to_disable {
+                                                    this.audio.set_local_output_device_enabled(
                                                         id,
+                                                        false,
                                                         &mut this.ui,
                                                     );
                                                 }
-                                            }
-                                            let remote_targets: Vec<(String, String)> = this
-                                                .last_remote_stream_ids
-                                                .iter()
-                                                .filter_map(|id| {
-                                                    this.devices
+                                                let remote_to_disable: Vec<(String, String)> = this
+                                                    .ui
+                                                    .enabled_remote_output_device_ids
+                                                    .iter()
+                                                    .filter_map(|id| {
+                                                        this.devices
+                                                            .iter()
+                                                            .find(|d| &d.id == id)
+                                                            .map(|d| {
+                                                                (d.id.clone(), d.address.clone())
+                                                            })
+                                                    })
+                                                    .collect();
+                                                for (dev_id, addr_str) in remote_to_disable {
+                                                    if let Ok(addr) = addr_str.parse() {
+                                                        this.audio.set_remote_output_route_enabled(
+                                                            &dev_id,
+                                                            addr,
+                                                            false,
+                                                            &mut this.ui,
+                                                        );
+                                                    }
+                                                }
+                                            } else {
+                                                let local_ids: Vec<String> = if !this
+                                                    .last_virtual_mic_ids
+                                                    .is_empty()
+                                                    || !this.last_local_speaker_ids.is_empty()
+                                                {
+                                                    this.last_virtual_mic_ids
                                                         .iter()
-                                                        .find(|d| &d.id == id && d.is_online)
-                                                        .map(|d| (d.id.clone(), d.address.clone()))
-                                                })
-                                                .collect();
-                                            for (dev_id, addr_str) in remote_targets {
-                                                if let Ok(addr) = addr_str.parse() {
-                                                    this.audio.start_sending_to(
-                                                        &dev_id,
-                                                        addr,
+                                                        .chain(this.last_local_speaker_ids.iter())
+                                                        .filter(|id| {
+                                                            this.ui
+                                                                .output_devices
+                                                                .iter()
+                                                                .any(|d| &d.id == *id)
+                                                        })
+                                                        .cloned()
+                                                        .collect()
+                                                } else {
+                                                    this.ui.master_output_device_ids.clone()
+                                                };
+                                                for id in local_ids {
+                                                    this.audio.set_local_output_device_enabled(
+                                                        id,
+                                                        true,
                                                         &mut this.ui,
                                                     );
                                                 }
+                                                let remote_ids: Vec<String> =
+                                                    if !this.last_remote_stream_ids.is_empty() {
+                                                        this.last_remote_stream_ids.clone()
+                                                    } else {
+                                                        this.ui.audio_streaming_target_ids.clone()
+                                                    };
+                                                let remote_targets: Vec<(String, String)> =
+                                                    remote_ids
+                                                        .iter()
+                                                        .filter_map(|id| {
+                                                            this.devices
+                                                                .iter()
+                                                                .find(|d| {
+                                                                    &d.id == id && d.is_online
+                                                                })
+                                                                .map(|d| {
+                                                                    (
+                                                                        d.id.clone(),
+                                                                        d.address.clone(),
+                                                                    )
+                                                                })
+                                                        })
+                                                        .collect();
+                                                for (dev_id, addr_str) in remote_targets {
+                                                    if let Ok(addr) = addr_str.parse() {
+                                                        this.audio.set_remote_output_route_enabled(
+                                                            &dev_id,
+                                                            addr,
+                                                            true,
+                                                            &mut this.ui,
+                                                        );
+                                                    }
+                                                }
                                             }
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .render(theme),
-                                )
-                            })
+                                            cx.notify();
+                                        }))
+                                        .render(theme),
+                                    )
+                                },
+                            )
                             .child(
                                 Button::icon_only(
                                     "stage-routes-refresh",
                                     Icon::Refresh,
-                                    "刷新可用输出设备",
+                                    lang.text(Message::RefreshOutputs),
                                 )
                                 .variant(ButtonVariant::Ghost)
                                 .size(ButtonSize::Xs)
-                                .tooltip(Tooltip::text("刷新音频输出设备"))
+                                .tooltip(Tooltip::text(lang.text(Message::RefreshAudioOutputs)))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.refresh_output_devices_async(cx);
                                 }))
@@ -1121,9 +1302,9 @@ impl DesktopView {
                         .gap(px(2.0))
                         .child(route_filter_segment(
                             "route-filter-selected",
-                            "已选择的输出路径",
+                            lang.text(Message::SelectedOutputRoutes),
                             None,
-                            Some("已选择"),
+                            Some(lang.text(Message::Selected)),
                             active_filter == OutputRoutesFilter::Selected,
                             active_total > 0,
                             theme.emerald_400,
@@ -1135,7 +1316,7 @@ impl DesktopView {
                         ))
                         .child(route_filter_segment(
                             "route-filter-vmic",
-                            "虚拟麦克风",
+                            lang.text(Message::VirtualMicrophone),
                             Some(Icon::MicrophoneFill),
                             None,
                             active_filter == OutputRoutesFilter::VirtualMic,
@@ -1149,7 +1330,7 @@ impl DesktopView {
                         ))
                         .child(route_filter_segment(
                             "route-filter-local",
-                            "本机扬声器 / 耳机",
+                            lang.text(Message::LocalSpeakersHeadphones),
                             Some(Icon::SpeakerHighFill),
                             None,
                             active_filter == OutputRoutesFilter::LocalAudio,
@@ -1163,7 +1344,7 @@ impl DesktopView {
                         ))
                         .child(route_filter_segment(
                             "route-filter-peers",
-                            "已配对设备推流",
+                            lang.text(Message::PairedDeviceStreams),
                             Some(Icon::BroadcastFill),
                             None,
                             active_filter == OutputRoutesFilter::PairedDevices,
@@ -1205,9 +1386,9 @@ impl DesktopView {
                                         .text_color(theme.text_muted)
                                         .text_center()
                                         .child(if active_filter == OutputRoutesFilter::Selected {
-                                            "暂无已启用的输出路径，可切换到右侧分类一键启用"
+                                            lang.text(Message::NoActiveOutputRoutes)
                                         } else {
-                                            "暂未检测到该分类下的可用输出设备"
+                                            lang.text(Message::NoOutputDevices)
                                         }),
                                 )
                             })
@@ -1219,6 +1400,7 @@ impl DesktopView {
     /// Compact quick-toggle audio output port icons (reserved for compact toolbar modes).
     #[allow(dead_code, reason = "retained for optional compact toolbar layout")]
     fn render_quick_output_port_dock(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let lang = self.ui.language;
         let active_vmic_names: Vec<&str> = self
             .ui
             .output_devices
@@ -1246,19 +1428,19 @@ impl DesktopView {
         let peer_active = !active_peer_names.is_empty();
 
         let vmic_tip_status = match active_vmic_names.len() {
-            0 => "未启用 · 点击快捷启用（右键更多）".to_string(),
-            1 => format!("已启用 · {}（点击停用）", active_vmic_names[0]),
-            n => format!("已启用 {n} 路（点击停用）"),
+            0 => lang.text(Message::QuickEnableHint).to_string(),
+            1 => lang.quick_enabled_one(active_vmic_names[0]),
+            n => lang.quick_enabled_many(n),
         };
         let spk_tip_status = match active_spk_names.len() {
-            0 => "未启用 · 点击快捷启用（右键更多）".to_string(),
-            1 => format!("已启用 · {}（点击停用）", active_spk_names[0]),
-            n => format!("已启用 {n} 路（点击停用）"),
+            0 => lang.text(Message::QuickEnableHint).to_string(),
+            1 => lang.quick_enabled_one(active_spk_names[0]),
+            n => lang.quick_enabled_many(n),
         };
         let peer_tip_status = match active_peer_names.len() {
-            0 => "未推流 · 点击快捷推流（右键更多）".to_string(),
-            1 => format!("推流中 · {}（点击停用）", active_peer_names[0]),
-            n => format!("同时推流 {n} 台设备（点击停用）"),
+            0 => lang.text(Message::QuickStreamHint).to_string(),
+            1 => lang.quick_streaming_one(active_peer_names[0]),
+            n => lang.quick_streaming_many(n),
         };
 
         let open_output_inspector = |this: &mut Self| {
@@ -1276,7 +1458,7 @@ impl DesktopView {
             // 1. Virtual Microphone quick port
             .child(quick_output_port_icon(
                 "quick-port-virtual-mic",
-                "虚拟麦克风输出",
+                lang.text(Message::VirtualMicOutput),
                 if vmic_active {
                     Icon::MicrophoneFill
                 } else {
@@ -1287,7 +1469,7 @@ impl DesktopView {
                 theme.cyan_400,
                 theme.cyan_tint_bg,
                 Tooltip::state(
-                    "虚拟麦克风",
+                    lang.text(Message::VirtualMicrophone),
                     vmic_tip_status,
                     if vmic_active {
                         TooltipTone::Info
@@ -1347,7 +1529,7 @@ impl DesktopView {
             // 2. Local Speakers / Headphones quick port
             .child(quick_output_port_icon(
                 "quick-port-local-speakers",
-                "本机扬声器 / 耳机输出",
+                lang.text(Message::LocalSpeakerOutput),
                 if spk_active {
                     Icon::SpeakerHighFill
                 } else {
@@ -1358,7 +1540,7 @@ impl DesktopView {
                 theme.emerald_400,
                 theme.emerald_tint_bg,
                 Tooltip::state(
-                    "本机扬声器 / 耳机",
+                    lang.text(Message::LocalSpeakersHeadphones),
                     spk_tip_status,
                     if spk_active {
                         TooltipTone::Success
@@ -1424,7 +1606,7 @@ impl DesktopView {
             // 3. Paired Remote Devices quick port
             .child(quick_output_port_icon(
                 "quick-port-paired-devices",
-                "已配对设备推流",
+                lang.text(Message::PairedDeviceStreams),
                 if peer_active {
                     Icon::BroadcastFill
                 } else {
@@ -1435,7 +1617,7 @@ impl DesktopView {
                 theme.blue_400,
                 theme.blue_tint_bg,
                 Tooltip::state(
-                    "已配对设备推流",
+                    lang.text(Message::PairedDeviceStreams),
                     peer_tip_status,
                     if peer_active {
                         TooltipTone::Info
@@ -1491,6 +1673,7 @@ impl DesktopView {
     }
 
     fn render_mixer_tracks_panel(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let lang = self.ui.language;
         let device_tracks: Vec<&MixerTrack> = self
             .ui
             .mixer_tracks
@@ -1521,25 +1704,49 @@ impl DesktopView {
             .map(|src| {
                 (
                     src.source_id.clone(),
-                    format!("{} · {}", src.device_name, src.source_label),
+                    format!(
+                        "{} · {}",
+                        src.device_name,
+                        lang.display_label(&src.source_label)
+                    ),
                 )
             })
             .collect();
-        let has_unadded = active_tab == MixerTab::Devices && !unadded_sources.is_empty();
+        let unadded_apps: Vec<(u32, String)> = self
+            .ui
+            .capturable_apps
+            .iter()
+            .filter(|app| !self.ui.is_app_capture_selected(app.pid))
+            .map(|app| (app.pid, app.app_name.clone()))
+            .collect();
+        let has_unadded_devices = !unadded_sources.is_empty();
+        let has_unadded_apps = !unadded_apps.is_empty();
 
         let add_track_popover = Popover::new("add-track-popover")
-            .title("选择要加入混音的来源")
+            .language(lang)
+            .title(lang.text(Message::ChooseMixSource))
             .placement(PopoverPlacement::BottomEnd)
             .width(240.0)
             .on_close(cx.listener(|this, _, _, cx| {
                 this.ui.show_add_track_popover = false;
                 cx.notify();
             }))
-            .child(
-                div()
+            .child(match active_tab {
+                MixerTab::Devices => div()
                     .flex()
                     .flex_col()
                     .gap_1()
+                    .when(!has_unadded_devices, |col| {
+                        col.child(
+                            div()
+                                .px_2()
+                                .py_2()
+                                .text_size(px(typography::XXS))
+                                .text_color(theme.text_muted)
+                                .text_center()
+                                .child(lang.text(Message::NoPairedDevices)),
+                        )
+                    })
                     .children(unadded_sources.into_iter().map(|(source_id, label)| {
                         let id_click = source_id.clone();
                         Button::new(format!("popover-add-{source_id}"), label)
@@ -1547,13 +1754,58 @@ impl DesktopView {
                             .size(ButtonSize::Sm)
                             .full_width(true)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.ui.add_audio_source_by_id(&id_click);
+                                if let Some(peer_id) = id_click.strip_suffix("-mic") {
+                                    let addr = this
+                                        .devices
+                                        .iter()
+                                        .find(|d| d.id == peer_id)
+                                        .and_then(|d| d.address.parse().ok());
+                                    this.audio.enable_device_input_track(
+                                        peer_id,
+                                        addr,
+                                        &mut this.ui,
+                                    );
+                                } else {
+                                    this.ui.add_audio_source_by_id(&id_click);
+                                }
                                 this.ui.show_add_track_popover = false;
                                 cx.notify();
                             }))
                             .render(theme)
                     })),
-            );
+                MixerTab::Apps => div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .when(!has_unadded_apps, |col| {
+                        col.child(
+                            div()
+                                .px_2()
+                                .py_2()
+                                .text_size(px(typography::XXS))
+                                .text_color(theme.text_muted)
+                                .text_center()
+                                .child(lang.text(Message::NoMediaApps)),
+                        )
+                    })
+                    .children(unadded_apps.into_iter().map(|(pid, app_name)| {
+                        let name_click = app_name.clone();
+                        Button::new(format!("popover-add-app-{pid}"), app_name)
+                            .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Sm)
+                            .full_width(true)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.audio.toggle_capture_app(
+                                    pid,
+                                    name_click.clone(),
+                                    &mut this.ui,
+                                );
+                                this.ui.show_add_track_popover = false;
+                                cx.notify();
+                            }))
+                            .render(theme)
+                    })),
+            });
 
         div()
             .flex_1()
@@ -1578,45 +1830,60 @@ impl DesktopView {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(icons::render(Icon::WifiHigh, 14.0, theme.emerald_400))
+                            .child(icons::render(
+                                Icon::SlidersHorizontal,
+                                14.0,
+                                theme.emerald_400,
+                            ))
                             .child(
                                 div()
                                     .text_size(px(typography::XS))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text_white)
-                                    .child("音频混音台"),
+                                    .child(lang.text(Message::AudioMixer)),
                             )
                             .child(
                                 div().w(px(210.0)).child(
-                                    ButtonGroup::new("mixer-tab-group", "混音台来源分类")
-                                        .surface_active_style()
-                                        .item(
-                                            ButtonGroupItem::new(
-                                                "mixer-tab-devices",
-                                                format!("设备音频 ({device_count})"),
-                                            )
-                                            .active(active_tab == MixerTab::Devices)
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.ui.active_mixer_tab = MixerTab::Devices;
-                                                    cx.notify();
-                                                }),
+                                    ButtonGroup::new(
+                                        "mixer-tab-group",
+                                        lang.text(Message::MixerSourceTabs),
+                                    )
+                                    .surface_active_style()
+                                    .item(
+                                        ButtonGroupItem::new(
+                                            "mixer-tab-devices",
+                                            format!(
+                                                "{} ({device_count})",
+                                                lang.text(Message::DeviceAudio)
                                             ),
                                         )
-                                        .item(
-                                            ButtonGroupItem::new(
-                                                "mixer-tab-apps",
-                                                format!("软件音乐 ({app_count})"),
-                                            )
-                                            .active(active_tab == MixerTab::Apps)
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.ui.active_mixer_tab = MixerTab::Apps;
-                                                    cx.notify();
-                                                }),
+                                        .active(active_tab == MixerTab::Devices)
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.ui.active_mixer_tab = MixerTab::Devices;
+                                                this.ui.show_add_track_popover = false;
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .item(
+                                        ButtonGroupItem::new(
+                                            "mixer-tab-apps",
+                                            format!(
+                                                "{} ({app_count})",
+                                                lang.text(Message::AppMusic)
                                             ),
                                         )
-                                        .render(theme),
+                                        .active(active_tab == MixerTab::Apps)
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.ui.active_mixer_tab = MixerTab::Apps;
+                                                this.ui.show_add_track_popover = false;
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .render(theme),
                                 ),
                             )
                             .when(
@@ -1631,7 +1898,7 @@ impl DesktopView {
                                             .text_size(px(typography::MICRO))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.cyan_400)
-                                            .child("独奏模式"),
+                                            .child(lang.text(Message::SoloMode)),
                                     )
                                 },
                             ),
@@ -1641,41 +1908,52 @@ impl DesktopView {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .when(has_unadded, |row| {
-                                row.child(
-                                    div()
-                                        .relative()
-                                        .child(
-                                            Button::new("mixer-quick-add", "+ 添加来源音轨")
-                                                .variant(if self.ui.show_add_track_popover {
-                                                    ButtonVariant::Selected
-                                                } else {
-                                                    ButtonVariant::Tinted
-                                                })
-                                                .size(ButtonSize::Xs)
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.ui.show_add_track_popover =
-                                                        !this.ui.show_add_track_popover;
-                                                    cx.notify();
-                                                }))
-                                                .render(theme),
+                            .child(
+                                div()
+                                    .relative()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .child(
+                                        Button::icon_only(
+                                            "mixer-quick-add",
+                                            Icon::Close,
+                                            lang.text(Message::AddSourceTrack),
                                         )
-                                        .when(self.ui.show_add_track_popover, |anchor| {
-                                            anchor.child(add_track_popover.render(theme))
-                                        }),
-                                )
-                            })
+                                        .icon_rotation(std::f32::consts::FRAC_PI_4)
+                                        .variant(if self.ui.show_add_track_popover {
+                                            ButtonVariant::Selected
+                                        } else {
+                                            ButtonVariant::Tinted
+                                        })
+                                        .size(ButtonSize::Xs)
+                                        .tooltip(Tooltip::text(lang.text(Message::AddSourceTrack)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let opening = !this.ui.show_add_track_popover;
+                                            this.ui.show_add_track_popover = opening;
+                                            if opening && this.ui.active_mixer_tab == MixerTab::Apps
+                                            {
+                                                this.refresh_capturable_apps_async(cx);
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .render(theme),
+                                    )
+                                    .when(self.ui.show_add_track_popover, |anchor| {
+                                        anchor.child(add_track_popover.render(theme))
+                                    }),
+                            )
                             .child({
                                 let video_live = self.ui.video_telemetry.active;
-                                Button::new(
+                                Button::icon_only(
                                     "toggle-video-stage-btn",
+                                    Icon::MonitorPlay,
                                     if self.ui.show_video_stage {
-                                        "关闭画面"
+                                        lang.text(Message::CloseVideo)
                                     } else {
-                                        "检查画面"
+                                        lang.text(Message::InspectVideo)
                                     },
                                 )
-                                .icon(Icon::MonitorPlay)
                                 .variant(if self.ui.show_video_stage {
                                     ButtonVariant::Selected
                                 } else if video_live {
@@ -1685,13 +1963,13 @@ impl DesktopView {
                                 })
                                 .size(ButtonSize::Xs)
                                 .tooltip(Tooltip::state(
-                                    "悬浮视频画面检查",
+                                    lang.text(Message::FloatingVideoInspection),
                                     if self.ui.show_video_stage {
-                                        "预览中（点击关闭释放渲染）"
+                                        lang.text(Message::PreviewRelease)
                                     } else if video_live {
-                                        "虚拟摄像头后台转发中（零 UI 渲染）"
+                                        lang.text(Message::VirtualCameraForwarding)
                                     } else {
-                                        "未显示（零渲染开销）"
+                                        lang.text(Message::VideoHidden)
                                     },
                                     if self.ui.show_video_stage || video_live {
                                         TooltipTone::Success
@@ -1744,12 +2022,12 @@ impl DesktopView {
                     .when(visible_tracks.is_empty(), |list| {
                         let (empty_title, empty_hint) = match active_tab {
                             MixerTab::Devices => (
-                                "暂无设备音轨",
-                                "在左侧来源池点击「+ 麦克风」即可将设备音频添加到此处",
+                                lang.text(Message::NoDeviceTracks),
+                                lang.text(Message::NoDeviceTracksHint),
                             ),
                             MixerTab::Apps => (
-                                "暂无软件音乐音源",
-                                "在左侧「采集应用音源」点击「添加音源」勾选音乐或媒体软件",
+                                lang.text(Message::NoAppTracks),
+                                lang.text(Message::NoAppTracksHint),
                             ),
                         };
                         list.child(
@@ -1791,17 +2069,15 @@ impl DesktopView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        let lang = self.ui.language;
         let selected = matches!(&self.ui.inspector_target, InspectorTarget::Track(id) if id == &track.source_id);
-        let hovered = self.ui.hovered_mixer_track_id.as_deref() == Some(track.source_id.as_str());
         let (lvl_l, lvl_r) = self.ui.effective_track_levels(track);
         let peak_level = lvl_l.max(lvl_r);
         let id_select = track.source_id.clone();
-        let id_hover = track.source_id.clone();
         let id_mute = track.source_id.clone();
         let id_solo = track.source_id.clone();
         let id_mon = track.source_id.clone();
         let id_gain_drag = track.source_id.clone();
-        let id_remove = track.source_id.clone();
         let fader_bounds = Rc::new(Cell::new(None));
         let volume_ratio = if track.muted {
             0.0
@@ -1852,14 +2128,6 @@ impl DesktopView {
             .justify_between()
             .gap(px(8.0))
             .cursor_pointer()
-            .on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
-                if *is_hovered {
-                    this.ui.hovered_mixer_track_id = Some(id_hover.clone());
-                } else if this.ui.hovered_mixer_track_id.as_deref() == Some(id_hover.as_str()) {
-                    this.ui.hovered_mixer_track_id = None;
-                }
-                cx.notify();
-            }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.ui.inspector_target = InspectorTarget::Track(id_select.clone());
                 cx.notify();
@@ -1882,7 +2150,6 @@ impl DesktopView {
             .child(
                 div()
                     .w_full()
-                    .pr(if hovered { px(20.0) } else { px(0.0) })
                     .flex()
                     .items_center()
                     .gap(px(6.0))
@@ -1943,29 +2210,18 @@ impl DesktopView {
                             .focusable()
                             .tab_stop(true)
                             .role(Role::Slider)
-                            .aria_label(format!("拖动调节音轨音量：{}%", track.gain))
+                            .aria_label(
+                                lang.volume_label(
+                                    Message::TrackVolume,
+                                    &format!("{}%", track.gain),
+                                ),
+                            )
                             .h_full()
                             .w(px(36.0))
                             .flex_shrink_0()
                             .flex()
                             .justify_center()
                             .cursor_ns_resize()
-                            .anchored_tooltip(
-                                Tooltip::state(
-                                    track.device_name.clone(),
-                                    if track.muted {
-                                        "已静音".to_string()
-                                    } else {
-                                        format!("{}%", track.gain)
-                                    },
-                                    if track.muted {
-                                        TooltipTone::Danger
-                                    } else {
-                                        TooltipTone::Info
-                                    },
-                                ),
-                                theme,
-                            )
                             .child(fader_bounds_probe(Rc::clone(&fader_bounds)))
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -2043,9 +2299,9 @@ impl DesktopView {
                             .child(
                                 Button::new(
                                     format!("track-route-local-{}", track.source_id),
-                                    "本地",
+                                    lang.display_label("本地"),
                                 )
-                                .aria_label("切换输出到本地混音")
+                                .aria_label(lang.text(Message::LocalMixRouteAction))
                                 .variant(if local_on {
                                     ButtonVariant::Primary
                                 } else {
@@ -2054,8 +2310,12 @@ impl DesktopView {
                                 .size(ButtonSize::Xs)
                                 .full_width(true)
                                 .tooltip(Tooltip::state(
-                                    "本地混音路由",
-                                    if local_on { "已开启" } else { "已关闭" },
+                                    lang.text(Message::LocalMixRoute),
+                                    if local_on {
+                                        lang.text(Message::Enabled)
+                                    } else {
+                                        lang.text(Message::Disabled)
+                                    },
                                     if local_on {
                                         TooltipTone::Info
                                     } else {
@@ -2073,9 +2333,9 @@ impl DesktopView {
                             .child(
                                 Button::new(
                                     format!("track-route-remote-{}", track.source_id),
-                                    "远端",
+                                    lang.display_label("远端"),
                                 )
-                                .aria_label("切换输出到远端设备")
+                                .aria_label(lang.text(Message::RemoteDeviceRouteAction))
                                 .variant(if remote_on {
                                     ButtonVariant::Primary
                                 } else {
@@ -2084,8 +2344,12 @@ impl DesktopView {
                                 .size(ButtonSize::Xs)
                                 .full_width(true)
                                 .tooltip(Tooltip::state(
-                                    "远端设备路由",
-                                    if remote_on { "已开启" } else { "已关闭" },
+                                    lang.text(Message::RemoteDeviceRoute),
+                                    if remote_on {
+                                        lang.text(Message::Enabled)
+                                    } else {
+                                        lang.text(Message::Disabled)
+                                    },
                                     if remote_on {
                                         TooltipTone::Info
                                     } else {
@@ -2113,9 +2377,9 @@ impl DesktopView {
                             .child(
                                 Button::new(format!("track-mute-{}", track.source_id), "M")
                                     .aria_label(if track.muted {
-                                        "取消此音轨静音"
+                                        lang.text(Message::UnmuteTrack)
                                     } else {
-                                        "静音此音轨"
+                                        lang.text(Message::MuteTrack)
                                     })
                                     .variant(if track.muted {
                                         ButtonVariant::Danger
@@ -2125,9 +2389,9 @@ impl DesktopView {
                                     .size(ButtonSize::Xs)
                                     .full_width(true)
                                     .tooltip(Tooltip::text(if track.muted {
-                                        "取消静音"
+                                        lang.text(Message::Unmute)
                                     } else {
-                                        "静音音轨"
+                                        lang.text(Message::MuteTrackShort)
                                     }))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(t) = this.ui.track_mut(&id_mute) {
@@ -2139,7 +2403,7 @@ impl DesktopView {
                             )
                             .child(
                                 Button::new(format!("track-solo-{}", track.source_id), "S")
-                                    .aria_label("独奏此音轨")
+                                    .aria_label(lang.text(Message::SoloTrack))
                                     .variant(if track.solo {
                                         ButtonVariant::Primary
                                     } else {
@@ -2148,8 +2412,12 @@ impl DesktopView {
                                     .size(ButtonSize::Xs)
                                     .full_width(true)
                                     .tooltip(Tooltip::state(
-                                        "音轨独奏",
-                                        if track.solo { "独奏中" } else { "未启用" },
+                                        lang.text(Message::TrackSolo),
+                                        if track.solo {
+                                            lang.text(Message::Soloing)
+                                        } else {
+                                            lang.text(Message::NotEnabled)
+                                        },
                                         if track.solo {
                                             TooltipTone::Info
                                         } else {
@@ -2165,55 +2433,40 @@ impl DesktopView {
                                     .render(theme),
                             )
                             .child(
-                                Button::new(format!("track-mon-{}", track.source_id), "监")
-                                    .aria_label("本机监听此音轨")
-                                    .variant(if track.monitoring {
-                                        ButtonVariant::Primary
+                                Button::new(
+                                    format!("track-mon-{}", track.source_id),
+                                    lang.text(Message::Monitor),
+                                )
+                                .aria_label(lang.text(Message::MonitorTrack))
+                                .variant(if track.monitoring {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Ghost
+                                })
+                                .size(ButtonSize::Xs)
+                                .full_width(true)
+                                .tooltip(Tooltip::state(
+                                    lang.text(Message::LocalMonitor),
+                                    if track.monitoring {
+                                        lang.text(Message::Monitoring)
                                     } else {
-                                        ButtonVariant::Ghost
-                                    })
-                                    .size(ButtonSize::Xs)
-                                    .full_width(true)
-                                    .tooltip(Tooltip::state(
-                                        "本机监听",
-                                        if track.monitoring {
-                                            "监听中"
-                                        } else {
-                                            "已关闭"
-                                        },
-                                        if track.monitoring {
-                                            TooltipTone::Info
-                                        } else {
-                                            TooltipTone::Neutral
-                                        },
-                                    ))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(t) = this.ui.track_mut(&id_mon) {
-                                            t.monitoring = !t.monitoring;
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .render(theme),
+                                        lang.text(Message::Disabled)
+                                    },
+                                    if track.monitoring {
+                                        TooltipTone::Info
+                                    } else {
+                                        TooltipTone::Neutral
+                                    },
+                                ))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(t) = this.ui.track_mut(&id_mon) {
+                                        t.monitoring = !t.monitoring;
+                                    }
+                                    cx.notify();
+                                }))
+                                .render(theme),
                             ),
                     )
-            })
-            .when(hovered, |card| {
-                card.child(
-                    div().absolute().top(px(5.0)).right(px(5.0)).child(
-                        Button::icon_only(
-                            format!("track-remove-{}", track.source_id),
-                            Icon::Close,
-                            "从混音台移除此音轨",
-                        )
-                        .variant(ButtonVariant::Secondary)
-                        .size(ButtonSize::Xs)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.ui.remove_audio_track(&id_remove);
-                            cx.notify();
-                        }))
-                        .render(theme),
-                    ),
-                )
             })
     }
 
@@ -2227,8 +2480,8 @@ impl DesktopView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        let lang = self.ui.language;
         let selected = matches!(&self.ui.inspector_target, InspectorTarget::Track(id) if id == &track.source_id);
-        let hovered = self.ui.hovered_mixer_track_id.as_deref() == Some(track.source_id.as_str());
         let (lvl_l, lvl_r) = self.ui.effective_track_levels(track);
         let peak_level = lvl_l.max(lvl_r);
         let native_icon = track
@@ -2238,10 +2491,8 @@ impl DesktopView {
             .and_then(|pid| self.audio.native_icon_for_pid(pid));
 
         let id_select = track.source_id.clone();
-        let id_hover = track.source_id.clone();
         let id_gain_drag = track.source_id.clone();
         let id_mute = track.source_id.clone();
-        let id_remove = track.source_id.clone();
         let fader_bounds = Rc::new(Cell::new(None));
 
         let card_bg = if track.muted {
@@ -2292,14 +2543,6 @@ impl DesktopView {
             .justify_between()
             .gap(px(8.0))
             .cursor_pointer()
-            .on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
-                if *is_hovered {
-                    this.ui.hovered_mixer_track_id = Some(id_hover.clone());
-                } else if this.ui.hovered_mixer_track_id.as_deref() == Some(id_hover.as_str()) {
-                    this.ui.hovered_mixer_track_id = None;
-                }
-                cx.notify();
-            }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.ui.inspector_target = InspectorTarget::Track(id_select.clone());
                 cx.notify();
@@ -2322,7 +2565,6 @@ impl DesktopView {
             .child(
                 div()
                     .w_full()
-                    .pr(if hovered { px(20.0) } else { px(0.0) })
                     .flex()
                     .items_center()
                     .gap(px(6.0))
@@ -2384,29 +2626,13 @@ impl DesktopView {
                             .focusable()
                             .tab_stop(true)
                             .role(Role::Slider)
-                            .aria_label(format!("拖动调节软件音量：{volume_pct_text}"))
+                            .aria_label(lang.volume_label(Message::AppVolume, &volume_pct_text))
                             .h_full()
                             .w(px(36.0))
                             .flex_shrink_0()
                             .flex()
                             .justify_center()
                             .cursor_ns_resize()
-                            .anchored_tooltip(
-                                Tooltip::state(
-                                    track.device_name.clone(),
-                                    if track.muted {
-                                        "已静音".to_string()
-                                    } else {
-                                        format!("{}%", track.gain)
-                                    },
-                                    if track.muted {
-                                        TooltipTone::Danger
-                                    } else {
-                                        TooltipTone::Info
-                                    },
-                                ),
-                                theme,
-                            )
                             .child(fader_bounds_probe(Rc::clone(&fader_bounds)))
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -2482,38 +2708,45 @@ impl DesktopView {
                             .items_center()
                             .gap(px(2.0))
                             .child(
-                                Button::new(format!("app-route-local-{}", track.source_id), "本地")
-                                    .aria_label("切换输出到本地混音")
-                                    .variant(if local_on {
-                                        ButtonVariant::Primary
+                                Button::new(
+                                    format!("app-route-local-{}", track.source_id),
+                                    lang.display_label("本地"),
+                                )
+                                .aria_label(lang.text(Message::LocalMixRouteAction))
+                                .variant(if local_on {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Ghost
+                                })
+                                .size(ButtonSize::Xs)
+                                .full_width(true)
+                                .tooltip(Tooltip::state(
+                                    lang.text(Message::LocalMixRoute),
+                                    if local_on {
+                                        lang.text(Message::Enabled)
                                     } else {
-                                        ButtonVariant::Ghost
-                                    })
-                                    .size(ButtonSize::Xs)
-                                    .full_width(true)
-                                    .tooltip(Tooltip::state(
-                                        "本地混音路由",
-                                        if local_on { "已开启" } else { "已关闭" },
-                                        if local_on {
-                                            TooltipTone::Info
-                                        } else {
-                                            TooltipTone::Neutral
-                                        },
-                                    ))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(t) = this.ui.track_mut(&id_local) {
-                                            t.route.toggle_virtual_mic();
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .render(theme),
+                                        lang.text(Message::Disabled)
+                                    },
+                                    if local_on {
+                                        TooltipTone::Info
+                                    } else {
+                                        TooltipTone::Neutral
+                                    },
+                                ))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(t) = this.ui.track_mut(&id_local) {
+                                        t.route.toggle_virtual_mic();
+                                    }
+                                    cx.notify();
+                                }))
+                                .render(theme),
                             )
                             .child(
                                 Button::new(
                                     format!("app-route-remote-{}", track.source_id),
-                                    "远端",
+                                    lang.display_label("远端"),
                                 )
-                                .aria_label("切换输出到远端设备")
+                                .aria_label(lang.text(Message::RemoteDeviceRouteAction))
                                 .variant(if remote_on {
                                     ButtonVariant::Primary
                                 } else {
@@ -2522,8 +2755,12 @@ impl DesktopView {
                                 .size(ButtonSize::Xs)
                                 .full_width(true)
                                 .tooltip(Tooltip::state(
-                                    "远端设备路由",
-                                    if remote_on { "已开启" } else { "已关闭" },
+                                    lang.text(Message::RemoteDeviceRoute),
+                                    if remote_on {
+                                        lang.text(Message::Enabled)
+                                    } else {
+                                        lang.text(Message::Disabled)
+                                    },
                                     if remote_on {
                                         TooltipTone::Info
                                     } else {
@@ -2540,52 +2777,43 @@ impl DesktopView {
                             ),
                     )
                     .child(
-                        div().w_full().flex().child(
-                            Button::new(
-                                format!("app-mute-{}", track.source_id),
-                                if track.muted { "已静音" } else { "静音" },
-                            )
-                            .aria_label(if track.muted {
-                                "取消静音"
-                            } else {
-                                "静音此软件"
-                            })
-                            .variant(if track.muted {
-                                ButtonVariant::Danger
-                            } else {
-                                ButtonVariant::Secondary
-                            })
-                            .size(ButtonSize::Xs)
-                            .full_width(true)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(t) = this.ui.track_mut(&id_mute) {
-                                    t.muted = !t.muted;
-                                }
-                                cx.notify();
-                            }))
-                            .render(theme),
-                        ),
+                        div()
+                            .w_full()
+                            .p(px(2.0))
+                            .rounded(px(radius::LG))
+                            .bg(theme.segmented_track)
+                            .flex()
+                            .items_center()
+                            .child(
+                                Button::new(
+                                    format!("app-mute-{}", track.source_id),
+                                    if track.muted {
+                                        lang.text(Message::Muted)
+                                    } else {
+                                        lang.text(Message::Mute)
+                                    },
+                                )
+                                .aria_label(if track.muted {
+                                    lang.text(Message::Unmute)
+                                } else {
+                                    lang.text(Message::MuteApp)
+                                })
+                                .variant(if track.muted {
+                                    ButtonVariant::Danger
+                                } else {
+                                    ButtonVariant::Ghost
+                                })
+                                .size(ButtonSize::Xs)
+                                .full_width(true)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(t) = this.ui.track_mut(&id_mute) {
+                                        t.muted = !t.muted;
+                                    }
+                                    cx.notify();
+                                }))
+                                .render(theme),
+                            ),
                     )
-            })
-            // Hover-only Remove button anchored at top-right
-            .when(hovered, |card| {
-                card.child(
-                    div().absolute().top(px(5.0)).right(px(5.0)).child(
-                        Button::icon_only(
-                            format!("app-remove-{}", track.source_id),
-                            Icon::Close,
-                            "移除此软件音源",
-                        )
-                        .variant(ButtonVariant::Secondary)
-                        .size(ButtonSize::Xs)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.audio
-                                .remove_capture_app_by_source_id(&id_remove, &mut this.ui);
-                            cx.notify();
-                        }))
-                        .render(theme),
-                    ),
-                )
             })
     }
 
@@ -2594,6 +2822,7 @@ impl DesktopView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        let lang = self.ui.language;
         let (master_l, master_r) = self.ui.master_levels();
         let master_peak = master_l.max(master_r);
         let active_count = self.ui.active_virtual_mic_track_count();
@@ -2693,7 +2922,7 @@ impl DesktopView {
                                             .text_size(px(typography::XS))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.text_white)
-                                            .child("总输出"),
+                                            .child(lang.text(Message::MasterOutput)),
                                     ),
                             )
                             .child(
@@ -2701,9 +2930,9 @@ impl DesktopView {
                                     .font_family(typography::FONT_MONO)
                                     .text_size(px(typography::MICRO))
                                     .text_color(theme.text_muted)
-                                    .child(format!(
-                                        "{active_count}路·{}k",
-                                        self.ui.master_bus.sample_rate_khz
+                                    .child(lang.master_active_summary(
+                                        active_count,
+                                        self.ui.master_bus.sample_rate_khz,
                                     )),
                             ),
                     )
@@ -2730,29 +2959,15 @@ impl DesktopView {
                                     .focusable()
                                     .tab_stop(true)
                                     .role(Role::Slider)
-                                    .aria_label(format!("拖动调节总输出音量：{master_pct}"))
+                                    .aria_label(
+                                        lang.volume_label(Message::MasterVolume, &master_pct),
+                                    )
                                     .h_full()
                                     .w(px(36.0))
                                     .flex_shrink_0()
                                     .flex()
                                     .justify_center()
                                     .cursor_ns_resize()
-                                    .anchored_tooltip(
-                                        Tooltip::state(
-                                            "主总线增益",
-                                            if self.ui.master_bus.muted {
-                                                "总静音".to_string()
-                                            } else {
-                                                format!("{}%", self.ui.master_bus.gain)
-                                            },
-                                            if self.ui.master_bus.muted {
-                                                TooltipTone::Danger
-                                            } else {
-                                                TooltipTone::Success
-                                            },
-                                        ),
-                                        theme,
-                                    )
                                     .child(fader_bounds_probe(Rc::clone(&fader_bounds)))
                                     .on_mouse_down(
                                         MouseButton::Left,
@@ -2760,6 +2975,7 @@ impl DesktopView {
                                             cx.stop_propagation();
                                             if event.click_count >= 2 {
                                                 this.ui.reset_master_gain();
+                                                this.audio.sync_playback_controls(&this.ui);
                                                 this.active_fader_drag = None;
                                                 cx.notify();
                                                 return;
@@ -2779,6 +2995,7 @@ impl DesktopView {
                                             if let Some(delta) = key_delta_gain(event) {
                                                 cx.stop_propagation();
                                                 this.ui.nudge_master_gain(delta);
+                                                this.audio.sync_playback_controls(&this.ui);
                                                 cx.notify();
                                             }
                                         },
@@ -2823,81 +3040,112 @@ impl DesktopView {
                                     .items_center()
                                     .gap(px(2.0))
                                     .child(
-                                        Button::new("master-route-local", "本地")
-                                            .aria_label("本地输出总控开关")
-                                            .variant(if local_out_on {
-                                                ButtonVariant::Primary
+                                        Button::new(
+                                            "master-route-local",
+                                            lang.display_label("本地"),
+                                        )
+                                        .aria_label(lang.text(Message::LocalMasterSwitch))
+                                        .variant(if local_out_on {
+                                            ButtonVariant::Primary
+                                        } else {
+                                            ButtonVariant::Ghost
+                                        })
+                                        .size(ButtonSize::Xs)
+                                        .full_width(true)
+                                        .tooltip(Tooltip::state(
+                                            lang.text(Message::LocalMaster),
+                                            if local_out_on {
+                                                lang.text(Message::Allowed)
                                             } else {
-                                                ButtonVariant::Ghost
-                                            })
-                                            .size(ButtonSize::Xs)
-                                            .full_width(true)
-                                            .tooltip(Tooltip::state(
-                                                "总输出 · 本地总控",
-                                                if local_out_on { "放行" } else { "已静音" },
-                                                if local_out_on {
-                                                    TooltipTone::Success
-                                                } else {
-                                                    TooltipTone::Warning
-                                                },
-                                            ))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.ui.master_bus.local_enabled =
-                                                    !this.ui.master_bus.local_enabled;
-                                                cx.notify();
-                                            }))
-                                            .render(theme),
+                                                lang.text(Message::Muted)
+                                            },
+                                            if local_out_on {
+                                                TooltipTone::Success
+                                            } else {
+                                                TooltipTone::Warning
+                                            },
+                                        ))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.ui.master_bus.local_enabled =
+                                                !this.ui.master_bus.local_enabled;
+                                            cx.notify();
+                                        }))
+                                        .render(theme),
                                     )
                                     .child(
-                                        Button::new("master-route-remote", "远端")
-                                            .aria_label("远端推流总控开关")
-                                            .variant(if remote_out_on {
-                                                ButtonVariant::Primary
+                                        Button::new(
+                                            "master-route-remote",
+                                            lang.display_label("远端"),
+                                        )
+                                        .aria_label(lang.text(Message::RemoteMasterSwitch))
+                                        .variant(if remote_out_on {
+                                            ButtonVariant::Primary
+                                        } else {
+                                            ButtonVariant::Ghost
+                                        })
+                                        .size(ButtonSize::Xs)
+                                        .full_width(true)
+                                        .tooltip(Tooltip::state(
+                                            lang.text(Message::RemoteMaster),
+                                            if remote_out_on {
+                                                lang.text(Message::StreamingLive)
                                             } else {
-                                                ButtonVariant::Ghost
-                                            })
-                                            .size(ButtonSize::Xs)
-                                            .full_width(true)
-                                            .tooltip(Tooltip::state(
-                                                "总输出 · 远端总控",
-                                                if remote_out_on { "放行" } else { "已静音" },
-                                                if remote_out_on {
-                                                    TooltipTone::Success
-                                                } else {
-                                                    TooltipTone::Warning
-                                                },
-                                            ))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.ui.master_bus.remote_enabled =
-                                                    !this.ui.master_bus.remote_enabled;
-                                                cx.notify();
-                                            }))
-                                            .render(theme),
+                                                lang.text(Message::ReadyToStream)
+                                            },
+                                            if remote_out_on {
+                                                TooltipTone::Success
+                                            } else {
+                                                TooltipTone::Warning
+                                            },
+                                        ))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let next = !this.ui.master_bus.remote_enabled;
+                                            this.audio
+                                                .set_remote_master_enabled(next, &mut this.ui);
+                                            if this.ui.show_capture_source_popover {
+                                                this.ui.show_capture_source_popover = false;
+                                                this.ui.active_sidebar_tab =
+                                                    crate::view_model::SidebarTab::AppSources;
+                                                if this.ui.capturable_apps.is_empty() {
+                                                    this.refresh_capturable_apps_async(cx);
+                                                }
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .render(theme),
                                     ),
                             )
                             .child(
-                                div().w_full().flex().child(
-                                    Button::new(
-                                        "master-mute-btn",
-                                        if self.ui.master_bus.muted {
-                                            "已静音"
+                                div()
+                                    .w_full()
+                                    .p(px(2.0))
+                                    .rounded(px(radius::LG))
+                                    .bg(theme.segmented_track)
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        Button::new(
+                                            "master-mute-btn",
+                                            if self.ui.master_bus.muted {
+                                                lang.text(Message::Muted)
+                                            } else {
+                                                lang.text(Message::Mute)
+                                            },
+                                        )
+                                        .variant(if self.ui.master_bus.muted {
+                                            ButtonVariant::Danger
                                         } else {
-                                            "静音"
-                                        },
-                                    )
-                                    .variant(if self.ui.master_bus.muted {
-                                        ButtonVariant::Danger
-                                    } else {
-                                        ButtonVariant::Secondary
-                                    })
-                                    .size(ButtonSize::Xs)
-                                    .full_width(true)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.ui.master_bus.muted = !this.ui.master_bus.muted;
-                                        cx.notify();
-                                    }))
-                                    .render(theme),
-                                ),
+                                            ButtonVariant::Ghost
+                                        })
+                                        .size(ButtonSize::Xs)
+                                        .full_width(true)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.ui.master_bus.muted = !this.ui.master_bus.muted;
+                                            this.audio.sync_playback_controls(&this.ui);
+                                            cx.notify();
+                                        }))
+                                        .render(theme),
+                                    ),
                             ),
                     ),
             )
@@ -3206,30 +3454,38 @@ fn output_route_item_card(
     name: String,
     sublabel: String,
     icon: Icon,
-    active: bool,
+    selected: bool,
+    enabled: bool,
     disabled: bool,
     active_fg: Rgba,
     active_tint_bg: Rgba,
     theme: Theme,
-    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    on_card_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    on_toggle_enable: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    let card_bg = if active {
+    let toggle_id = format!("{id}-toggle");
+    let card_bg = if enabled {
         theme.emerald_tint_bg
+    } else if selected {
+        theme.surface_selected
     } else {
         theme.surface_raised
     };
-    let icon_bg = if active {
+    let icon_bg = if selected || enabled {
         active_tint_bg
     } else {
         theme.surface_control
     };
-    let icon_color = if active {
+    let icon_color = if selected || enabled {
         active_fg
     } else if disabled {
         theme.text_dim
     } else {
         theme.text_secondary
     };
+    // Clicking the card adds to Selected when unselected, or removes from Selected ONLY when
+    // disabled; while enabled, the user must first turn off the trailing toggle button.
+    let card_clickable = !disabled && (!selected || !enabled);
 
     div()
         .id(id)
@@ -3239,10 +3495,10 @@ fn output_route_item_card(
         .py(px(7.0))
         .rounded(px(radius::LG))
         .bg(card_bg)
-        .when(!disabled, |el| {
+        .when(card_clickable, |el| {
             el.cursor_pointer()
                 .hover(move |style| style.bg(theme.surface_hover))
-                .on_click(on_click)
+                .on_click(on_card_click)
         })
         .flex()
         .items_center()
@@ -3285,29 +3541,52 @@ fn output_route_item_card(
                         .w_full()
                         .truncate()
                         .text_size(px(typography::MICRO))
-                        .text_color(if active { active_fg } else { theme.text_dim })
+                        .text_color(if enabled {
+                            active_fg
+                        } else if selected {
+                            theme.text_secondary
+                        } else {
+                            theme.text_dim
+                        })
                         .child(sublabel),
                 ),
         )
-        // Right: Icon-only Pause / Play status control
+        // Right: Independent enable/disable toggle button (does not remove from Selected)
         .child(
             div()
+                .id(toggle_id)
+                .role(Role::Button)
                 .size(px(24.0))
                 .flex_shrink_0()
                 .rounded(px(radius::FULL))
-                .bg(if active {
+                .bg(if enabled {
                     active_tint_bg
                 } else {
                     theme.surface_control
                 })
-                .when(active, |el| el.shadow(theme.glow(active_fg, 6.0, 0.35)))
+                .when(enabled, |el| el.shadow(theme.glow(active_fg, 6.0, 0.35)))
+                .when(!disabled, |el| {
+                    el.cursor_pointer()
+                        .hover(move |s| {
+                            s.bg(if enabled {
+                                active_tint_bg
+                            } else {
+                                theme.surface_hover
+                            })
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |ev, win, cx| {
+                            cx.stop_propagation();
+                            on_toggle_enable(ev, win, cx);
+                        })
+                })
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(active, |el| {
+                .when(enabled, |el| {
                     el.child(icons::render(Icon::PauseFill, 11.0, active_fg))
                 })
-                .when(!active && !disabled, |el| {
+                .when(!enabled && !disabled, |el| {
                     el.child(icons::render(Icon::PlayFill, 11.0, theme.text_muted))
                 })
                 .when(disabled, |el| {

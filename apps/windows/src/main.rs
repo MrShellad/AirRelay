@@ -6,6 +6,7 @@ mod device_sidebar;
 mod discovery_bridge;
 mod icons;
 mod inspector;
+mod localization;
 mod pairing_bridge;
 mod pairing_modal;
 mod settings;
@@ -31,6 +32,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, QuitMode, Role, Window, WindowBackgroundAppearance, WindowBounds,
     WindowOptions, actions, div, hsla, point, prelude::*, px, size,
 };
+use localization::LanguageChoice;
 use pairing_bridge::PairingBridge;
 use relay_core::{SessionSnapshot, pairing::PairingTarget};
 use relay_protocol::{control::TallyState, discovery::DeviceId};
@@ -203,7 +205,9 @@ impl DesktopView {
             &initial_settings.video.video_decoder_adapter,
         );
         audio.set_encrypted_transport(initial_settings.general.encrypted_transport);
+        let language_choice = LanguageChoice::from_str_lossy(&initial_settings.general.language);
         let mut ui = MediaUiState {
+            active_sidebar_tab: initial_settings.mixer.parsed_sidebar_tab(),
             active_mixer_tab: initial_settings.mixer.parsed_tab(),
             master_bus: view_model::MasterBusState {
                 gain: initial_settings.mixer.master_gain,
@@ -219,6 +223,13 @@ impl DesktopView {
             vmic_enabled: initial_settings.mixer.vmic_enabled,
             vcam_enabled: initial_settings.mixer.vcam_enabled,
             master_output_device_ids: initial_settings.mixer.master_output_device_ids.clone(),
+            enabled_local_output_device_ids: initial_settings
+                .mixer
+                .enabled_local_output_device_ids
+                .iter()
+                .cloned()
+                .collect(),
+            output_routes_filter: initial_settings.mixer.parsed_output_routes_filter(),
             show_video_stage: initial_settings.window.show_video_stage,
             rotation_deg: initial_settings.video.rotation_deg,
             flip_h: initial_settings.video.flip_h,
@@ -248,6 +259,8 @@ impl DesktopView {
                 })
                 .collect(),
             theme_preset: AppThemePreset::from_str_lossy(&initial_settings.general.theme),
+            language_choice,
+            language: language_choice.resolve(),
             font_family: initial_settings.general.font_family.clone(),
             ui_scale_pct: initial_settings.general.ui_scale_pct,
             launch_at_startup,
@@ -367,6 +380,14 @@ impl DesktopView {
         let sidebar_override = initial_settings.window.sidebar_override;
         let inspector_override = initial_settings.window.inspector_override;
 
+        let saved_selected_remote_outputs = initial_settings
+            .mixer
+            .selected_remote_output_device_ids
+            .clone();
+        let saved_enabled_remote_outputs = initial_settings
+            .mixer
+            .enabled_remote_output_device_ids
+            .clone();
         let mut view = Self {
             focus_handle,
             session: SessionSnapshot::default(),
@@ -413,6 +434,23 @@ impl DesktopView {
         }
         view.project_discovery_into_ui();
         view.restore_saved_device_tracks();
+        for dev_id in &saved_selected_remote_outputs {
+            if let Some(addr) = view
+                .devices
+                .iter()
+                .find(|d| &d.id == dev_id)
+                .and_then(|d| d.address.parse().ok())
+            {
+                view.audio.start_sending_to(dev_id, addr, &mut view.ui);
+            }
+        }
+        for dev_id in &saved_enabled_remote_outputs {
+            if view.ui.is_streaming_to(dev_id) {
+                view.ui
+                    .enabled_remote_output_device_ids
+                    .insert(dev_id.clone());
+            }
+        }
         if let Some(saved_id) = saved_selected_device
             && view.devices.iter().any(|dev| dev.id == saved_id)
         {
@@ -517,6 +555,12 @@ impl DesktopView {
             }
         }
         self.ui.active_mixer_tab = prev_tab;
+        if self.ui.master_bus.remote_enabled
+            && !self.ui.enabled_remote_output_device_ids.is_empty()
+            && !self.ui.selected_capture_apps.is_empty()
+        {
+            self.audio.set_remote_master_enabled(true, &mut self.ui);
+        }
     }
 
     fn capture_window_bounds(&mut self, bounds: WindowBounds) {
@@ -624,6 +668,7 @@ impl DesktopView {
                 device_name: self.ui.custom_device_name.trim().to_string(),
                 launch_at_startup: self.ui.launch_at_startup,
                 theme: self.ui.theme_preset.as_str().to_string(),
+                language: self.ui.language_choice.as_str().to_string(),
                 font_family: self.ui.font_family.clone(),
                 service_port: self.ui.preferred_service_port,
                 allow_remote_control: self.ui.allow_remote_control,
@@ -667,6 +712,31 @@ impl DesktopView {
                 selected_device_id: self.selected_device_id.clone(),
                 master_output_device_id: None,
                 master_output_device_ids: self.ui.master_output_device_ids.clone(),
+                enabled_local_output_device_ids: {
+                    let mut ids: Vec<String> = self
+                        .ui
+                        .enabled_local_output_device_ids
+                        .iter()
+                        .cloned()
+                        .collect();
+                    ids.sort();
+                    ids
+                },
+                selected_remote_output_device_ids: self.ui.audio_streaming_target_ids.clone(),
+                enabled_remote_output_device_ids: {
+                    let mut ids: Vec<String> = self
+                        .ui
+                        .enabled_remote_output_device_ids
+                        .iter()
+                        .cloned()
+                        .collect();
+                    ids.sort();
+                    ids
+                },
+                output_routes_filter: MixerSettings::output_routes_filter_as_str(
+                    self.ui.output_routes_filter,
+                ),
+                sidebar_tab: MixerSettings::sidebar_tab_as_str(self.ui.active_sidebar_tab),
                 saved_apps: merged_apps,
                 saved_device_tracks: merged_device_tracks,
             },
@@ -906,7 +976,10 @@ impl DesktopView {
 
     fn dismiss_overlays(&mut self) {
         if self.ui.active_pairing.is_some() {
-            self.pairing.reject_active("已取消配对", &mut self.ui);
+            self.pairing.reject_active(
+                self.ui.language.text(localization::Message::PairCancelled),
+                &mut self.ui,
+            );
         }
         self.ui.device_context_menu = None;
         self.ui.pending_remove_device = None;
@@ -998,6 +1071,7 @@ impl DesktopView {
                     if next_gain > 0 {
                         self.ui.master_bus.muted = false;
                     }
+                    self.audio.sync_playback_controls(&self.ui);
                 }
             }
             return true;
@@ -1101,8 +1175,25 @@ impl Render for DesktopView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    let mut changed = false;
                     if this.ui.show_capture_source_popover {
                         this.set_capture_drawer_open(false, cx);
+                    }
+                    if this.ui.show_add_track_popover {
+                        this.ui.show_add_track_popover = false;
+                        changed = true;
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    if this.ui.show_add_track_popover {
+                        this.ui.show_add_track_popover = false;
+                        cx.notify();
                     }
                 }),
             )
@@ -1141,7 +1232,7 @@ impl Render for DesktopView {
                         view.child(self.render_device_sidebar(theme, cx)).child(
                             ResizableHandle::new(
                                 "resize-sidebar",
-                                "拖动调整左侧来源池宽度（双击重置）",
+                                self.ui.language.text(localization::Message::ResizeSidebar),
                                 ResizableOrientation::Horizontal,
                             )
                             .active(sidebar_dragging)
@@ -1171,7 +1262,9 @@ impl Render for DesktopView {
                         view.child(
                             ResizableHandle::new(
                                 "resize-inspector",
-                                "拖动调整右侧检查器宽度（双击重置）",
+                                self.ui
+                                    .language
+                                    .text(localization::Message::ResizeInspector),
                                 ResizableOrientation::Horizontal,
                             )
                             .active(inspector_dragging)

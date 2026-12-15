@@ -23,7 +23,7 @@ struct PairingSheetView: View {
                 VStack(spacing: 8) {
                     Text("核对配对验证码")
                         .font(.title2.bold())
-                    Text("请确认 \(pairing.resolvedDeviceKind.displayLabel) 设备「\(pairing.peerName)」屏幕上显示了相同的 6 位数字")
+                    Text(localizedUIFormat("请确认 %@ 设备「%@」屏幕上显示了相同的 6 位数字", localizedUIString(pairing.resolvedDeviceKind.displayLabel), pairing.peerName))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -40,7 +40,7 @@ struct PairingSheetView: View {
                     Text(statusHint)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    Text("剩余有效时间：\(pairing.remainingSeconds) 秒")
+                    Text(localizedUIFormat("剩余有效时间：%d 秒", pairing.remainingSeconds))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.tertiary)
                 }
@@ -78,13 +78,13 @@ struct PairingSheetView: View {
     private var statusHint: String {
         switch (pairing.localConfirmed, pairing.remoteConfirmed) {
         case (false, false):
-            return "两端均点击确认后才会建立信任关系"
+            return localizedUIString("两端均点击确认后才会建立信任关系")
         case (true, false):
-            return "本机已确认，等待对端电脑确认..."
+            return localizedUIString("本机已确认，等待对端电脑确认...")
         case (false, true):
-            return "对端电脑已确认，点击下方按钮完成配对"
+            return localizedUIString("对端电脑已确认，点击下方按钮完成配对")
         case (true, true):
-            return "正在完成配对..."
+            return localizedUIString("正在完成配对...")
         }
     }
 }

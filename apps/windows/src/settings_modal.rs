@@ -19,11 +19,40 @@ use crate::{
         switch::Switch,
     },
     icons::{self, Icon},
+    localization::Message,
     theme::{AppThemePreset, Theme, filter_curated_installed_fonts, radius, sp as px, typography},
     view_model::{
         AUDIO_BITRATE_OPTIONS_KBPS, OUTPUT_BUFFER_OPTIONS_MS, SettingsTab, UI_SCALE_OPTIONS_PCT,
     },
 };
+
+fn settings_tab_message(tab: SettingsTab) -> Message {
+    match tab {
+        SettingsTab::General => Message::General,
+        SettingsTab::Appearance => Message::Appearance,
+        SettingsTab::AudioVideo => Message::AudioVideo,
+        SettingsTab::Streaming => Message::Streaming,
+        SettingsTab::Network => Message::Network,
+    }
+}
+
+fn theme_message(preset: AppThemePreset) -> Message {
+    match preset {
+        AppThemePreset::ObsidianDark => Message::ThemeDark,
+        AppThemePreset::MidnightSlate => Message::ThemeMidnight,
+        AppThemePreset::StudioLight => Message::ThemeLight,
+    }
+}
+
+fn bitrate_tier_message(kbps: u16) -> Message {
+    match kbps {
+        64 => Message::Economy,
+        192 => Message::HighQuality,
+        320 => Message::Maximum,
+        0 => Message::Lossless,
+        _ => Message::Standard,
+    }
+}
 
 impl DesktopView {
     /// Opens the Settings modal and lazily scans installed curated fonts off the UI thread
@@ -83,15 +112,13 @@ impl DesktopView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active_tab = self.ui.active_settings_tab;
+        let lang = self.ui.language;
         let (section_title, section_subtitle) = match active_tab {
-            SettingsTab::General => ("常规设置", "设备身份、开机自启与系统托盘行为"),
-            SettingsTab::Appearance => ("外观设置", "界面主题、全局缩放比例与显示字体"),
-            SettingsTab::AudioVideo => (
-                "音视频设置",
-                "本机播放预缓冲、控制端降噪策略与视频硬件解码器",
-            ),
-            SettingsTab::Streaming => ("串流设置", "局域网音频串流码率、Hi-Res 无损与远程控制权限"),
-            SettingsTab::Network => ("网络与端口", "自定义服务监听端口与当前局域网连接状态"),
+            SettingsTab::General => (Message::GeneralTitle, Message::GeneralSubtitle),
+            SettingsTab::Appearance => (Message::AppearanceTitle, Message::AppearanceSubtitle),
+            SettingsTab::AudioVideo => (Message::AudioVideoTitle, Message::AudioVideoSubtitle),
+            SettingsTab::Streaming => (Message::StreamingTitle, Message::StreamingSubtitle),
+            SettingsTab::Network => (Message::NetworkTitle, Message::NetworkSubtitle),
         };
 
         div()
@@ -121,7 +148,7 @@ impl DesktopView {
                     .id("settings-modal-dialog")
                     .occlude()
                     .role(Role::Dialog)
-                    .aria_label("本机常规设置")
+                    .aria_label(lang.text(Message::SettingsDialog))
                     .w(px(680.0))
                     .max_w_full()
                     .h(px(540.0))
@@ -186,7 +213,7 @@ impl DesktopView {
                                                     .text_size(px(typography::SM))
                                                     .font_weight(FontWeight::BOLD)
                                                     .text_color(theme.text_white)
-                                                    .child("本机设置"),
+                                                    .child(lang.text(Message::Settings)),
                                             ),
                                     )
                                     // Vertical nav list
@@ -203,7 +230,7 @@ impl DesktopView {
                                             div()
                                                 .id(format!("settings-nav-{tab:?}"))
                                                 .role(Role::Button)
-                                                .aria_label(tab.label())
+                                                .aria_label(lang.text(settings_tab_message(tab)))
                                                 .focusable()
                                                 .tab_stop(true)
                                                 .w_full()
@@ -250,7 +277,9 @@ impl DesktopView {
                                                         } else {
                                                             theme.text_primary
                                                         })
-                                                        .child(tab.label()),
+                                                        .child(
+                                                            lang.text(settings_tab_message(tab)),
+                                                        ),
                                                 )
                                         }),
                                     )),
@@ -295,20 +324,20 @@ impl DesktopView {
                                                     .text_size(px(typography::BASE))
                                                     .font_weight(FontWeight::BOLD)
                                                     .text_color(theme.text_white)
-                                                    .child(section_title),
+                                                    .child(lang.text(section_title)),
                                             )
                                             .child(
                                                 div()
                                                     .text_size(px(typography::MICRO))
                                                     .text_color(theme.text_muted)
-                                                    .child(section_subtitle),
+                                                    .child(lang.text(section_subtitle)),
                                             ),
                                     )
                                     .child(
                                         Button::icon_only(
                                             "close-settings-modal",
                                             Icon::Close,
-                                            "关闭设置",
+                                            lang.text(Message::CloseSettings),
                                         )
                                         .variant(ButtonVariant::Ghost)
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -379,19 +408,22 @@ impl DesktopView {
                                         div()
                                             .text_size(px(typography::MICRO))
                                             .text_color(theme.text_dim)
-                                            .child("所有设置自动保存至本地配置"),
+                                            .child(lang.text(Message::SettingsAutosaved)),
                                     )
                                     .child(
-                                        Button::new("settings-modal-done", "完成")
-                                            .variant(ButtonVariant::Primary)
-                                            .size(ButtonSize::Sm)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.ui.show_settings_modal = false;
-                                                this.ui.focused_input_id = None;
-                                                this.ui.open_select_id = None;
-                                                cx.notify();
-                                            }))
-                                            .render(theme),
+                                        Button::new(
+                                            "settings-modal-done",
+                                            lang.text(Message::Done),
+                                        )
+                                        .variant(ButtonVariant::Primary)
+                                        .size(ButtonSize::Sm)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.ui.show_settings_modal = false;
+                                            this.ui.focused_input_id = None;
+                                            this.ui.open_select_id = None;
+                                            cx.notify();
+                                        }))
+                                        .render(theme),
                                     ),
                             ),
                     ),
@@ -399,6 +431,7 @@ impl DesktopView {
     }
 
     fn render_general_settings(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let lang = self.ui.language;
         let name_focused = self.ui.focused_input_id.as_deref() == Some("settings-device-name");
         let system_name = crate::discovery_bridge::detect_host_name();
 
@@ -407,6 +440,57 @@ impl DesktopView {
             .flex()
             .flex_col()
             .gap_3()
+            // Language selection
+            .child(
+                div()
+                    .w_full()
+                    .p_3()
+                    .rounded(px(radius::XL))
+                    .bg(theme.surface_raised)
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(typography::XS))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text_white)
+                                    .child(lang.text(Message::Language)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(typography::MICRO))
+                                    .text_color(theme.text_dim)
+                                    .child(lang.text(Message::LanguageHint)),
+                            ),
+                    )
+                    .child(
+                        ButtonGroup::new("settings-language-group", lang.text(Message::Language))
+                            .items(crate::localization::LanguageChoice::ALL.into_iter().map(
+                                |choice| {
+                                    ButtonGroupItem::new(
+                                        format!("language-{}", choice.as_str()),
+                                        choice.label(lang),
+                                    )
+                                    .active(self.ui.language_choice == choice)
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.ui.language_choice = choice;
+                                            this.ui.language = choice.resolve();
+                                            this.ui.settings_notice = None;
+                                            cx.notify();
+                                        },
+                                    ))
+                                },
+                            ))
+                            .render(theme),
+                    ),
+            )
             // Device name
             .child(
                 div()
@@ -427,34 +511,38 @@ impl DesktopView {
                                     .text_size(px(typography::XS))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text_white)
-                                    .child("本机设备名称"),
+                                    .child(lang.text(Message::DeviceName)),
                             )
                             .child(
                                 div()
                                     .text_size(px(typography::MICRO))
                                     .text_color(theme.text_dim)
-                                    .child("修改后下次启动生效"),
+                                    .child(lang.text(Message::NameRestartHint)),
                             ),
                     )
                     .child(
                         Input::new("settings-device-name", self.ui.custom_device_name.clone())
-                            .placeholder(format!("默认使用系统名称：{system_name}"))
+                            .language(lang)
+                            .placeholder(format!(
+                                "{}{system_name}",
+                                lang.text(Message::DefaultSystemName)
+                            ))
                             .focused(name_focused)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.ui.focused_input_id = Some("settings-device-name".into());
                                 cx.notify();
                             }))
-                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                                 if apply_key_to_text(&mut this.ui.custom_device_name, event) {
                                     this.ui.settings_notice =
-                                        Some("设备名称已保存，重启后将按新名称在局域网广播".into());
+                                        Some(lang.text(Message::NameSavedNotice).into());
                                     cx.notify();
                                 }
                             }))
-                            .on_clear(cx.listener(|this, _, _, cx| {
+                            .on_clear(cx.listener(move |this, _, _, cx| {
                                 this.ui.custom_device_name.clear();
                                 this.ui.settings_notice =
-                                    Some("已恢复默认系统名称，重启后生效".into());
+                                    Some(lang.text(Message::NameResetNotice).into());
                                 cx.notify();
                             }))
                             .render(theme),
@@ -483,32 +571,33 @@ impl DesktopView {
                                     .text_size(px(typography::XS))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text_white)
-                                    .child("开机自动启动"),
+                                    .child(lang.text(Message::LaunchAtStartup)),
                             )
                             .child(
                                 div()
                                     .text_size(px(typography::MICRO))
                                     .text_color(theme.text_muted)
-                                    .child("登录 Windows 时自动在后台拉起 AirRelay"),
+                                    .child(lang.text(Message::LaunchAtStartupHint)),
                             ),
                     )
                     .child(
                         Switch::new(
                             "settings-launch-startup",
-                            "开机自动启动",
+                            lang.text(Message::LaunchAtStartup),
                             self.ui.launch_at_startup,
                         )
                         .show_state_text(true)
+                        .language(lang)
                         .active_color(theme.blue_600)
-                        .on_toggle(cx.listener(|this, _, _, cx| {
+                        .on_toggle(cx.listener(move |this, _, _, cx| {
                             let next = !this.ui.launch_at_startup;
                             match relay_windows::set_launch_at_startup(next) {
                                 Ok(()) => {
                                     this.ui.launch_at_startup = next;
                                     this.ui.settings_notice = Some(if next {
-                                        "已开启 Windows 开机自动启动".into()
+                                        lang.text(Message::StartupEnabledNotice).into()
                                     } else {
-                                        "已关闭 Windows 开机自动启动".into()
+                                        lang.text(Message::StartupDisabledNotice).into()
                                     });
                                 }
                                 Err(err) => {
@@ -543,22 +632,23 @@ impl DesktopView {
                                     .text_size(px(typography::XS))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text_white)
-                                    .child("关闭窗口时隐藏到系统托盘"),
+                                    .child(lang.text(Message::CloseToTray)),
                             )
                             .child(
                                 div()
                                     .text_size(px(typography::MICRO))
                                     .text_color(theme.text_muted)
-                                    .child("点击关闭按钮后在后台保持推流，右键托盘图标可彻底退出"),
+                                    .child(lang.text(Message::CloseToTrayHint)),
                             ),
                     )
                     .child(
                         Switch::new(
                             "settings-close-to-tray",
-                            "关闭窗口时隐藏到系统托盘",
+                            lang.text(Message::CloseToTray),
                             self.ui.close_to_tray,
                         )
                         .show_state_text(true)
+                        .language(lang)
                         .active_color(theme.blue_600)
                         .on_toggle(cx.listener(|this, _, _, cx| {
                             this.ui.close_to_tray = !this.ui.close_to_tray;
@@ -570,22 +660,29 @@ impl DesktopView {
     }
 
     fn render_appearance_settings(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let lang = self.ui.language;
         let font_select_id = "settings-font-select";
         let font_select_open = self.ui.open_select_id.as_deref() == Some(font_select_id);
 
         let font_trigger_label = if let Some(list) = self.ui.available_fonts.as_ref() {
             list.iter()
                 .find(|opt| opt.family_name.eq_ignore_ascii_case(&self.ui.font_family))
-                .map(|opt| opt.display_name.clone())
+                .map(|opt| {
+                    if opt.family_name.is_empty() {
+                        lang.text(Message::SystemDefaultFont).into()
+                    } else {
+                        opt.display_name.clone()
+                    }
+                })
                 .unwrap_or_else(|| {
                     if self.ui.font_family.is_empty() {
-                        "系统默认 (Segoe UI)".into()
+                        lang.text(Message::SystemDefaultFont).into()
                     } else {
                         self.ui.font_family.clone()
                     }
                 })
         } else if self.ui.font_family.is_empty() {
-            "正在读取已安装字体...".into()
+            lang.text(Message::LoadingFonts).into()
         } else {
             self.ui.font_family.clone()
         };
@@ -601,7 +698,11 @@ impl DesktopView {
                 let selected = opt.family_name.eq_ignore_ascii_case(&self.ui.font_family);
                 SelectOption::new(
                     format!("font-opt-{}", opt.display_name),
-                    opt.display_name.clone(),
+                    if opt.family_name.is_empty() {
+                        lang.text(Message::SystemDefaultFont).into()
+                    } else {
+                        opt.display_name.clone()
+                    },
                 )
                 .selected(selected)
                 .on_select(cx.listener(move |this, _, _, cx| {
@@ -638,21 +739,21 @@ impl DesktopView {
                                     .text_size(px(typography::XS))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text_white)
-                                    .child("界面主题"),
+                                    .child(lang.text(Message::Theme)),
                             )
                             .child(
                                 div()
                                     .text_size(px(typography::MICRO))
                                     .text_color(theme.cyan_400)
-                                    .child(self.ui.theme_preset.label()),
+                                    .child(lang.text(theme_message(self.ui.theme_preset))),
                             ),
                     )
                     .child(
-                        ButtonGroup::new("settings-theme-group", "界面主题")
+                        ButtonGroup::new("settings-theme-group", lang.text(Message::Theme))
                             .items(AppThemePreset::ALL.into_iter().map(|preset| {
                                 ButtonGroupItem::new(
                                     format!("theme-preset-{preset:?}"),
-                                    preset.label(),
+                                    lang.text(theme_message(preset)),
                                 )
                                 .active(self.ui.theme_preset == preset)
                                 .on_click(cx.listener(
@@ -686,7 +787,7 @@ impl DesktopView {
                                     .text_size(px(typography::XS))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text_white)
-                                    .child("界面缩放比例"),
+                                    .child(lang.text(Message::UiScale)),
                             )
                             .child(
                                 div()
@@ -697,7 +798,7 @@ impl DesktopView {
                             ),
                     )
                     .child(
-                        ButtonGroup::new("settings-ui-scale-group", "界面缩放比例")
+                        ButtonGroup::new("settings-ui-scale-group", lang.text(Message::UiScale))
                             .items(UI_SCALE_OPTIONS_PCT.into_iter().map(|(pct, label)| {
                                 ButtonGroupItem::new(format!("ui-scale-{pct}"), label)
                                     .active(self.ui.ui_scale_pct == pct)
@@ -730,13 +831,13 @@ impl DesktopView {
                                     .text_size(px(typography::XS))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text_white)
-                                    .child("界面字体"),
+                                    .child(lang.text(Message::Font)),
                             )
                             .child(
                                 div()
                                     .text_size(px(typography::MICRO))
                                     .text_color(theme.text_dim)
-                                    .child("仅展示本机已安装的常用优化字体"),
+                                    .child(lang.text(Message::FontHint)),
                             ),
                     )
                     .child(
@@ -754,6 +855,7 @@ impl DesktopView {
     }
 
     fn render_audio_video_settings(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let lang = self.ui.language;
         div()
             .w_full()
             .flex()
@@ -779,7 +881,7 @@ impl DesktopView {
                                     .text_size(px(typography::XS))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text_white)
-                                    .child("本机播放预缓冲延迟"),
+                                    .child(lang.text(Message::OutputBuffer)),
                             )
                             .child(
                                 div()
@@ -790,16 +892,19 @@ impl DesktopView {
                             ),
                     )
                     .child(
-                        ButtonGroup::new("settings-output-buffer", "本机播放预缓冲延迟")
-                            .items(OUTPUT_BUFFER_OPTIONS_MS.into_iter().map(|(ms, label)| {
-                                ButtonGroupItem::new(format!("settings-buf-{ms}"), label)
-                                    .active(self.ui.master_bus.output_buffer_ms == ms)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.ui.master_bus.output_buffer_ms = ms;
-                                        cx.notify();
-                                    }))
-                            }))
-                            .render(theme),
+                        ButtonGroup::new(
+                            "settings-output-buffer",
+                            lang.text(Message::OutputBuffer),
+                        )
+                        .items(OUTPUT_BUFFER_OPTIONS_MS.into_iter().map(|(ms, label)| {
+                            ButtonGroupItem::new(format!("settings-buf-{ms}"), label)
+                                .active(self.ui.master_bus.output_buffer_ms == ms)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.ui.master_bus.output_buffer_ms = ms;
+                                    cx.notify();
+                                }))
+                        }))
+                        .render(theme),
                     ),
             )
             // Controller-side forced denoise override (default OFF: denoise executes on controlled sender peer)
@@ -824,29 +929,30 @@ impl DesktopView {
                                     .text_size(px(typography::XS))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text_white)
-                                    .child("控制端强制启用本地降噪"),
+                                    .child(lang.text(Message::ForceDenoise)),
                             )
                             .child(
                                 div()
                                     .text_size(px(typography::MICRO))
                                     .text_color(theme.text_muted)
-                                    .child("默认仅在推流被控端执行降噪，控制端只作远程开关以降低负载；开启后可在本机强制执行降噪"),
+                                    .child(lang.text(Message::ForceDenoiseHint)),
                             ),
                     )
                     .child(
                         Switch::new(
                             "settings-force-controller-denoise",
-                            "控制端强制启用本地降噪",
+                            lang.text(Message::ForceDenoise),
                             self.ui.force_controller_denoise,
                         )
+                        .language(lang)
                         .show_state_text(true)
                         .on_toggle(cx.listener(|this, _, _, cx| {
                             this.ui.force_controller_denoise = !this.ui.force_controller_denoise;
                             this.audio.sync_playback_controls(&this.ui);
                             this.ui.settings_notice = Some(if this.ui.force_controller_denoise {
-                                "已开启控制端强制本地降噪".into()
+                                this.ui.language.text(Message::ForceDenoiseOn).into()
                             } else {
-                                "已恢复默认：降噪仅在推流被控端执行".into()
+                                this.ui.language.text(Message::ForceDenoiseOff).into()
                             });
                             cx.notify();
                         }))
@@ -863,11 +969,11 @@ impl DesktopView {
                     .find(|a| a.id == self.ui.video_decoder_adapter)
                     .map(|a| a.name.clone())
                     .unwrap_or_else(|| match self.ui.video_decoder_adapter.as_str() {
-                        "software" => "仅 CPU 软解（MediaFoundation SW）".into(),
-                        _ => "自动选择（优先 GPU 硬解）".into(),
+                        "software" => lang.text(Message::SoftwareDecoder).into(),
+                        _ => lang.text(Message::AutoDecoder).into(),
                     });
                 let active_backend = if self.ui.video_telemetry.decoder_backend.is_empty() {
-                    "就绪".to_string()
+                    lang.text(Message::Ready).to_string()
                 } else {
                     self.ui.video_telemetry.decoder_backend.clone()
                 };
@@ -885,8 +991,10 @@ impl DesktopView {
                                 this.ui.open_select_id = None;
                                 let paired = this.ui.paired_device_ids.clone();
                                 this.video.restart_with_adapter(&id_clone, &paired);
-                                this.ui.settings_notice =
-                                    Some(format!("已切换视频解码器：{name_clone}"));
+                                this.ui.settings_notice = Some(format!(
+                                    "{}{name_clone}",
+                                    this.ui.language.text(Message::DecoderChangedPrefix)
+                                ));
                                 cx.notify();
                             }))
                     })
@@ -911,7 +1019,7 @@ impl DesktopView {
                                     .text_size(px(typography::XS))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text_white)
-                                    .child("视频硬件解码器 (1080p / 4K 加速)"),
+                                    .child(lang.text(Message::VideoDecoder)),
                             )
                             .child(
                                 div()
@@ -926,7 +1034,7 @@ impl DesktopView {
                         div()
                             .text_size(px(typography::MICRO))
                             .text_color(theme.text_muted)
-                            .child("双显卡主机可指定核显（QuickSync）或独显（NVDEC/AMF）承担 H.264 硬解，切换即时生效"),
+                            .child(lang.text(Message::VideoDecoderHint)),
                     )
                     .child(
                         Select::new(select_id, trigger_label)
@@ -942,13 +1050,10 @@ impl DesktopView {
     }
 
     fn render_streaming_settings(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let lang = self.ui.language;
         let kbps = self.ui.master_bus.stream_bitrate_kbps;
         let is_hires = kbps == relay_protocol::media::HIRES_PCM24_BITRATE_KBPS;
-        let tier = AUDIO_BITRATE_OPTIONS_KBPS
-            .iter()
-            .find(|(k, _, _)| *k == kbps)
-            .map(|(_, _, t)| *t)
-            .unwrap_or("标准");
+        let tier = lang.text(bitrate_tier_message(kbps));
 
         div()
             .w_full()
@@ -975,7 +1080,7 @@ impl DesktopView {
                                     .text_size(px(typography::XS))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text_white)
-                                    .child("局域网串流码率品质 (Opus)"),
+                                    .child(lang.text(Message::Bitrate)),
                             )
                             .child(
                                 div()
@@ -989,22 +1094,30 @@ impl DesktopView {
                                     .child(if is_hires {
                                         "Hi-Res 24-bit PCM · 2.30 Mbps".to_string()
                                     } else if kbps == 0 {
-                                        "无损 PCM · 1.54 Mbps".to_string()
+                                        lang.text(Message::LosslessPcm).to_string()
                                     } else {
                                         format!("{kbps} kbps · {tier}")
                                     }),
                             ),
                     )
                     .child(
-                        ButtonGroup::new("settings-stream-bitrate", "局域网串流码率品质")
-                            .items(AUDIO_BITRATE_OPTIONS_KBPS.into_iter().map(
-                                |(val, label, desc)| {
+                        ButtonGroup::new(
+                            "settings-stream-bitrate",
+                            lang.text(Message::BitrateControl),
+                        )
+                        .items(
+                            AUDIO_BITRATE_OPTIONS_KBPS
+                                .into_iter()
+                                .map(|(val, label, _desc)| {
                                     ButtonGroupItem::new(
                                         format!("settings-bitrate-{val}"),
                                         if val == 0 {
-                                            "无损".to_string()
+                                            lang.text(Message::Lossless).to_string()
                                         } else {
-                                            format!("{label}·{desc}")
+                                            format!(
+                                                "{label}·{}",
+                                                lang.text(bitrate_tier_message(val))
+                                            )
                                         },
                                     )
                                     .active(kbps == val)
@@ -1012,19 +1125,27 @@ impl DesktopView {
                                         move |this, _, _, cx| {
                                             this.ui.master_bus.stream_bitrate_kbps = val;
                                             this.ui.settings_notice = Some(if val == 0 {
-                                                "已实时切换为无损 PCM（48 kHz 16-bit，不断流）"
+                                                this.ui
+                                                    .language
+                                                    .text(Message::BitrateLosslessNotice)
                                                     .into()
                                             } else {
                                                 format!(
-                                                    "已实时切换串流码率为 Opus {val} kbps（不断流）"
+                                                    "{}{val}{}",
+                                                    this.ui
+                                                        .language
+                                                        .text(Message::BitrateChangedPrefix),
+                                                    this.ui
+                                                        .language
+                                                        .text(Message::BitrateChangedSuffix)
                                                 )
                                             });
                                             cx.notify();
                                         },
                                     ))
-                                },
-                            ))
-                            .render(theme),
+                                }),
+                        )
+                        .render(theme),
                     ),
             )
             // Separate extra Hi-Res 24-bit lossless PCM tier with Hi-Res SVG badge
@@ -1085,7 +1206,7 @@ impl DesktopView {
                                                     .text_size(px(typography::XS))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(theme.text_white)
-                                                    .child("Hi-Res 24-bit 无损母带"),
+                                                    .child(lang.text(Message::HiResTitle)),
                                             )
                                             .child(
                                                 div()
@@ -1103,16 +1224,14 @@ impl DesktopView {
                                         div()
                                             .text_size(px(typography::MICRO))
                                             .text_color(theme.text_muted)
-                                            .child(
-                                                "48 kHz · 24-bit 立体声直传（2.5 ms 超短帧，建议千兆有线或 5 GHz Wi-Fi）",
-                                            ),
+                                            .child(lang.text(Message::HiResHint)),
                                     ),
                             ),
                     )
                     .child(
                         Switch::new(
                             "settings-hires-pcm24-switch",
-                            "启用 Hi-Res 24-bit 无损",
+                            lang.text(Message::HiResEnable),
                             is_hires,
                         )
                         .active_color(theme.amber_400)
@@ -1122,15 +1241,12 @@ impl DesktopView {
                             if next_hires {
                                 this.ui.master_bus.stream_bitrate_kbps =
                                     relay_protocol::media::HIRES_PCM24_BITRATE_KBPS;
-                                this.ui.settings_notice = Some(
-                                    "已实时切换为 Hi-Res 24-bit 无损 PCM（48 kHz / 2.30 Mbps，不断流）"
-                                        .into(),
-                                );
+                                this.ui.settings_notice =
+                                    Some(this.ui.language.text(Message::HiResOnNotice).into());
                             } else {
                                 this.ui.master_bus.stream_bitrate_kbps = 0;
-                                this.ui.settings_notice = Some(
-                                    "已切回标准无损 PCM（48 kHz 16-bit / 1.54 Mbps）".into(),
-                                );
+                                this.ui.settings_notice =
+                                    Some(this.ui.language.text(Message::HiResOffNotice).into());
                             }
                             cx.notify();
                         }))
@@ -1160,21 +1276,22 @@ impl DesktopView {
                                     .text_size(px(typography::XS))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text_white)
-                                    .child("允许已配对设备远程控制"),
+                                    .child(lang.text(Message::RemoteControl)),
                             )
                             .child(
                                 div()
                                     .text_size(px(typography::MICRO))
                                     .text_color(theme.text_muted)
-                                    .child("允许远端一键将本机切换为临时喇叭或拉取本机音源"),
+                                    .child(lang.text(Message::RemoteControlHint)),
                             ),
                     )
                     .child(
                         Switch::new(
                             "settings-allow-remote",
-                            "允许已配对设备远程控制",
+                            lang.text(Message::RemoteControl),
                             self.ui.allow_remote_control,
                         )
+                        .language(lang)
                         .show_state_text(true)
                         .active_color(theme.blue_600)
                         .on_toggle(cx.listener(|this, _, _, cx| {
@@ -1187,13 +1304,14 @@ impl DesktopView {
     }
 
     fn render_network_settings(&self, theme: Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let lang = self.ui.language;
         let port_focused = self.ui.focused_input_id.as_deref() == Some("settings-service-port");
         let transport_label = detect_local_transport_hint().badge_label();
         let ip_text = self
             .ui
             .local_ip_text
             .clone()
-            .unwrap_or_else(|| "未检测到局域网 IP".into());
+            .unwrap_or_else(|| lang.text(Message::NoLanIp).into());
 
         div()
             .w_full()
@@ -1220,14 +1338,14 @@ impl DesktopView {
                                     .text_size(px(typography::XS))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text_white)
-                                    .child("服务监听端口 (TCP / UDP)"),
+                                    .child(lang.text(Message::ServicePort)),
                             )
                             .child(
                                 div()
                                     .font_family(typography::FONT_MONO)
                                     .text_size(px(typography::MICRO))
                                     .text_color(theme.text_dim)
-                                    .child("默认 8899 · 范围 1024-65535"),
+                                    .child(lang.text(Message::ServicePortHint)),
                             ),
                     )
                     .child(
@@ -1241,6 +1359,7 @@ impl DesktopView {
                                         "settings-service-port",
                                         self.ui.port_draft_input.clone(),
                                     )
+                                    .language(lang)
                                     .placeholder("8899")
                                     .focused(port_focused)
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1264,15 +1383,16 @@ impl DesktopView {
                                                 .to_string();
                                         this.ui.preferred_service_port =
                                             relay_protocol::discovery::DEFAULT_SERVICE_PORT;
-                                        this.ui.settings_notice =
-                                            Some("已恢复默认端口 8899，重启后生效".into());
+                                        this.ui.settings_notice = Some(
+                                            this.ui.language.text(Message::PortResetNotice).into(),
+                                        );
                                         cx.notify();
                                     }))
                                     .render(theme),
                                 ),
                             )
                             .child(
-                                Button::new("apply-service-port", "应用端口")
+                                Button::new("apply-service-port", lang.text(Message::ApplyPort))
                                     .variant(ButtonVariant::Tinted)
                                     .size(ButtonSize::Sm)
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1280,12 +1400,16 @@ impl DesktopView {
                                             Ok(port) if port >= 1024 => {
                                                 this.ui.preferred_service_port = port;
                                                 this.ui.settings_notice = Some(format!(
-                                                    "已保存监听端口 {port}，重启应用后生效"
+                                                    "{}{port}{}",
+                                                    this.ui.language.text(Message::PortSavedPrefix),
+                                                    this.ui.language.text(Message::PortSavedSuffix)
                                                 ));
                                             }
                                             _ => {
                                                 this.ui.settings_notice = Some(
-                                                    "端口号无效，请输入 1024 到 65535 之间的数字"
+                                                    this.ui
+                                                        .language
+                                                        .text(Message::InvalidPort)
                                                         .into(),
                                                 );
                                             }
@@ -1309,9 +1433,10 @@ impl DesktopView {
                     .child(
                         Switch::new(
                             "settings-encrypted-transport",
-                            "局域网加密传输 (QUIC TLS 1.3)",
+                            lang.text(Message::EncryptedTransport),
                             self.ui.encrypted_transport,
                         )
+                        .language(lang)
                         .show_state_text(true)
                         .active_color(theme.blue_600)
                         .on_toggle(cx.listener(|this, _, _, cx| {
@@ -1319,9 +1444,9 @@ impl DesktopView {
                             this.audio
                                 .set_encrypted_transport(this.ui.encrypted_transport);
                             this.ui.settings_notice = Some(if this.ui.encrypted_transport {
-                                "已开启局域网加密传输（对外推流使用 QUIC TLS 1.3）".into()
+                                this.ui.language.text(Message::EncryptionOnNotice).into()
                             } else {
-                                "已切换为局域网免加密直连（低延迟 UDP，秒连）".into()
+                                this.ui.language.text(Message::EncryptionOffNotice).into()
                             });
                             cx.notify();
                         }))
@@ -1331,9 +1456,7 @@ impl DesktopView {
                         div()
                             .text_size(px(typography::MICRO))
                             .text_color(theme.text_muted)
-                            .child(
-                                "默认关闭以使用免加密低延迟局域网 UDP 直连；开启后本机对外推流走 QUIC TLS 1.3 加密。接收端同时兼容加密与直连。",
-                            ),
+                            .child(lang.text(Message::EncryptionHint)),
                     ),
             )
             // Current network status summary
@@ -1351,16 +1474,20 @@ impl DesktopView {
                             .text_size(px(typography::XS))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text_white)
-                            .child("当前本机网络状态"),
+                            .child(lang.text(Message::NetworkStatus)),
                     )
-                    .child(network_kv_row("本机连接方式", transport_label, theme))
                     .child(network_kv_row(
-                        "当前局域网地址",
+                        lang.text(Message::ConnectionType),
+                        transport_label,
+                        theme,
+                    ))
+                    .child(network_kv_row(
+                        lang.text(Message::LanAddress),
                         &format!("{ip_text}:{}", self.ui.local_port),
                         theme,
                     ))
                     .child(network_kv_row(
-                        "本机设备 ID",
+                        lang.text(Message::DeviceId),
                         self.audio.local_device_id(),
                         theme,
                     )),

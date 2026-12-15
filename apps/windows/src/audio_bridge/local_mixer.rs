@@ -16,7 +16,7 @@ impl MasterMixControl {
             limiter_enabled: AtomicBool::new(true),
             vmic_enabled: AtomicBool::new(true),
             local_enabled: AtomicBool::new(true),
-            remote_enabled: AtomicBool::new(true),
+            remote_enabled: AtomicBool::new(false),
         };
         ctrl.sync(ui);
         ctrl

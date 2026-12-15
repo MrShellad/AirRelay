@@ -15,6 +15,7 @@ use crate::{
         tooltip::{Tooltip, TooltipTone},
     },
     icons::{self, Icon},
+    localization::Message,
     theme::{Theme, layout, radius, sp as px, typography},
     view_model::LayoutBreakpoint,
 };
@@ -44,6 +45,7 @@ impl DesktopView {
     ) -> impl IntoElement {
         let is_maximized = self.window_maximized;
         let hovered_ctrl = self.hovered_window_control;
+        let lang = self.ui.language;
 
         let brand_cluster = div()
             .h_full()
@@ -92,9 +94,9 @@ impl DesktopView {
                     theme.emerald_400
                 };
                 let text = if is_program {
-                    "ON AIR · 远端混音中"
+                    lang.text(Message::TallyOn)
                 } else {
-                    "PREVIEW · 远端预览中"
+                    lang.text(Message::TallyPreview)
                 };
                 bar.child(
                     div()
@@ -144,7 +146,7 @@ impl DesktopView {
                                 Button::icon_only(
                                     "add-device-button",
                                     Icon::PlugsConnected,
-                                    "添加与连接设备",
+                                    lang.text(Message::AddConnectDevices),
                                 )
                                 .variant(if self.ui.show_add_device_popover {
                                     ButtonVariant::Selected
@@ -152,11 +154,11 @@ impl DesktopView {
                                     ButtonVariant::Tinted
                                 })
                                 .tooltip(Tooltip::state(
-                                    "添加与连接设备",
+                                    lang.text(Message::AddConnectDevices),
                                     if self.ui.is_scanning {
-                                        "扫描中"
+                                        lang.text(Message::Scanning)
                                     } else {
-                                        "发现 / 扫码 / 手动"
+                                        lang.text(Message::DiscoverScanManual)
                                     },
                                     if self.ui.is_scanning {
                                         TooltipTone::Info
@@ -177,7 +179,8 @@ impl DesktopView {
                             .when(self.ui.show_add_device_popover, |anchor| {
                                 anchor.child(
                                     Popover::new("add-device-popover")
-                                        .title("添加与连接设备")
+                                        .language(lang)
+                                        .title(lang.text(Message::AddConnectDevices))
                                         .placement(PopoverPlacement::BottomEnd)
                                         .width(560.0)
                                         .on_close(cx.listener(|this, _, _, cx| {
@@ -198,9 +201,9 @@ impl DesktopView {
                                 Icon::PushPin
                             },
                             if self.ui.is_pinned {
-                                "取消窗口置顶"
+                                lang.text(Message::UnpinWindow)
                             } else {
-                                "置顶窗口"
+                                lang.text(Message::PinWindow)
                             },
                         )
                         .variant(if self.ui.is_pinned {
@@ -209,11 +212,11 @@ impl DesktopView {
                             ButtonVariant::Ghost
                         })
                         .tooltip(Tooltip::state(
-                            "窗口置顶",
+                            lang.text(Message::WindowPin),
                             if self.ui.is_pinned {
-                                "已置顶"
+                                lang.text(Message::Pinned)
                             } else {
-                                "未置顶"
+                                lang.text(Message::Unpinned)
                             },
                             if self.ui.is_pinned {
                                 TooltipTone::Info
@@ -232,9 +235,9 @@ impl DesktopView {
                             Button::new(
                                 "inspector-button",
                                 if inspector_visible {
-                                    "收起参数"
+                                    lang.text(Message::HideParameters)
                                 } else {
-                                    "参数"
+                                    lang.text(Message::Parameters)
                                 },
                             )
                             .variant(if inspector_visible {
@@ -255,35 +258,39 @@ impl DesktopView {
                         )
                     })
                     .child(
-                        Button::icon_only("open-settings-btn", Icon::Gear, "打开本机设置")
-                            .variant(if self.ui.show_settings_modal {
-                                ButtonVariant::Selected
+                        Button::icon_only(
+                            "open-settings-btn",
+                            Icon::Gear,
+                            lang.text(Message::OpenSettings),
+                        )
+                        .variant(if self.ui.show_settings_modal {
+                            ButtonVariant::Selected
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .tooltip(Tooltip::state(
+                            lang.text(Message::Settings),
+                            if self.ui.show_settings_modal {
+                                lang.text(Message::SettingsOpen)
                             } else {
-                                ButtonVariant::Ghost
-                            })
-                            .tooltip(Tooltip::state(
-                                "本机设置",
-                                if self.ui.show_settings_modal {
-                                    "已打开"
-                                } else {
-                                    "外观与音频"
-                                },
-                                if self.ui.show_settings_modal {
-                                    TooltipTone::Info
-                                } else {
-                                    TooltipTone::Neutral
-                                },
-                            ))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let next = !this.ui.show_settings_modal;
-                                this.dismiss_overlays();
-                                if next {
-                                    this.open_settings_modal(None, cx);
-                                } else {
-                                    cx.notify();
-                                }
-                            }))
-                            .render(theme),
+                                lang.text(Message::AppearanceAudio)
+                            },
+                            if self.ui.show_settings_modal {
+                                TooltipTone::Info
+                            } else {
+                                TooltipTone::Neutral
+                            },
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let next = !this.ui.show_settings_modal;
+                            this.dismiss_overlays();
+                            if next {
+                                this.open_settings_modal(None, cx);
+                            } else {
+                                cx.notify();
+                            }
+                        }))
+                        .render(theme),
                     )
                     .child(
                         div()
@@ -294,7 +301,7 @@ impl DesktopView {
                             .gap_1()
                             .child(window_control_button(
                                 "minimize-window",
-                                "最小化窗口",
+                                lang.text(Message::MinimizeWindow),
                                 Icon::Minimize,
                                 Icon::MinimizeBold,
                                 14.0,
@@ -309,9 +316,9 @@ impl DesktopView {
                             .child(window_control_button(
                                 "maximize-window",
                                 if is_maximized {
-                                    "还原窗口"
+                                    lang.text(Message::RestoreWindow)
                                 } else {
-                                    "最大化窗口"
+                                    lang.text(Message::MaximizeWindow)
                                 },
                                 if is_maximized {
                                     Icon::Restore
@@ -334,7 +341,7 @@ impl DesktopView {
                             ))
                             .child(window_control_button(
                                 "close-window",
-                                "关闭窗口",
+                                lang.text(Message::CloseWindow),
                                 Icon::Close,
                                 Icon::CloseBold,
                                 14.0,

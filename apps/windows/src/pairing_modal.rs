@@ -9,6 +9,7 @@ use crate::{
     DesktopView,
     components::button::{Button, ButtonSize, ButtonVariant},
     icons::{self, Icon},
+    localization::Message,
     theme::{Theme, radius, sp as px, typography},
     view_model::ActivePairingView,
 };
@@ -20,9 +21,13 @@ impl DesktopView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let lang = self.ui.language;
         let aria_label = format!(
-            "与 {} 配对，请确认对方屏幕上显示数字 {}",
-            pairing.device_name, pairing.grouped_code
+            "{}{}{}{}",
+            lang.text(Message::PairAriaPrefix),
+            pairing.device_name,
+            lang.text(Message::PairAriaMiddle),
+            pairing.grouped_code
         );
         let (left_digits, right_digits) = pairing
             .grouped_code
@@ -85,7 +90,12 @@ impl DesktopView {
                                     .text_color(theme.text_white)
                                     .text_center()
                                     .truncate()
-                                    .child(format!("与 “{}” 配对？", pairing.device_name)),
+                                    .child(format!(
+                                        "{}{}{}",
+                                        lang.text(Message::PairQuestionPrefix),
+                                        pairing.device_name,
+                                        lang.text(Message::PairQuestionSuffix)
+                                    )),
                             )
                             .child(
                                 div()
@@ -93,9 +103,9 @@ impl DesktopView {
                                     .text_color(theme.text_muted)
                                     .text_center()
                                     .child(if pairing.waiting_for_peer {
-                                        "你已接受，请在对方设备上点击「接受」完成配对"
+                                        lang.text(Message::PairWaitingHint)
                                     } else {
-                                        "请确认对方设备上显示相同数字"
+                                        lang.text(Message::PairCompareHint)
                                     }),
                             ),
                     )
@@ -131,12 +141,15 @@ impl DesktopView {
                             .items_center()
                             .gap_2()
                             .child(
-                                Button::new("pairing-reject-btn", "拒绝")
+                                Button::new("pairing-reject-btn", lang.text(Message::Reject))
                                     .variant(ButtonVariant::Secondary)
                                     .size(ButtonSize::Md)
                                     .full_width(true)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.reject_active_pairing("已拒绝配对", cx);
+                                        this.reject_active_pairing(
+                                            this.ui.language.text(Message::PairRejected),
+                                            cx,
+                                        );
                                     }))
                                     .render(theme),
                             )
@@ -144,9 +157,9 @@ impl DesktopView {
                                 Button::new(
                                     "pairing-confirm-btn",
                                     if pairing.waiting_for_peer {
-                                        "等待对方接受..."
+                                        lang.text(Message::WaitingPeerAccept)
                                     } else {
-                                        "接受"
+                                        lang.text(Message::Accept)
                                     },
                                 )
                                 .variant(ButtonVariant::Primary)

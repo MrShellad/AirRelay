@@ -178,6 +178,7 @@ final class AirRelayCoordinator: ObservableObject {
     }
 
     private var lastRemoteMicRequestSeq: UInt64 = 0
+    private var lastRemotePlaybackRequestSeq: UInt64 = 0
     private var lastRemoteInputRequestSeq: UInt64 = 0
     private var lastRemoteVideoRequestSeq: UInt64 = 0
     private var lastRemoteSubscriptionSeq: UInt64 = 0
@@ -763,21 +764,23 @@ final class AirRelayCoordinator: ObservableObject {
                 lastRemoteMicRequestSeq = remoteMic.micRequestSeq
                 if let wantMic = remoteMic.requestedMicEnabled {
                     micEnabled = wantMic
-                    UserDefaults.standard.set(wantMic, forKey: DefaultsKey.micEnabled)
                     if wantMic {
                         let targetId = remoteMic.requestedTargetDeviceId
                             ?? selectedTargetDeviceId
                             ?? next.pairedDevices.first?.deviceId
                         if let targetId {
-                            selectedTargetDeviceId = targetId
+                            sendTargetDeviceIds.insert(targetId)
+                            enabledRemoteServiceIds.insert(targetId)
+                            if selectedTargetDeviceId == nil {
+                                selectedTargetDeviceId = targetId
+                            }
                             isSessionActive = true
-        UserDefaults.standard.set(true, forKey: DefaultsKey.lastSessionActive)
                             startMicChannelIfPermitted(to: targetId)
-                            appendLog("远端 PC 已启用本机麦克风推流")
+                            appendLog("远端 PC 已启用本机输入轨（麦克风）")
                         }
                     } else {
                         stopMicChannelOnly()
-                        appendLog("远端 PC 已关闭本机麦克风推流")
+                        appendLog("远端 PC 已关闭本机输入轨（麦克风）")
                     }
                 }
             }
@@ -789,6 +792,29 @@ final class AirRelayCoordinator: ObservableObject {
                     selectInputDevice(match)
                 } else if let first = availableInputDevices.first {
                     selectInputDevice(first)
+                }
+            }
+        }
+
+        if let remotePlayback = next.remotePlaybackControl,
+           remotePlayback.playbackRequestSeq != lastRemotePlaybackRequestSeq {
+            lastRemotePlaybackRequestSeq = remotePlayback.playbackRequestSeq
+            if let wantPlay = remotePlayback.requestedPlaybackEnabled {
+                playbackEnabled = wantPlay
+                if wantPlay {
+                    if let sourceId = remotePlayback.requestedSourceDeviceId {
+                        receiveSourceDeviceIds.insert(sourceId)
+                        enabledRemoteServiceIds.insert(sourceId)
+                        if selectedTargetDeviceId == nil {
+                            selectedTargetDeviceId = sourceId
+                        }
+                    }
+                    isSessionActive = true
+                    bridge.setPlaybackEnabled(true)
+                    appendLog("远端 PC 已启用本机输出轨播放")
+                } else {
+                    bridge.setPlaybackEnabled(false)
+                    appendLog("远端 PC 已停止本机输出轨播放")
                 }
             }
         }

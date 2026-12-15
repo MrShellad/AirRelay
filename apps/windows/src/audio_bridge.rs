@@ -28,7 +28,7 @@ use relay_core::{
 };
 use relay_protocol::{
     control::{
-        MetadataFrame, PeerAudioRole, PeerAudioStateSnapshot, RemoteAppSource, RemoteControlPacket,
+        MetadataFrame, PeerAudioStateSnapshot, RemoteAppSource, RemoteControlPacket,
         RemoteOutputDevice, TallyState,
     },
     discovery::DeviceId,
@@ -89,6 +89,9 @@ pub struct AudioBridge {
     ping_result_slot: Arc<Mutex<Option<LatencyPingStatus>>>,
     standalone_tone_stop: Option<Arc<AtomicBool>>,
     selected_apps: Vec<AudioCaptureTarget>,
+    /// Paired devices selected/armed in Output Routes (persisted across master remote gate toggles).
+    selected_remote_targets: HashMap<String, SocketAddr>,
+    /// Paired devices currently receiving active QUIC outbound audio streams.
     sending_targets: HashMap<String, SocketAddr>,
     pending_remote_send_target: Option<(String, SocketAddr)>,
     native_icons: HashMap<u32, Arc<Image>>,
@@ -166,6 +169,7 @@ impl AudioBridge {
             ping_result_slot: Arc::new(Mutex::new(None)),
             standalone_tone_stop: None,
             selected_apps: Vec::new(),
+            selected_remote_targets: HashMap::new(),
             sending_targets: HashMap::new(),
             pending_remote_send_target: None,
             native_icons: HashMap::new(),
@@ -192,8 +196,9 @@ impl AudioBridge {
             transport.set_allowed_peers(paired_ids.iter().cloned());
         }
         let stale: Vec<String> = self
-            .sending_targets
+            .selected_remote_targets
             .keys()
+            .chain(self.sending_targets.keys())
             .filter(|id| !paired_ids.iter().any(|p| p == *id))
             .cloned()
             .collect();
@@ -203,14 +208,19 @@ impl AudioBridge {
     }
 
     /// Updates available Windows render output devices scanned on a background thread
-    /// and opens any persisted output selections that are currently connected.
+    /// and opens any enabled output selections that are currently connected.
     pub fn apply_refreshed_output_devices(
         &mut self,
         devices: Vec<AudioOutputDeviceEntry>,
         ui: &mut MediaUiState,
     ) {
         ui.output_devices = devices;
-        let desired = ui.master_output_device_ids.clone();
+        let desired: Vec<String> = ui
+            .master_output_device_ids
+            .iter()
+            .filter(|id| ui.enabled_local_output_device_ids.contains(*id))
+            .cloned()
+            .collect();
         for id in desired {
             let is_present = ui.output_devices.iter().any(|d| d.id == id);
             let already_open = self
@@ -224,20 +234,70 @@ impl AudioBridge {
         }
     }
 
-    /// Toggles a Windows audio output device on/off in the multi-output Master Bus.
-    pub fn toggle_master_output_device(&mut self, device_id: String, ui: &mut MediaUiState) {
-        let removed_sink = self.master_sinks_slot.lock().ok().and_then(|mut list| {
-            list.iter()
-                .position(|(id, _)| id == &device_id)
-                .map(|idx| list.remove(idx).1)
-        });
-        if let Some(sink) = removed_sink {
-            sink.stop();
-            ui.master_output_device_ids.retain(|id| id != &device_id);
-            ui.audio_error = None;
+    /// Adds a Windows audio output device to the Selected Output Routes list without
+    /// immediately enabling its playback sink.
+    pub fn select_local_output_device(&mut self, device_id: String, ui: &mut MediaUiState) {
+        if !ui.master_output_device_ids.contains(&device_id) {
+            ui.master_output_device_ids.push(device_id);
+        }
+        ui.audio_error = None;
+    }
+
+    /// Removes a Windows audio output device from the Selected Output Routes list only if
+    /// it is currently disabled (must be turned off via its enable toggle first).
+    pub fn deselect_local_output_device(&mut self, device_id: &str, ui: &mut MediaUiState) {
+        if ui.is_local_output_enabled(device_id) {
             return;
         }
-        self.open_master_output_sink(device_id, ui);
+        ui.master_output_device_ids.retain(|id| id != device_id);
+        ui.audio_error = None;
+    }
+
+    /// Enables or disables a local Windows audio output device while preserving its
+    /// membership in the Selected Output Routes list when disabled.
+    pub fn set_local_output_device_enabled(
+        &mut self,
+        device_id: String,
+        enabled: bool,
+        ui: &mut MediaUiState,
+    ) {
+        if enabled {
+            if !ui.master_output_device_ids.contains(&device_id) {
+                ui.master_output_device_ids.push(device_id.clone());
+            }
+            let already_open = self
+                .master_sinks_slot
+                .lock()
+                .map(|list| list.iter().any(|(open_id, _)| open_id == &device_id))
+                .unwrap_or(false);
+            if already_open {
+                ui.enabled_local_output_device_ids.insert(device_id);
+                ui.audio_error = None;
+            } else {
+                self.open_master_output_sink(device_id, ui);
+            }
+        } else {
+            let removed_sink = self.master_sinks_slot.lock().ok().and_then(|mut list| {
+                list.iter()
+                    .position(|(id, _)| id == &device_id)
+                    .map(|idx| list.remove(idx).1)
+            });
+            if let Some(sink) = removed_sink {
+                sink.stop();
+            }
+            ui.enabled_local_output_device_ids.remove(&device_id);
+            ui.audio_error = None;
+        }
+    }
+
+    /// Toggles a Windows audio output device on/off in the multi-output Master Bus.
+    pub fn toggle_master_output_device(&mut self, device_id: String, ui: &mut MediaUiState) {
+        if ui.master_output_device_ids.contains(&device_id) {
+            self.set_local_output_device_enabled(device_id.clone(), false, ui);
+            ui.master_output_device_ids.retain(|id| id != &device_id);
+            return;
+        }
+        self.set_local_output_device_enabled(device_id, true, ui);
     }
 
     /// Starts a one-shot acoustic Pulse Ping measurement (~0.8 s) on a background thread:
@@ -398,6 +458,8 @@ impl AudioBridge {
         }
         ui.master_output_device_ids
             .retain(|id| !target_ids.contains(id));
+        ui.enabled_local_output_device_ids
+            .retain(|id| !target_ids.contains(id));
         ui.audio_error = None;
     }
 
@@ -408,12 +470,13 @@ impl AudioBridge {
                     list.push((device_id.clone(), Arc::new(sink)));
                 }
                 if !ui.master_output_device_ids.contains(&device_id) {
-                    ui.master_output_device_ids.push(device_id);
+                    ui.master_output_device_ids.push(device_id.clone());
                 }
+                ui.enabled_local_output_device_ids.insert(device_id);
                 ui.audio_error = None;
             }
             Err(err) => {
-                ui.master_output_device_ids.retain(|id| id != &device_id);
+                ui.enabled_local_output_device_ids.remove(&device_id);
                 ui.audio_error = Some(format!("无法打开输出音频设备：{err}"));
             }
         }
@@ -461,8 +524,9 @@ impl AudioBridge {
         }
     }
 
+    /// Returns whether `device_id` is currently selected/armed in Output Routes.
     pub fn is_sending_to(&self, device_id: &str) -> bool {
-        self.sending_targets.contains_key(device_id)
+        self.selected_remote_targets.contains_key(device_id)
     }
 
     /// Applies a background-scanned application list and caches decoded native PNG icons
@@ -532,57 +596,106 @@ impl AudioBridge {
         self.rebuild_live_mixer(ui);
     }
 
-    /// Removes a software/music capture track by its `app-{pid}` source ID, keeping the
-    /// left sidebar chips, WASAPI capture handles, and mixer in sync.
-    pub fn remove_capture_app_by_source_id(&mut self, source_id: &str, ui: &mut MediaUiState) {
-        if let Some(pid_str) = source_id.strip_prefix("app-")
-            && let Ok(pid) = pid_str.parse::<u32>()
-            && let Some(pos) = self.selected_apps.iter().position(|target| {
-                matches!(target, AudioCaptureTarget::Application { pid: p, .. } if *p == pid)
-            })
-        {
-            self.selected_apps.remove(pos);
-            ui.selected_capture_apps = self.selected_apps.clone();
-            ui.remove_audio_source(source_id);
-            self.rebuild_live_mixer(ui);
-            return;
-        }
-        ui.remove_audio_track(source_id);
-    }
-
-    /// Starts outbound QUIC Datagram streaming to `device_id` concurrently alongside any other
-    /// active outbound targets (multi-device fan-out fed by the single 1.0x live multi-app mixer).
+    /// Selects/adds `device_id` as a remote Output Track in Output Routes without
+    /// immediately enabling it (user enables via the route's enable button, and Master Bus
+    /// `remote_enabled` gates actual QUIC streaming).
     pub fn start_sending_to(
         &mut self,
         device_id: &str,
         target_addr: SocketAddr,
         ui: &mut MediaUiState,
     ) {
-        if self.sending_targets.contains_key(device_id) {
-            self.stop_sending_to(device_id, ui);
-        }
-
         if !ui.paired_device_ids.iter().any(|id| id == device_id) {
             ui.audio_connection_status = AudioConnectionStatus::RejectedUnpaired;
             ui.audio_error = Some("未配对设备已拦截：仅允许向已配对设备推送音频".into());
             return;
         }
 
+        self.selected_remote_targets
+            .insert(device_id.to_string(), target_addr);
+        if !ui
+            .audio_streaming_target_ids
+            .iter()
+            .any(|id| id == device_id)
+        {
+            ui.audio_streaming_target_ids.push(device_id.to_string());
+        }
+        ui.audio_error = None;
+    }
+
+    /// Removes `device_id` from Selected Output Routes only if it is currently disabled
+    /// (must be turned off via its enable button before clicking the device to deselect).
+    pub fn deselect_remote_output_route(&mut self, device_id: &str, ui: &mut MediaUiState) {
+        if ui.is_remote_output_enabled(device_id) {
+            return;
+        }
+        self.selected_remote_targets.remove(device_id);
+        ui.audio_streaming_target_ids.retain(|id| id != device_id);
+        ui.audio_error = None;
+    }
+
+    /// Enables or disables a remote Output Track while preserving its membership in
+    /// Selected Output Routes when disabled.
+    pub fn set_remote_output_route_enabled(
+        &mut self,
+        device_id: &str,
+        target_addr: SocketAddr,
+        enabled: bool,
+        ui: &mut MediaUiState,
+    ) {
+        if enabled {
+            if !ui.paired_device_ids.iter().any(|id| id == device_id) {
+                ui.audio_connection_status = AudioConnectionStatus::RejectedUnpaired;
+                ui.audio_error = Some("未配对设备已拦截：仅允许向已配对设备推送音频".into());
+                return;
+            }
+            self.selected_remote_targets
+                .insert(device_id.to_string(), target_addr);
+            if !ui
+                .audio_streaming_target_ids
+                .iter()
+                .any(|id| id == device_id)
+            {
+                ui.audio_streaming_target_ids.push(device_id.to_string());
+            }
+            ui.enabled_remote_output_device_ids
+                .insert(device_id.to_string());
+            ui.audio_error = None;
+            if ui.master_bus.remote_enabled {
+                self.activate_remote_stream_for(device_id, target_addr, ui);
+            }
+        } else {
+            ui.enabled_remote_output_device_ids.remove(device_id);
+            self.deactivate_remote_stream_for(device_id, ui);
+        }
+    }
+
+    /// Starts the actual QUIC outbound stream to `device_id` and notifies the peer `want_peer_play = true`.
+    fn activate_remote_stream_for(
+        &mut self,
+        device_id: &str,
+        target_addr: SocketAddr,
+        ui: &mut MediaUiState,
+    ) -> bool {
+        if self.sending_targets.contains_key(device_id) {
+            self.deactivate_remote_stream_for(device_id, ui);
+        }
+
         if self.selected_apps.is_empty() {
             ui.audio_error = Some("请先点击「添加音源」选择要采集的应用".into());
             ui.show_capture_source_popover = true;
-            return;
+            return false;
         }
 
         if self.transport.is_none() {
             ui.audio_error = Some("QUIC 音频传输端口未就绪".into());
-            return;
+            return false;
         }
 
         if self.active_mixer.is_none() {
             self.rebuild_live_mixer(ui);
             if self.active_mixer.is_none() {
-                return;
+                return false;
             }
         }
 
@@ -599,47 +712,102 @@ impl AudioBridge {
                 guard.retain(|(id, _, _)| id != device_id);
             }
             ui.audio_error = Some(err.to_string());
-            return;
+            return false;
         }
 
         self.sending_targets
             .insert(device_id.to_string(), target_addr);
-        if !ui
-            .audio_streaming_target_ids
-            .iter()
-            .any(|id| id == device_id)
-        {
-            ui.audio_streaming_target_ids.push(device_id.to_string());
-        }
+        let want_peer_send = ui.has_track(&format!("{device_id}-mic"));
+        self.sync_remote_track_directions(target_addr, want_peer_send, true);
         ui.audio_error = None;
+        true
     }
 
-    /// Stops outbound streaming to a single paired device without interrupting other active targets.
-    pub fn stop_sending_to(&mut self, device_id: &str, ui: &mut MediaUiState) {
+    /// Stops the actual QUIC outbound stream to `device_id` without removing it from Output Routes.
+    fn deactivate_remote_stream_for(&mut self, device_id: &str, ui: &mut MediaUiState) {
         if let Ok(mut guard) = self.quic_tx_slots.lock() {
             guard.retain(|(id, _, _)| id != device_id);
         }
-        if let Some(addr) = self.sending_targets.remove(device_id)
-            && let Some(transport) = self.transport.as_ref()
-        {
-            transport.stop_sending_to(addr);
+        if let Some(addr) = self.sending_targets.remove(device_id) {
+            if let Some(transport) = self.transport.as_ref() {
+                transport.stop_sending_to(addr);
+            }
+            let want_peer_send = ui.has_track(&format!("{device_id}-mic"));
+            self.sync_remote_track_directions(addr, want_peer_send, false);
         }
-        ui.audio_streaming_target_ids.retain(|id| id != device_id);
         if self.sending_targets.is_empty() && ui.incoming_audio_peers.is_empty() {
             ui.audio_connection_status = AudioConnectionStatus::Idle;
         }
     }
 
-    /// Stops all outbound QUIC sending while keeping the local live multi-app mixer active.
+    /// Master Bus remote switch: starts or stops actual QUIC streaming to all enabled
+    /// Output Routes without altering which remote devices are selected or enabled.
+    pub fn set_remote_master_enabled(&mut self, enabled: bool, ui: &mut MediaUiState) {
+        if enabled {
+            let targets: Vec<(String, SocketAddr)> = self
+                .selected_remote_targets
+                .iter()
+                .filter(|(id, _)| ui.enabled_remote_output_device_ids.contains(*id))
+                .map(|(id, addr)| (id.clone(), *addr))
+                .collect();
+            if targets.is_empty() {
+                ui.master_bus.remote_enabled = true;
+                ui.audio_error = None;
+                return;
+            }
+            if self.selected_apps.is_empty() {
+                ui.master_bus.remote_enabled = false;
+                ui.audio_error = Some("请先点击「添加音源」选择要采集的应用".into());
+                ui.show_capture_source_popover = true;
+                return;
+            }
+            ui.master_bus.remote_enabled = true;
+            for (dev_id, addr) in targets {
+                self.activate_remote_stream_for(&dev_id, addr, ui);
+            }
+        } else {
+            ui.master_bus.remote_enabled = false;
+            if let Ok(mut guard) = self.quic_tx_slots.lock() {
+                guard.clear();
+            }
+            if let Some(transport) = self.transport.as_ref() {
+                transport.stop_sending();
+            }
+            let stopped_targets: Vec<(String, SocketAddr)> = self.sending_targets.drain().collect();
+            for (dev_id, addr) in stopped_targets {
+                let want_peer_send = ui.has_track(&format!("{dev_id}-mic"));
+                self.sync_remote_track_directions(addr, want_peer_send, false);
+            }
+            if ui.incoming_audio_peers.is_empty() {
+                ui.audio_connection_status = AudioConnectionStatus::Idle;
+            }
+        }
+    }
+
+    /// Removes a single paired device from Output Routes and stops its active outbound stream if any.
+    pub fn stop_sending_to(&mut self, device_id: &str, ui: &mut MediaUiState) {
+        self.selected_remote_targets.remove(device_id);
+        ui.audio_streaming_target_ids.retain(|id| id != device_id);
+        ui.enabled_remote_output_device_ids.remove(device_id);
+        self.deactivate_remote_stream_for(device_id, ui);
+    }
+
+    /// Clears all selected remote Output Routes and stops all active outbound QUIC streams.
     pub fn stop_sending(&mut self, ui: &mut MediaUiState) {
+        self.selected_remote_targets.clear();
+        ui.audio_streaming_target_ids.clear();
+        ui.enabled_remote_output_device_ids.clear();
         if let Ok(mut guard) = self.quic_tx_slots.lock() {
             guard.clear();
         }
         if let Some(transport) = self.transport.as_ref() {
             transport.stop_sending();
         }
-        self.sending_targets.clear();
-        ui.audio_streaming_target_ids.clear();
+        let stopped_targets: Vec<(String, SocketAddr)> = self.sending_targets.drain().collect();
+        for (dev_id, addr) in stopped_targets {
+            let want_peer_send = ui.has_track(&format!("{dev_id}-mic"));
+            self.sync_remote_track_directions(addr, want_peer_send, false);
+        }
         if ui.incoming_audio_peers.is_empty() {
             ui.audio_connection_status = AudioConnectionStatus::Idle;
         }
@@ -655,6 +823,12 @@ impl AudioBridge {
             mixer.sync_controls(ui);
         }
         self.remote_peer_mixer.sync_from_ui(ui);
+        let buffer_ms = ui.master_bus.output_buffer_ms;
+        if let Ok(list) = self.master_sinks_slot.try_lock() {
+            for (_, sink) in list.iter() {
+                sink.set_prebuffer_ms(buffer_ms);
+            }
+        }
         let Some(playback) = self.playback.as_ref() else {
             return;
         };
@@ -665,12 +839,6 @@ impl AudioBridge {
             .any(|t| t.monitoring && !t.muted && (!any_solo || t.solo));
         let should_mute = !any_monitoring || ui.master_bus.muted;
         let master_gain = f32::from(ui.master_bus.gain) / 100.0;
-        let buffer_ms = ui.master_bus.output_buffer_ms;
-        if let Ok(list) = self.master_sinks_slot.try_lock() {
-            for (_, sink) in list.iter() {
-                sink.set_prebuffer_ms(buffer_ms);
-            }
-        }
         playback.set_prebuffer_ms(buffer_ms);
         playback.set_muted(should_mute);
         playback.set_gain(master_gain);
@@ -756,65 +924,74 @@ impl AudioBridge {
         }
     }
 
-    /// Switches a paired remote peer's role (`Standby` / `InputSource` / `OutputSpeaker` / `Duplex`)
-    /// from this device, updating both local send/receive routing and notifying the peer over QUIC.
-    pub fn apply_remote_peer_role(
-        &mut self,
-        peer_device_id: &str,
+    /// Notifies a paired peer of the independent NDI-style input (`want_peer_send`)
+    /// and output (`want_peer_play`) track states over the reliable QUIC control channel.
+    fn sync_remote_track_directions(
+        &self,
         target_addr: SocketAddr,
-        role: PeerAudioRole,
-        ui: &mut MediaUiState,
+        want_peer_send: bool,
+        want_peer_play: bool,
     ) {
         let port = self.local_listen_port();
-        if !ui.paired_device_ids.iter().any(|id| id == peer_device_id) {
-            ui.remote_control_notice = Some("仅允许控制已配对设备".into());
+        if port == 0 {
             return;
         }
-
-        ui.desired_remote_roles
-            .insert(peer_device_id.to_string(), role);
-
-        // Local side: if we want the peer to act as an output speaker, start streaming to it
-        // (alongside any other active targets); otherwise stop sending to this peer only.
-        if role.wants_peer_play() {
-            if !self.is_sending_to(peer_device_id) {
-                self.start_sending_to(peer_device_id, target_addr, ui);
-            }
-        } else if self.is_sending_to(peer_device_id) {
-            self.stop_sending_to(peer_device_id, ui);
-        }
-
-        // Local side: if we want the peer to act as an input source, ensure its mixer track
-        // exists locally and routes to the local Master Bus so the user immediately hears/mixes it.
-        // When leaving InputSource/Duplex, remove the remote input track from the local mixer.
-        let source_id = format!("{peer_device_id}-mic");
-        if role.wants_peer_send() {
-            ui.add_audio_source_by_id(&source_id);
-            if let Some(track) = ui
-                .mixer_tracks
-                .iter_mut()
-                .find(|t| t.source_id == source_id)
-            {
-                track.muted = false;
-                track.route.virtual_mic = true;
-            }
-        } else {
-            ui.remove_audio_track(&source_id);
-        }
-
-        if port != 0
-            && let Some(transport) = self.transport.as_ref()
-        {
+        if let Some(transport) = self.transport.as_ref() {
             let _ = transport.send_control(
                 target_addr,
                 RemoteControlPacket::ApplyRole {
                     requester_listen_port: port,
-                    want_peer_send: role.wants_peer_send(),
-                    want_peer_play: role.wants_peer_play(),
+                    want_peer_send,
+                    want_peer_play,
                 },
             );
         }
-        ui.remote_control_notice = Some(format!("已下发模式切换：{}", role.label()));
+    }
+
+    /// Activates a paired device's **Input Track** into the local mixer and subscribes
+    /// to its audio stream over QUIC (preserving its independent Output Route state).
+    pub fn enable_device_input_track(
+        &mut self,
+        peer_device_id: &str,
+        target_addr: Option<SocketAddr>,
+        ui: &mut MediaUiState,
+    ) {
+        let source_id = format!("{peer_device_id}-mic");
+        ui.active_mixer_tab = MixerTab::Devices;
+        ui.add_audio_source_by_id(&source_id);
+        if let Some(track) = ui
+            .mixer_tracks
+            .iter_mut()
+            .find(|t| t.source_id == source_id)
+        {
+            track.muted = false;
+            track.route.virtual_mic = true;
+        }
+        if let Some(addr) = target_addr
+            && ui.paired_device_ids.iter().any(|id| id == peer_device_id)
+        {
+            let want_peer_play = self.sending_targets.contains_key(peer_device_id);
+            self.sync_remote_track_directions(addr, true, want_peer_play);
+        }
+    }
+
+    /// Removes a paired device's **Input Track** from the local mixer and unsubscribes
+    /// from its audio stream over QUIC (preserving its independent Output Route state).
+    pub fn disable_device_input_track(
+        &mut self,
+        peer_device_id: &str,
+        target_addr: Option<SocketAddr>,
+        ui: &mut MediaUiState,
+    ) {
+        let source_id = format!("{peer_device_id}-mic");
+        ui.remove_audio_track(&source_id);
+        self.auto_added_incoming_peers.remove(peer_device_id);
+        if let Some(addr) = target_addr
+            && ui.paired_device_ids.iter().any(|id| id == peer_device_id)
+        {
+            let want_peer_play = self.sending_targets.contains_key(peer_device_id);
+            self.sync_remote_track_directions(addr, false, want_peer_play);
+        }
     }
 
     /// Requests a remote peer to switch its active playback endpoint (temporary speaker / virtual mic).
@@ -863,50 +1040,6 @@ impl AudioBridge {
                 RemoteControlPacket::ToggleCaptureApp {
                     requester_listen_port: port,
                     process_name,
-                },
-            );
-        }
-    }
-
-    /// Requests a remote peer (e.g. iPhone/iPad) to enable or disable its microphone capture
-    /// and stream into this PC's mixer.
-    pub fn set_remote_mic_enabled(
-        &mut self,
-        peer_device_id: &str,
-        target_addr: SocketAddr,
-        enabled: bool,
-        ui: &mut MediaUiState,
-    ) {
-        let port = self.local_listen_port();
-        if port == 0 {
-            return;
-        }
-        let source_id = format!("{peer_device_id}-mic");
-        if enabled {
-            ui.add_audio_source_by_id(&source_id);
-            if let Some(track) = ui
-                .mixer_tracks
-                .iter_mut()
-                .find(|t| t.source_id == source_id)
-            {
-                track.muted = false;
-                track.route.virtual_mic = true;
-            }
-        }
-        if let Some(snap) = ui.remote_peer_states.get_mut(peer_device_id) {
-            snap.mic_enabled = enabled;
-            if enabled {
-                snap.sending_to_device_id = Some(self.local_device_id.clone());
-            } else if snap.sending_to_device_id.as_deref() == Some(self.local_device_id.as_str()) {
-                snap.sending_to_device_id = None;
-            }
-        }
-        if let Some(transport) = self.transport.as_ref() {
-            let _ = transport.send_control(
-                target_addr,
-                RemoteControlPacket::SetMicEnabled {
-                    requester_listen_port: port,
-                    enabled,
                 },
             );
         }
@@ -1086,9 +1219,6 @@ impl AudioBridge {
                         ui.peer_probe_rtt_ms
                             .insert(inbound.peer_device_id.clone(), rtt_ms);
                     }
-                    if !snapshot.allow_remote_control {
-                        ui.desired_remote_roles.remove(&inbound.peer_device_id);
-                    }
                     // When controller-side forced denoise is OFF, mirror the remote sender's
                     // authoritative denoise level onto its matching mixer track.
                     if !ui.force_controller_denoise {
@@ -1147,7 +1277,13 @@ impl AudioBridge {
                             self.pending_remote_send_target =
                                 Some((inbound.peer_device_id.clone(), reply_addr));
                             if !self.selected_apps.is_empty() {
-                                self.start_sending_to(&inbound.peer_device_id, reply_addr, ui);
+                                ui.master_bus.remote_enabled = true;
+                                self.set_remote_output_route_enabled(
+                                    &inbound.peer_device_id,
+                                    reply_addr,
+                                    true,
+                                    ui,
+                                );
                             }
                         } else {
                             if self

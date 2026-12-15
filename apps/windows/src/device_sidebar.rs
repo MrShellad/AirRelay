@@ -21,6 +21,7 @@ use crate::{
         tooltip::{AnchoredTooltipExt, Tooltip, TooltipTone},
     },
     icons::{self, Icon},
+    localization::Message,
     theme::{Theme, layout, radius, sp as px, typography},
     view_model::{
         AudioSourceEntry, AudioSourceKind, DeviceContextMenuState, DiscoveredDevice,
@@ -102,7 +103,7 @@ impl DesktopView {
             self.ui.audio_sources.push(AudioSourceEntry {
                 source_id: audio_source_id,
                 device_name: display_name,
-                source_label: "设备音频".into(),
+                source_label: "输入轨".into(),
                 kind: AudioSourceKind::PhoneMicrophone,
                 base_level_l: 0.0,
                 base_level_r: 0.0,
@@ -225,7 +226,6 @@ impl DesktopView {
             let removed = self.devices.remove(pos);
             self.ui.remove_audio_source(&removed.audio_source_id);
             self.ui.remote_peer_states.remove(device_id);
-            self.ui.desired_remote_roles.remove(device_id);
             if self.selected_device_id.as_deref() == Some(device_id) {
                 self.selected_device_id = None;
             }
@@ -278,7 +278,7 @@ impl DesktopView {
             self.ui.audio_sources.push(AudioSourceEntry {
                 source_id: audio_source_id,
                 device_name: candidate.name.clone(),
-                source_label: "设备音频".into(),
+                source_label: "输入轨".into(),
                 kind: AudioSourceKind::PhoneMicrophone,
                 base_level_l: 0.0,
                 base_level_r: 0.0,
@@ -295,22 +295,26 @@ impl DesktopView {
         let device_count = self.devices.len();
         let selected_count = self.ui.selected_capture_apps.len();
         let active_tab = self.ui.active_sidebar_tab;
+        let lang = self.ui.language;
 
         let tab_switcher = div().w_full().px_4().child(
-            ButtonGroup::new("sidebar-tab-group", "左侧设备与音源切换")
+            ButtonGroup::new("sidebar-tab-group", lang.text(Message::SidebarTabs))
                 .surface_active_style()
                 .item(
-                    ButtonGroupItem::new("sidebar-tab-devices", format!("设备 ({device_count})"))
-                        .active(active_tab == SidebarTab::Devices)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.ui.active_sidebar_tab = SidebarTab::Devices;
-                            cx.notify();
-                        })),
+                    ButtonGroupItem::new(
+                        "sidebar-tab-devices",
+                        format!("{} ({device_count})", lang.text(Message::Devices)),
+                    )
+                    .active(active_tab == SidebarTab::Devices)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.ui.active_sidebar_tab = SidebarTab::Devices;
+                        cx.notify();
+                    })),
                 )
                 .item(
                     ButtonGroupItem::new(
                         "sidebar-tab-apps",
-                        format!("应用音源 ({selected_count})"),
+                        format!("{} ({selected_count})", lang.text(Message::AppSources)),
                     )
                     .active(active_tab == SidebarTab::AppSources)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -375,26 +379,29 @@ impl DesktopView {
                                                 .text_size(px(typography::XS))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(theme.text_white)
-                                                .child("暂无已配对设备"),
+                                                .child(lang.text(Message::NoPairedDevices)),
                                         )
                                         .child(
                                             div()
                                                 .text_size(px(typography::XXS))
                                                 .text_color(theme.text_muted)
                                                 .text_center()
-                                                .child("扫描同局域网设备并完成配对后将显示在此处"),
+                                                .child(lang.text(Message::NoPairedDevicesHint)),
                                         ),
                                 )
                                 .child(
-                                    Button::new("sidebar-empty-add-device", "+ 添加设备")
-                                        .variant(ButtonVariant::Tinted)
-                                        .size(ButtonSize::Sm)
-                                        .full_width(true)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.ui.show_add_device_popover = true;
-                                            this.trigger_lan_scan(cx);
-                                        }))
-                                        .render(theme),
+                                    Button::new(
+                                        "sidebar-empty-add-device",
+                                        lang.text(Message::AddDevice),
+                                    )
+                                    .variant(ButtonVariant::Tinted)
+                                    .size(ButtonSize::Sm)
+                                    .full_width(true)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.ui.show_add_device_popover = true;
+                                        this.trigger_lan_scan(cx);
+                                    }))
+                                    .render(theme),
                                 ),
                         )
                     })
@@ -429,7 +436,7 @@ impl DesktopView {
             })
             .child(
                 div().px_3().pt_1().flex_shrink_0().child(
-                    Button::new("collapse-sidebar-btn", "收起侧栏")
+                    Button::new("collapse-sidebar-btn", lang.text(Message::CollapseSidebar))
                         .icon(Icon::PlayFill)
                         .icon_rotation(std::f32::consts::PI)
                         .variant(ButtonVariant::Ghost)
@@ -452,6 +459,7 @@ impl DesktopView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let lang = self.ui.language;
         div()
             .id("collapsed-device-rail")
             .w(px(56.0))
@@ -488,27 +496,28 @@ impl DesktopView {
                             &device.name,
                         ));
                         let dev_id = device.id.clone();
+                        let dev_addr = device.address.clone();
                         let source_id_click = source_id.clone();
 
                         let (bg, fg, status_text, tone) = if !is_online {
                             (
                                 theme.surface_muted,
                                 theme.text_dim,
-                                "离线",
+                                lang.text(Message::Offline),
                                 TooltipTone::Neutral,
                             )
                         } else if in_mixer {
                             (
                                 theme.emerald_tint_bg,
                                 theme.emerald_500,
-                                "已加入混音",
+                                lang.text(Message::AddedToMix),
                                 TooltipTone::Success,
                             )
                         } else {
                             (
                                 theme.surface_raised,
                                 theme.text_primary,
-                                "在线 · 点击加入混音台",
+                                lang.text(Message::OnlineAddToMix),
                                 TooltipTone::Info,
                             )
                         };
@@ -544,7 +553,11 @@ impl DesktopView {
                                                     source_id_click.clone(),
                                                 );
                                         } else {
-                                            this.ui.add_audio_source_by_id(&source_id_click);
+                                            this.audio.enable_device_input_track(
+                                                &dev_id,
+                                                dev_addr.parse().ok(),
+                                                &mut this.ui,
+                                            );
                                         }
                                         cx.notify();
                                     }))
@@ -571,7 +584,7 @@ impl DesktopView {
                         div()
                             .id("expand-sidebar-rail-btn")
                             .role(Role::Button)
-                            .aria_label("展开左侧设备栏")
+                            .aria_label(lang.text(Message::ExpandSidebar))
                             .focusable()
                             .tab_stop(true)
                             .w(px(36.0))
@@ -584,7 +597,10 @@ impl DesktopView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .anchored_tooltip(Tooltip::text("展开左侧设备栏"), theme)
+                            .anchored_tooltip(
+                                Tooltip::text(lang.text(Message::ExpandSidebar)),
+                                theme,
+                            )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.sidebar_override = Some(true);
                                 if this.last_breakpoint
@@ -607,6 +623,7 @@ impl DesktopView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        let lang = self.ui.language;
         struct FlatAppRow {
             pid: u32,
             app_name: String,
@@ -676,16 +693,24 @@ impl DesktopView {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.text_muted)
                                     .child(if selected_count > 0 {
-                                        format!("已选 {selected_count} / {total_count} 款应用")
+                                        format!(
+                                            "{}{selected_count} / {total_count}{}",
+                                            lang.text(Message::SelectedAppsPrefix),
+                                            lang.text(Message::SelectedAppsSuffix)
+                                        )
                                     } else {
-                                        format!("检测到 {total_count} 款可采集应用")
+                                        format!(
+                                            "{}{total_count}{}",
+                                            lang.text(Message::DetectedAppsPrefix),
+                                            lang.text(Message::DetectedAppsSuffix)
+                                        )
                                     }),
                             )
                             .child(
                                 Button::icon_only(
                                     "refresh-capturable-apps",
                                     Icon::Refresh,
-                                    "刷新运行中的媒体软件",
+                                    lang.text(Message::RefreshMediaApps),
                                 )
                                 .variant(ButtonVariant::Ghost)
                                 .size(ButtonSize::Xs)
@@ -705,7 +730,7 @@ impl DesktopView {
                                 .bg(theme.rose_tint_bg)
                                 .text_size(px(typography::MICRO))
                                 .text_color(theme.rose_400)
-                                .child(err),
+                                .child(lang.notice(&err)),
                         )
                     })
                     .when(rows.is_empty(), |list| {
@@ -726,7 +751,7 @@ impl DesktopView {
                                         .text_size(px(typography::XXS))
                                         .text_color(theme.text_muted)
                                         .text_center()
-                                        .child("未检测到已打开的音乐或媒体软件"),
+                                        .child(lang.text(Message::NoMediaApps)),
                                 ),
                         )
                     })
@@ -750,9 +775,9 @@ impl DesktopView {
                             .relative()
                             .role(Role::Button)
                             .aria_label(if selected {
-                                format!("取消采集 {app_name}")
+                                format!("{}{app_name}", lang.text(Message::CancelCapturePrefix))
                             } else {
-                                format!("添加采集 {app_name}")
+                                format!("{}{app_name}", lang.text(Message::AddCapturePrefix))
                             })
                             .focusable()
                             .tab_stop(true)
@@ -887,11 +912,11 @@ impl DesktopView {
                                                         theme.text_muted
                                                     })
                                                     .child(if has_audio {
-                                                        "播放中"
+                                                        lang.text(Message::Playing)
                                                     } else if selected {
-                                                        "已采集"
+                                                        lang.text(Message::Captured)
                                                     } else {
-                                                        app.category.label()
+                                                        lang.display_label(app.category.label())
                                                     }),
                                             ),
                                     ),
@@ -906,27 +931,33 @@ impl DesktopView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        let lang = self.ui.language;
         let is_video_active =
             device.has_camera && self.selected_device_id.as_deref() == Some(device.id.as_str());
         let is_receiving_audio = self.ui.is_receiving_audio_from(&device.id);
         let is_receiving_video = self.ui.video_telemetry.active
             && self.ui.video_telemetry.peer_device_id.as_deref() == Some(device.id.as_str());
-        let is_pushing_audio = self.ui.is_streaming_to(&device.id);
+        let is_output_active = self.ui.is_streaming_to(&device.id);
         let in_mixer = self.ui.has_track(&device.audio_source_id);
         let active_streams = usize::from(is_video_active || is_receiving_video)
             + usize::from(in_mixer || is_receiving_audio)
-            + usize::from(is_pushing_audio);
+            + usize::from(is_output_active);
         let id = device.id.clone();
-        let push_device_id = device.id.clone();
-        let push_device_addr = device.address.clone();
-        let source_id_for_mix = device.audio_source_id.clone();
+        let input_device_id = device.id.clone();
+        let input_device_addr = device.address.clone();
+        let output_device_id = device.id.clone();
+        let output_device_addr = device.address.clone();
 
         let status_summary = if !device.is_online {
-            "离线 · 等待重连".into()
+            lang.text(Message::OfflineReconnecting).into()
         } else if active_streams > 0 {
-            format!("在线 · {active_streams} 路流活跃")
+            format!(
+                "{}{active_streams}{}",
+                lang.text(Message::OnlineActivePrefix),
+                lang.text(Message::OnlineActiveSuffix)
+            )
         } else {
-            "在线 · 待机".into()
+            lang.text(Message::OnlineStandby).into()
         };
         let status_color = if !device.is_online {
             theme.rose_400
@@ -958,11 +989,19 @@ impl DesktopView {
             theme.text_primary
         };
 
-        let audio_btn_label = match (device.has_camera, in_mixer) {
-            (true, true) => "麦克风 · 已混音",
-            (true, false) => "+ 麦克风",
-            (false, true) => "系统混音 · 已加入",
-            (false, false) => "+ 系统混音",
+        let input_btn_label = if in_mixer {
+            lang.text(Message::InputTrackActive)
+        } else {
+            lang.text(Message::AddInputTrack)
+        };
+        let is_output_selected = self.ui.is_streaming_to(&device.id);
+        let is_output_enabled = self.ui.is_remote_output_enabled(&device.id);
+        let output_btn_label = if is_output_enabled && self.ui.master_bus.remote_enabled {
+            lang.text(Message::OutputTrackLive)
+        } else if is_output_selected {
+            lang.text(Message::OutputTrackActive)
+        } else {
+            lang.text(Message::OutputTrack)
         };
 
         let device_health = self
@@ -973,9 +1012,9 @@ impl DesktopView {
         let battery_badge = device_health.and_then(|h| {
             h.battery_percent.map(|pct| {
                 let text = if h.is_charging {
-                    format!("充电 {pct}%")
+                    format!("{}{pct}%", lang.text(Message::Charging))
                 } else {
-                    format!("电量 {pct}%")
+                    format!("{}{pct}%", lang.text(Message::Battery))
                 };
                 let color = if pct <= 15 {
                     theme.rose_400
@@ -989,7 +1028,7 @@ impl DesktopView {
         });
         let thermal_warning = device_health
             .filter(|h| h.thermal_state.is_elevated())
-            .map(|h| h.thermal_state.label());
+            .map(|h| lang.display_label(h.thermal_state.label()));
 
         let (latency_text, latency_color) = format_device_latency(device.latency_ms, theme);
         let ctx_device_id = device.id.clone();
@@ -1007,7 +1046,7 @@ impl DesktopView {
             theme.surface_raised
         };
         let card_inner_radius = radius::concentric(radius::XL, 6.0);
-        let show_action_row = device.is_online || is_pushing_audio;
+        let show_action_row = device.is_online || in_mixer || is_output_active;
 
         let card_hover_bg = if is_selected_remote || active_streams > 0 {
             theme.surface_selected
@@ -1111,7 +1150,7 @@ impl DesktopView {
                                                 .truncate()
                                                 .child(device.name.clone()),
                                         )
-                                        .when(self.ui.is_receiving_audio_from(&device.id), |row| {
+                                        .when(in_mixer || is_receiving_audio, |row| {
                                             row.child(
                                                 div()
                                                     .flex_shrink_0()
@@ -1122,10 +1161,10 @@ impl DesktopView {
                                                     .text_size(px(typography::MICRO))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(theme.emerald_400)
-                                                    .child("接收音频中"),
+                                                    .child(lang.text(Message::InputTrack)),
                                             )
                                         })
-                                        .when(is_pushing_audio, |row| {
+                                        .when(is_output_active, |row| {
                                             row.child(
                                                 div()
                                                     .flex_shrink_0()
@@ -1136,7 +1175,7 @@ impl DesktopView {
                                                     .text_size(px(typography::MICRO))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(theme.cyan_400)
-                                                    .child("临时喇叭"),
+                                                    .child(lang.text(Message::OutputTrack)),
                                             )
                                         }),
                                 )
@@ -1192,7 +1231,12 @@ impl DesktopView {
                         .items_center()
                         .gap_2()
                         .child(
-                            Button::new(format!("pool-audio-{}", device.id), audio_btn_label)
+                            Button::new(format!("pool-input-track-{}", device.id), input_btn_label)
+                                .icon(if in_mixer {
+                                    Icon::MicrophoneFill
+                                } else {
+                                    Icon::Microphone
+                                })
                                 .variant(if in_mixer {
                                     ButtonVariant::SuccessTinted
                                 } else {
@@ -1200,46 +1244,58 @@ impl DesktopView {
                                 })
                                 .size(ButtonSize::Sm)
                                 .full_width(true)
-                                .disabled(!device.is_online)
+                                .disabled(!device.is_online && !in_mixer)
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.ui.add_audio_source_by_id(&source_id_for_mix);
+                                    let addr = input_device_addr.parse().ok();
+                                    if this.ui.has_track(&format!("{input_device_id}-mic")) {
+                                        this.audio.disable_device_input_track(
+                                            &input_device_id,
+                                            addr,
+                                            &mut this.ui,
+                                        );
+                                    } else {
+                                        this.audio.enable_device_input_track(
+                                            &input_device_id,
+                                            addr,
+                                            &mut this.ui,
+                                        );
+                                    }
                                     cx.notify();
                                 }))
                                 .render(theme),
                         )
                         .child(
                             Button::new(
-                                format!("pool-push-audio-{}", device.id),
-                                if is_pushing_audio {
-                                    "停止推流"
-                                } else {
-                                    "推送声音"
-                                },
+                                format!("pool-output-track-{}", device.id),
+                                output_btn_label,
                             )
-                            .variant(if is_pushing_audio {
-                                ButtonVariant::Danger
+                            .icon(if is_output_active {
+                                Icon::SpeakerHighFill
                             } else {
+                                Icon::SpeakerHigh
+                            })
+                            .variant(if is_output_active {
                                 ButtonVariant::Tinted
+                            } else {
+                                ButtonVariant::Secondary
                             })
                             .size(ButtonSize::Sm)
                             .full_width(true)
-                            .disabled(!device.is_online && !is_pushing_audio)
+                            .disabled(!device.is_online && !is_output_active)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.audio.is_sending_to(&push_device_id) {
-                                    this.audio.stop_sending_to(&push_device_id, &mut this.ui);
-                                } else if let Ok(addr) = push_device_addr.parse() {
-                                    this.audio.start_sending_to(
-                                        &push_device_id,
-                                        addr,
+                                if !this.audio.is_sending_to(&output_device_id) {
+                                    if let Ok(addr) = output_device_addr.parse() {
+                                        this.audio.start_sending_to(
+                                            &output_device_id,
+                                            addr,
+                                            &mut this.ui,
+                                        );
+                                    }
+                                } else if !this.ui.is_remote_output_enabled(&output_device_id) {
+                                    this.audio.deselect_remote_output_route(
+                                        &output_device_id,
                                         &mut this.ui,
                                     );
-                                    if this.ui.show_capture_source_popover {
-                                        this.ui.show_capture_source_popover = false;
-                                        this.ui.active_sidebar_tab = SidebarTab::AppSources;
-                                        if this.ui.capturable_apps.is_empty() {
-                                            this.refresh_capturable_apps_async(cx);
-                                        }
-                                    }
                                 }
                                 cx.notify();
                             }))
@@ -1251,9 +1307,9 @@ impl DesktopView {
                                 Button::new(
                                     format!("pool-cam-{}", device.id),
                                     if is_video_active {
-                                        "画面 · 预览中"
+                                        lang.text(Message::VideoPreviewing)
                                     } else {
-                                        "设为画面"
+                                        lang.text(Message::SetAsVideo)
                                     },
                                 )
                                 .variant(if is_video_active {
@@ -1307,7 +1363,11 @@ impl DesktopView {
                                     theme.text_dim
                                 },
                             ))
-                            .child(div().truncate().child(device.connection_label.clone())),
+                            .child(div().truncate().child(format!(
+                                "{} · {}",
+                                lang.display_label(&device.transport_badge),
+                                device.address
+                            ))),
                     )
                     .child(
                         div()
@@ -1327,6 +1387,7 @@ impl DesktopView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let lang = self.ui.language;
         let manual_input_focused =
             self.ui.focused_input_id.as_deref() == Some("manual-address-input");
         let manual_connect_card = div()
@@ -1340,6 +1401,7 @@ impl DesktopView {
             .child(
                 InputGroup::new(
                     Input::new("manual-address-input", self.ui.manual_address.clone())
+                        .language(lang)
                         .placeholder("192.168.1.105:8899")
                         .monospace(true)
                         .focused(manual_input_focused)
@@ -1359,11 +1421,11 @@ impl DesktopView {
                             cx.notify();
                         })),
                 )
-                .label("手动地址直连")
+                .label(lang.text(Message::ManualDirectConnect))
                 .prefix("ws://")
                 .error(self.ui.manual_address_error.clone())
                 .trailing(
-                    Button::new("manual-connect-submit", "连接")
+                    Button::new("manual-connect-submit", lang.text(Message::Connect))
                         .variant(ButtonVariant::Primary)
                         .size(ButtonSize::Sm)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1379,253 +1441,251 @@ impl DesktopView {
                 .render(theme),
             );
 
-        let lan_column =
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_size(px(typography::XS))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text_secondary)
-                                .child(if self.ui.is_scanning {
-                                    "正在扫描局域网..."
-                                } else {
-                                    "自动发现局域网设备"
-                                }),
-                        )
-                        .child(
-                            Button::icon_only(
-                                "popover-scan-devices",
-                                Icon::Refresh,
-                                "重新扫描局域网设备",
-                            )
-                            .variant(if self.ui.is_scanning {
-                                ButtonVariant::Tinted
-                            } else {
-                                ButtonVariant::Secondary
-                            })
-                            .size(ButtonSize::Xs)
-                            .icon_rotation(self.ui.scan_angle_rad)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.trigger_lan_scan(cx);
-                            }))
-                            .render(theme),
-                        ),
-                )
-                .when_some(self.ui.discovery_error.clone(), |col, err_text| {
-                    col.child(
+        let lan_column = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
                         div()
-                            .p(px(10.0))
-                            .rounded(px(radius::LG))
-                            .bg(theme.rose_tint_bg)
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_size(px(typography::XXS))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.rose_400)
-                                    .child(err_text),
-                            ),
+                            .text_size(px(typography::XS))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text_secondary)
+                            .child(if self.ui.is_scanning {
+                                lang.text(Message::ScanningLan)
+                            } else {
+                                lang.text(Message::AutoDiscoverLan)
+                            }),
                     )
-                })
-                .child(
+                    .child(
+                        Button::icon_only(
+                            "popover-scan-devices",
+                            Icon::Refresh,
+                            lang.text(Message::RescanLan),
+                        )
+                        .variant(if self.ui.is_scanning {
+                            ButtonVariant::Tinted
+                        } else {
+                            ButtonVariant::Secondary
+                        })
+                        .size(ButtonSize::Xs)
+                        .icon_rotation(self.ui.scan_angle_rad)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.trigger_lan_scan(cx);
+                        }))
+                        .render(theme),
+                    ),
+            )
+            .when_some(self.ui.discovery_error.clone(), |col, err_text| {
+                col.child(
                     div()
+                        .p(px(10.0))
+                        .rounded(px(radius::LG))
+                        .bg(theme.rose_tint_bg)
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .when(
-                            self.ui.discovered_devices.is_empty()
-                                && self.ui.discovery_error.is_none(),
-                            |list| {
-                                list.child(
-                                    div()
-                                        .p_3()
-                                        .rounded(px(radius::LG))
-                                        .bg(theme.surface_base)
-                                        .flex()
-                                        .flex_col()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .text_size(px(typography::XS))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(theme.text_secondary)
-                                                .child(if self.ui.all_discovered_already_added {
-                                                    "局域网内发现的设备均已添加"
-                                                } else if self.ui.is_scanning {
-                                                    "正在同网段搜寻 AirRelay 设备..."
-                                                } else {
-                                                    "暂未发现新的同网段 AirRelay 设备"
-                                                }),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(typography::MICRO))
-                                                .text_color(theme.text_dim)
-                                                .child("请确认设备处于同一局域网，组播受限时可直接在下方输入 IP 连接。"),
-                                        ),
-                                )
-                            },
-                        )
-                        .children(self.ui.discovered_devices.iter().map(|candidate| {
-                            let already_added = false;
-                            let already_paired = self.ui.is_device_paired(&candidate.id);
-                            let incompatible = !candidate.compatible;
-                            let (lat_text, lat_color) =
-                                format_device_latency(candidate.latency_ms, theme);
-                            let candidate_clone = candidate.clone();
+                        .child(
                             div()
-                                .p(px(10.0))
-                                .rounded(px(radius::LG))
-                                .bg(theme.surface_base)
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .flex_1()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .size(px(34.0))
-                                                .flex_shrink_0()
-                                                .rounded(px(radius::MD))
-                                                .bg(theme.surface_raised)
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .child(icons::render(
-                                                    icons::for_device_icon(
-                                                        crate::view_model::DeviceIconKind::infer(
-                                                            candidate.device_kind,
-                                                            &candidate.name,
-                                                        ),
-                                                    ),
-                                                    17.0,
-                                                    if incompatible {
-                                                        theme.amber_400
-                                                    } else {
-                                                        theme.cyan_400
-                                                    },
-                                                )),
-                                        )
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .flex_1()
-                                                .h(px(34.0))
-                                                .flex()
-                                                .flex_col()
-                                                .justify_between()
-                                                .py(px(1.0))
-                                                .child(
-                                                    div()
-                                                        .text_size(px(typography::XS))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(theme.text_white)
-                                                        .truncate()
-                                                        .child(candidate.name.clone()),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap_2()
-                                                        .font_family(typography::FONT_MONO)
-                                                        .text_size(px(typography::MICRO))
-                                                        .child(
-                                                            div()
-                                                                .text_color(theme.text_muted)
-                                                                .truncate()
-                                                                .child(candidate.address.clone()),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .whitespace_nowrap()
-                                                                .font_weight(FontWeight::SEMIBOLD)
-                                                                .text_color(lat_color)
-                                                                .child(lat_text),
-                                                        ),
-                                                ),
-                                        ),
-                                )
-                                .child(
-                                    Button::new(
-                                        format!("add-discovered-{}", candidate.id),
-                                        if incompatible {
-                                            "协议不兼容"
-                                        } else if already_added {
-                                            "已添加"
-                                        } else if already_paired {
-                                            "+ 添加"
-                                        } else {
-                                            "首次配对"
-                                        },
-                                    )
-                                    .variant(if incompatible {
-                                        ButtonVariant::Secondary
-                                    } else if already_added {
-                                        ButtonVariant::SuccessTinted
-                                    } else {
-                                        ButtonVariant::Primary
-                                    })
-                                    .size(ButtonSize::Xs)
-                                    .disabled(already_added || incompatible)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if this.pairing.is_paired(&candidate_clone.id) {
-                                            this.add_discovered_device(&candidate_clone);
-                                            cx.notify();
-                                        } else if let Ok(device_id) =
-                                            DeviceId::new(candidate_clone.id.clone())
-                                        {
-                                            this.begin_device_pairing(
-                                                PairingTarget {
-                                                    device_id,
-                                                    device_name: candidate_clone.name.clone(),
-                                                    device_kind: candidate_clone.device_kind,
-                                                    address: candidate_clone.address.clone(),
-                                                    transport_badge: candidate_clone
-                                                        .transport_badge
-                                                        .clone(),
-                                                    has_camera: candidate_clone.has_camera,
-                                                },
-                                                cx,
-                                            );
-                                        }
-                                    }))
-                                    .render(theme),
-                                )
-                        })),
+                                .text_size(px(typography::XXS))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.rose_400)
+                                .child(err_text),
+                        ),
                 )
-                .when_some(self.ui.pairing_notice.clone(), |col, notice| {
-                    col.child(
-                        div()
-                            .px(px(10.0))
-                            .py(px(6.0))
-                            .rounded(px(radius::MD))
-                            .bg(theme.surface_base)
-                            .text_size(px(typography::MICRO))
-                            .text_color(theme.text_secondary)
-                            .child(notice),
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .when(
+                        self.ui.discovered_devices.is_empty() && self.ui.discovery_error.is_none(),
+                        |list| {
+                            list.child(
+                                div()
+                                    .p_3()
+                                    .rounded(px(radius::LG))
+                                    .bg(theme.surface_base)
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_size(px(typography::XS))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.text_secondary)
+                                            .child(if self.ui.all_discovered_already_added {
+                                                lang.text(Message::AllFoundAdded)
+                                            } else if self.ui.is_scanning {
+                                                lang.text(Message::SearchingLan)
+                                            } else {
+                                                lang.text(Message::NoNewLanDevice)
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(typography::MICRO))
+                                            .text_color(theme.text_dim)
+                                            .child(lang.text(Message::LanDiscoveryHint)),
+                                    ),
+                            )
+                        },
                     )
-                })
-                .child(div().mt_auto().child(manual_connect_card));
+                    .children(self.ui.discovered_devices.iter().map(|candidate| {
+                        let already_added = false;
+                        let already_paired = self.ui.is_device_paired(&candidate.id);
+                        let incompatible = !candidate.compatible;
+                        let (lat_text, lat_color) =
+                            format_device_latency(candidate.latency_ms, theme);
+                        let candidate_clone = candidate.clone();
+                        div()
+                            .p(px(10.0))
+                            .rounded(px(radius::LG))
+                            .bg(theme.surface_base)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .size(px(34.0))
+                                            .flex_shrink_0()
+                                            .rounded(px(radius::MD))
+                                            .bg(theme.surface_raised)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(icons::render(
+                                                icons::for_device_icon(
+                                                    crate::view_model::DeviceIconKind::infer(
+                                                        candidate.device_kind,
+                                                        &candidate.name,
+                                                    ),
+                                                ),
+                                                17.0,
+                                                if incompatible {
+                                                    theme.amber_400
+                                                } else {
+                                                    theme.cyan_400
+                                                },
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .h(px(34.0))
+                                            .flex()
+                                            .flex_col()
+                                            .justify_between()
+                                            .py(px(1.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(typography::XS))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(theme.text_white)
+                                                    .truncate()
+                                                    .child(candidate.name.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .font_family(typography::FONT_MONO)
+                                                    .text_size(px(typography::MICRO))
+                                                    .child(
+                                                        div()
+                                                            .text_color(theme.text_muted)
+                                                            .truncate()
+                                                            .child(candidate.address.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .whitespace_nowrap()
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(lat_color)
+                                                            .child(lat_text),
+                                                    ),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                Button::new(
+                                    format!("add-discovered-{}", candidate.id),
+                                    if incompatible {
+                                        lang.text(Message::ProtocolIncompatible)
+                                    } else if already_added {
+                                        lang.text(Message::Added)
+                                    } else if already_paired {
+                                        lang.text(Message::Add)
+                                    } else {
+                                        lang.text(Message::FirstPair)
+                                    },
+                                )
+                                .variant(if incompatible {
+                                    ButtonVariant::Secondary
+                                } else if already_added {
+                                    ButtonVariant::SuccessTinted
+                                } else {
+                                    ButtonVariant::Primary
+                                })
+                                .size(ButtonSize::Xs)
+                                .disabled(already_added || incompatible)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.pairing.is_paired(&candidate_clone.id) {
+                                        this.add_discovered_device(&candidate_clone);
+                                        cx.notify();
+                                    } else if let Ok(device_id) =
+                                        DeviceId::new(candidate_clone.id.clone())
+                                    {
+                                        this.begin_device_pairing(
+                                            PairingTarget {
+                                                device_id,
+                                                device_name: candidate_clone.name.clone(),
+                                                device_kind: candidate_clone.device_kind,
+                                                address: candidate_clone.address.clone(),
+                                                transport_badge: candidate_clone
+                                                    .transport_badge
+                                                    .clone(),
+                                                has_camera: candidate_clone.has_camera,
+                                            },
+                                            cx,
+                                        );
+                                    }
+                                }))
+                                .render(theme),
+                            )
+                    })),
+            )
+            .when_some(self.ui.pairing_notice.clone(), |col, notice| {
+                col.child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(radius::MD))
+                        .bg(theme.surface_base)
+                        .text_size(px(typography::MICRO))
+                        .text_color(theme.text_secondary)
+                        .child(lang.notice(&notice)),
+                )
+            })
+            .child(div().mt_auto().child(manual_connect_card));
 
         let qr_column = div()
             .w(px(196.0))
@@ -1649,7 +1709,7 @@ impl DesktopView {
                             .text_size(px(typography::XS))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text_secondary)
-                            .child("扫码添加"),
+                            .child(lang.text(Message::ScanQrToAdd)),
                     )
                     .child(
                         div()
@@ -1659,7 +1719,7 @@ impl DesktopView {
                             .bg(theme.cyan_tint_bg)
                             .text_size(px(typography::MICRO))
                             .text_color(theme.cyan_400)
-                            .child("免配置"),
+                            .child(lang.text(Message::NoSetup)),
                     ),
             )
             .child(
@@ -1691,7 +1751,7 @@ impl DesktopView {
                                 div()
                                     .text_size(px(typography::MICRO))
                                     .text_color(theme.text_dim)
-                                    .child("等待局域网 IP"),
+                                    .child(lang.text(Message::WaitingLanIp)),
                             )
                     }),
             )
@@ -1709,7 +1769,7 @@ impl DesktopView {
                     .child(
                         self.ui
                             .local_address_text()
-                            .unwrap_or_else(|| "等待局域网连接".into()),
+                            .unwrap_or_else(|| lang.text(Message::WaitingLanConnection).into()),
                     ),
             );
 
@@ -1729,6 +1789,7 @@ impl DesktopView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let lang = self.ui.language;
         let device_id = menu.device_id.clone();
         let device_name = menu.device_name.clone();
         let rename_device_id = menu.device_id.clone();
@@ -1757,7 +1818,11 @@ impl DesktopView {
                 div()
                     .id("device-context-menu")
                     .role(Role::Menu)
-                    .aria_label(format!("{} 操作菜单", menu.device_name))
+                    .aria_label(format!(
+                        "{}{}",
+                        menu.device_name,
+                        lang.text(Message::DeviceActionsSuffix)
+                    ))
                     .absolute()
                     .left(gpui::px(menu.pos_x))
                     .top(gpui::px(menu.pos_y))
@@ -1778,7 +1843,7 @@ impl DesktopView {
                         div()
                             .id("ctx-menu-rename-device")
                             .role(Role::MenuItem)
-                            .aria_label("重命名设备")
+                            .aria_label(lang.text(Message::RenameDevice))
                             .focusable()
                             .tab_stop(true)
                             .w_full()
@@ -1818,13 +1883,13 @@ impl DesktopView {
                                 cx.notify();
                             }))
                             .child(icons::render(Icon::DeviceMobile, 14.0, theme.cyan_400))
-                            .child("重命名设备"),
+                            .child(lang.text(Message::RenameDevice)),
                     )
                     .child(
                         div()
                             .id("ctx-menu-remove-device")
                             .role(Role::MenuItem)
-                            .aria_label("移除设备")
+                            .aria_label(lang.text(Message::RemoveDevice))
                             .focusable()
                             .tab_stop(true)
                             .w_full()
@@ -1850,7 +1915,7 @@ impl DesktopView {
                                 cx.notify();
                             }))
                             .child(icons::render(Icon::Close, 14.0, theme.rose_400))
-                            .child("移除设备"),
+                            .child(lang.text(Message::RemoveDevice)),
                     ),
             )
     }
@@ -1862,6 +1927,7 @@ impl DesktopView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let lang = self.ui.language;
         let device_id = pending.device_id.clone();
 
         div()
@@ -1882,7 +1948,11 @@ impl DesktopView {
                 div()
                     .id("remove-device-modal-dialog")
                     .role(Role::Dialog)
-                    .aria_label(format!("确认移除设备 {}", pending.device_name))
+                    .aria_label(format!(
+                        "{}{}",
+                        lang.text(Message::ConfirmRemovePrefix),
+                        pending.device_name
+                    ))
                     .w(px(336.0))
                     .max_w_full()
                     .p_5()
@@ -1920,14 +1990,19 @@ impl DesktopView {
                                     .text_color(theme.text_white)
                                     .text_center()
                                     .truncate()
-                                    .child(format!("移除 “{}”？", pending.device_name)),
+                                    .child(format!(
+                                        "{}{}{}",
+                                        lang.text(Message::RemoveQuestionPrefix),
+                                        pending.device_name,
+                                        lang.text(Message::RemoveQuestionSuffix)
+                                    )),
                             )
                             .child(
                                 div()
                                     .text_size(px(typography::XS))
                                     .text_color(theme.text_muted)
                                     .text_center()
-                                    .child("移除后将取消配对，下次连接需要重新确认"),
+                                    .child(lang.text(Message::RemoveWarning)),
                             ),
                     )
                     .child(
@@ -1937,7 +2012,7 @@ impl DesktopView {
                             .items_center()
                             .gap_2()
                             .child(
-                                Button::new("remove-device-cancel", "取消")
+                                Button::new("remove-device-cancel", lang.text(Message::Cancel))
                                     .variant(ButtonVariant::Secondary)
                                     .size(ButtonSize::Md)
                                     .full_width(true)
@@ -1948,7 +2023,7 @@ impl DesktopView {
                                     .render(theme),
                             )
                             .child(
-                                Button::new("remove-device-confirm", "移除")
+                                Button::new("remove-device-confirm", lang.text(Message::Remove))
                                     .variant(ButtonVariant::Danger)
                                     .size(ButtonSize::Md)
                                     .full_width(true)
@@ -1969,6 +2044,7 @@ impl DesktopView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let lang = self.ui.language;
         let input_focused = self.ui.focused_input_id.as_deref() == Some("rename-device-input");
 
         div()
@@ -1990,7 +2066,11 @@ impl DesktopView {
                 div()
                     .id("rename-device-modal-dialog")
                     .role(Role::Dialog)
-                    .aria_label(format!("重命名设备 {}", pending.original_name))
+                    .aria_label(format!(
+                        "{} {}",
+                        lang.text(Message::RenameDevice),
+                        pending.original_name
+                    ))
                     .w(px(336.0))
                     .max_w_full()
                     .p_5()
@@ -2016,20 +2096,21 @@ impl DesktopView {
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(theme.text_white)
                                     .text_center()
-                                    .child("重命名设备"),
+                                    .child(lang.text(Message::RenameDevice)),
                             )
                             .child(
                                 div()
                                     .text_size(px(typography::XS))
                                     .text_color(theme.text_muted)
                                     .text_center()
-                                    .child("留空将恢复设备原始名称"),
+                                    .child(lang.text(Message::RenameHint)),
                             ),
                     )
                     .child(
                         div().w_full().child(
                             Input::new("rename-device-input", pending.draft_name.clone())
-                                .placeholder("输入设备备注名...")
+                                .language(lang)
+                                .placeholder(lang.text(Message::RenamePlaceholder))
                                 .focused(input_focused)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.ui.focused_input_id = Some("rename-device-input".into());
@@ -2069,7 +2150,7 @@ impl DesktopView {
                                     .text_size(px(typography::MICRO))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.text_muted)
-                                    .child("设备图标"),
+                                    .child(lang.text(Message::DeviceIcon)),
                             )
                             .child(
                                 div().w_full().grid().grid_cols(4).gap_1p5().children(
@@ -2079,7 +2160,7 @@ impl DesktopView {
                                             div()
                                                 .id(format!("rename-device-icon-{}", kind.as_str()))
                                                 .role(Role::Button)
-                                                .aria_label(kind.label())
+                                                .aria_label(lang.display_label(kind.label()))
                                                 .py_2()
                                                 .rounded(px(radius::LG))
                                                 .bg(if selected {
@@ -2126,7 +2207,7 @@ impl DesktopView {
                                                         } else {
                                                             theme.text_secondary
                                                         })
-                                                        .child(kind.label()),
+                                                        .child(lang.display_label(kind.label())),
                                                 )
                                         },
                                     ),
@@ -2140,7 +2221,7 @@ impl DesktopView {
                             .items_center()
                             .gap_2()
                             .child(
-                                Button::new("rename-device-cancel", "取消")
+                                Button::new("rename-device-cancel", lang.text(Message::Cancel))
                                     .variant(ButtonVariant::Secondary)
                                     .size(ButtonSize::Md)
                                     .full_width(true)
@@ -2152,7 +2233,7 @@ impl DesktopView {
                                     .render(theme),
                             )
                             .child(
-                                Button::new("rename-device-save", "保存")
+                                Button::new("rename-device-save", lang.text(Message::Save))
                                     .variant(ButtonVariant::Primary)
                                     .size(ButtonSize::Md)
                                     .full_width(true)

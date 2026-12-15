@@ -586,7 +586,7 @@ pub struct IosReceivingStatusView {
     pub overflow_drops: u64,
 }
 
-/// Latest authenticated remote microphone control requests received from a paired PC.
+/// Latest authenticated remote microphone (Input Track) control requests received from a paired PC.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct IosRemoteMicControlView {
     pub mic_request_seq: u64,
@@ -594,6 +594,14 @@ pub struct IosRemoteMicControlView {
     pub requested_target_device_id: Option<String>,
     pub input_request_seq: u64,
     pub requested_input_device_id: Option<String>,
+}
+
+/// Latest authenticated remote playback (Output Track) control requests received from a paired PC.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct IosRemotePlaybackControlView {
+    pub playback_request_seq: u64,
+    pub requested_playback_enabled: Option<bool>,
+    pub requested_source_device_id: Option<String>,
 }
 
 /// Immutable state snapshot returned to Swift on every poll tick.
@@ -611,6 +619,7 @@ pub struct IosCoreSnapshot {
     pub streaming: IosStreamingStatusView,
     pub receiving: IosReceivingStatusView,
     pub remote_mic_control: IosRemoteMicControlView,
+    pub remote_playback_control: IosRemotePlaybackControlView,
     pub remote_video_control: IosRemoteVideoControlView,
     pub inbound_tally: TallyState,
     pub last_error: Option<String>,
@@ -694,7 +703,9 @@ pub struct IosAudioEngine {
     last_control_seen: HashMap<String, Instant>,
     local_input_devices: Vec<RemoteInputDevice>,
     selected_input_device_id: Option<String>,
+    allow_remote_control: bool,
     remote_mic_control: IosRemoteMicControlView,
+    remote_playback_control: IosRemotePlaybackControlView,
     remote_video_control: IosRemoteVideoControlView,
     inbound_tally: TallyState,
     last_error: Option<String>,
@@ -804,7 +815,9 @@ impl IosAudioEngine {
             last_control_seen: HashMap::new(),
             local_input_devices: Vec::new(),
             selected_input_device_id: None,
+            allow_remote_control: true,
             remote_mic_control: IosRemoteMicControlView::default(),
+            remote_playback_control: IosRemotePlaybackControlView::default(),
             remote_video_control: IosRemoteVideoControlView::default(),
             inbound_tally: TallyState::default(),
             last_error: None,
@@ -1293,7 +1306,7 @@ impl IosAudioEngine {
                 is_default: true,
             }],
             capturable_apps: Vec::new(),
-            allow_remote_control: true,
+            allow_remote_control: self.allow_remote_control,
             stream_bitrate_kbps: self.stream_bitrate_kbps,
             mic_enabled: self.streaming_target_device_id.is_some(),
             selected_input_device_id: self.selected_input_device_id.clone(),
@@ -1409,12 +1422,23 @@ impl IosAudioEngine {
                     want_peer_send,
                     want_peer_play,
                 } => {
-                    self.set_playback_enabled(want_peer_play);
-                    self.remote_mic_control.mic_request_seq =
-                        self.remote_mic_control.mic_request_seq.wrapping_add(1);
-                    self.remote_mic_control.requested_mic_enabled = Some(want_peer_send);
-                    self.remote_mic_control.requested_target_device_id =
-                        Some(inbound.peer_device_id.clone());
+                    if self.allow_remote_control {
+                        self.set_playback_enabled(want_peer_play);
+                        self.remote_playback_control.playback_request_seq = self
+                            .remote_playback_control
+                            .playback_request_seq
+                            .wrapping_add(1);
+                        self.remote_playback_control.requested_playback_enabled =
+                            Some(want_peer_play);
+                        self.remote_playback_control.requested_source_device_id =
+                            Some(inbound.peer_device_id.clone());
+
+                        self.remote_mic_control.mic_request_seq =
+                            self.remote_mic_control.mic_request_seq.wrapping_add(1);
+                        self.remote_mic_control.requested_mic_enabled = Some(want_peer_send);
+                        self.remote_mic_control.requested_target_device_id =
+                            Some(inbound.peer_device_id.clone());
+                    }
                     let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
                     let snap = self.build_local_control_snapshot();
                     let _ = self
@@ -1425,14 +1449,18 @@ impl IosAudioEngine {
                     requester_listen_port,
                     enabled,
                 } => {
-                    self.remote_mic_control.mic_request_seq =
-                        self.remote_mic_control.mic_request_seq.wrapping_add(1);
-                    self.remote_mic_control.requested_mic_enabled = Some(enabled);
-                    self.remote_mic_control.requested_target_device_id =
-                        Some(inbound.peer_device_id.clone());
+                    if self.allow_remote_control {
+                        self.remote_mic_control.mic_request_seq =
+                            self.remote_mic_control.mic_request_seq.wrapping_add(1);
+                        self.remote_mic_control.requested_mic_enabled = Some(enabled);
+                        self.remote_mic_control.requested_target_device_id =
+                            Some(inbound.peer_device_id.clone());
+                    }
                     let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
                     let mut snap = self.build_local_control_snapshot();
-                    snap.mic_enabled = enabled;
+                    if self.allow_remote_control {
+                        snap.mic_enabled = enabled;
+                    }
                     let _ = self
                         .audio_transport
                         .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
@@ -1441,10 +1469,12 @@ impl IosAudioEngine {
                     requester_listen_port,
                     device_id,
                 } => {
-                    self.selected_input_device_id = device_id.clone();
-                    self.remote_mic_control.input_request_seq =
-                        self.remote_mic_control.input_request_seq.wrapping_add(1);
-                    self.remote_mic_control.requested_input_device_id = device_id;
+                    if self.allow_remote_control {
+                        self.selected_input_device_id = device_id.clone();
+                        self.remote_mic_control.input_request_seq =
+                            self.remote_mic_control.input_request_seq.wrapping_add(1);
+                        self.remote_mic_control.requested_input_device_id = device_id;
+                    }
                     let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
                     let snap = self.build_local_control_snapshot();
                     let _ = self
@@ -1455,16 +1485,18 @@ impl IosAudioEngine {
                     requester_listen_port,
                     config,
                 } => {
-                    self.remote_video_control.video_request_seq =
-                        self.remote_video_control.video_request_seq.wrapping_add(1);
-                    self.remote_video_control.width = config.width;
-                    self.remote_video_control.height = config.height;
-                    self.remote_video_control.fps = config.fps;
-                    self.remote_video_control.bitrate_kbps = config.bitrate_kbps;
-                    self.remote_video_control.lens_index = config.lens_index;
-                    self.remote_video_control.mirrored = config.mirrored;
-                    self.remote_video_control.zoom_tenths = config.zoom_tenths;
-                    self.remote_video_control.stabilization = config.stabilization;
+                    if self.allow_remote_control {
+                        self.remote_video_control.video_request_seq =
+                            self.remote_video_control.video_request_seq.wrapping_add(1);
+                        self.remote_video_control.width = config.width;
+                        self.remote_video_control.height = config.height;
+                        self.remote_video_control.fps = config.fps;
+                        self.remote_video_control.bitrate_kbps = config.bitrate_kbps;
+                        self.remote_video_control.lens_index = config.lens_index;
+                        self.remote_video_control.mirrored = config.mirrored;
+                        self.remote_video_control.zoom_tenths = config.zoom_tenths;
+                        self.remote_video_control.stabilization = config.stabilization;
+                    }
                     let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
                     let snap = self.build_local_control_snapshot();
                     let _ = self
@@ -1475,7 +1507,17 @@ impl IosAudioEngine {
                     requester_listen_port,
                     device_id,
                 } => {
-                    self.set_playback_enabled(device_id.is_some());
+                    if self.allow_remote_control {
+                        let want_play = device_id.is_some();
+                        self.set_playback_enabled(want_play);
+                        self.remote_playback_control.playback_request_seq = self
+                            .remote_playback_control
+                            .playback_request_seq
+                            .wrapping_add(1);
+                        self.remote_playback_control.requested_playback_enabled = Some(want_play);
+                        self.remote_playback_control.requested_source_device_id =
+                            Some(inbound.peer_device_id.clone());
+                    }
                     let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
                     let snap = self.build_local_control_snapshot();
                     let _ = self
@@ -1486,7 +1528,9 @@ impl IosAudioEngine {
                     requester_listen_port,
                     muted,
                 } => {
-                    self.set_playback_muted(muted);
+                    if self.allow_remote_control {
+                        self.set_playback_muted(muted);
+                    }
                     let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
                     let snap = self.build_local_control_snapshot();
                     let _ = self
@@ -1497,7 +1541,9 @@ impl IosAudioEngine {
                     requester_listen_port,
                     bitrate_kbps,
                 } => {
-                    self.set_bitrate_kbps(bitrate_kbps);
+                    if self.allow_remote_control {
+                        self.set_bitrate_kbps(bitrate_kbps);
+                    }
                     let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
                     let snap = self.build_local_control_snapshot();
                     let _ = self
@@ -1508,7 +1554,9 @@ impl IosAudioEngine {
                     requester_listen_port,
                     level,
                 } => {
-                    self.ingest_slot.set_denoise_level(level);
+                    if self.allow_remote_control {
+                        self.ingest_slot.set_denoise_level(level);
+                    }
                     let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
                     let snap = self.build_local_control_snapshot();
                     let _ = self
@@ -1796,6 +1844,7 @@ impl IosAudioEngine {
             streaming,
             receiving,
             remote_mic_control: self.remote_mic_control.clone(),
+            remote_playback_control: self.remote_playback_control.clone(),
             remote_video_control: self.remote_video_control.clone(),
             inbound_tally: self.inbound_tally,
             last_error: self.last_error.clone(),

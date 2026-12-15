@@ -10,6 +10,7 @@ use gpui::{
 
 use crate::{
     icons::{self, Icon},
+    localization::{Language, Message},
     theme::{Theme, radius, sp as px, typography},
 };
 
@@ -31,6 +32,7 @@ pub struct Popover {
     width: Option<f32>,
     on_close: Option<CloseHandler>,
     content: Option<AnyElement>,
+    language: Language,
 }
 
 #[allow(dead_code, reason = "full Popover builder API")]
@@ -43,11 +45,17 @@ impl Popover {
             width: None,
             on_close: None,
             content: None,
+            language: Language::SimplifiedChinese,
         }
     }
 
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = Some(title.into());
+        self
+    }
+
+    pub fn language(mut self, language: Language) -> Self {
+        self.language = language;
         self
     }
 
@@ -128,7 +136,7 @@ impl Popover {
                         .focusable()
                         .tab_stop(true)
                         .role(Role::Button)
-                        .aria_label("关闭弹层")
+                        .aria_label(self.language.text(Message::ClosePopover))
                         .size(px(24.0))
                         .rounded(px(radius::MD))
                         .bg(gpui::rgba(0x00000000))

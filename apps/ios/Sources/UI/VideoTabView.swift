@@ -58,7 +58,7 @@ struct VideoTabView: View {
                     set: { coordinator.updateVideoSourceMode($0) }
                 )) {
                     ForEach(VideoSourceMode.allCases) { mode in
-                        Text(mode.shortTitle).tag(mode)
+                        Text(localizedUIString(mode.shortTitle)).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -77,16 +77,16 @@ struct VideoTabView: View {
         switch coordinator.videoSourceMode {
         case .camera:
             return coordinator.videoTelemetry.active
-                ? "推流中 · UDP \(coordinator.activeVideoPort)"
-                : "H.264 硬件编码"
+                ? localizedUIFormat("推流中 · UDP %d", coordinator.activeVideoPort)
+                : localizedUIString("H.264 硬件编码")
         case .screenBroadcast:
             return coordinator.isBroadcastReceiving
-                ? "录屏推送中 · UDP \(coordinator.activeVideoPort)"
-                : "ReplayKit 录屏"
+                ? localizedUIFormat("录屏推送中 · UDP %d", coordinator.activeVideoPort)
+                : localizedUIString("ReplayKit 录屏")
         case .systemAudioOnly:
             return coordinator.isBroadcastReceiving
-                ? "系统声音推送中 · 48kHz"
-                : "仅采集系统声音"
+                ? localizedUIString("系统声音推送中 · 48kHz")
+                : localizedUIString("仅采集系统声音")
         }
     }
 
@@ -196,9 +196,9 @@ struct VideoTabView: View {
             return "LIVE · \(tel.resolutionLabel) · \(tel.fps) fps · \(AudioBitratePreset.formatMeasuredBitrate(tel.bitrateBps))"
         }
         if coordinator.isSessionActive && coordinator.videoEnabled {
-            return "推流中 · \(coordinator.videoResolution.label) \(coordinator.videoFps.label)"
+            return localizedUIFormat("推流中 · %@ %@", coordinator.videoResolution.label, coordinator.videoFps.label)
         }
-        return "预览 · \(coordinator.videoResolution.label) \(coordinator.videoFps.label)"
+        return localizedUIFormat("预览 · %@ %@", coordinator.videoResolution.label, coordinator.videoFps.label)
     }
 
     private var cameraSettingsCard: some View {
@@ -387,14 +387,14 @@ struct VideoTabView: View {
     private func replayKitCardSubtitle(telemetry: VideoStreamTelemetry, isAudioOnly: Bool) -> String {
         if isAudioOnly {
             if coordinator.isBroadcastReceiving {
-                return "正在将本机 App 声音（48kHz .audioApp）推流至电脑，已跳过视频编码以降低耗电"
+                return localizedUIString("正在将本机 App 声音（48kHz .audioApp）推流至电脑，已跳过视频编码以降低耗电")
             }
-            return "通过 ReplayKit 仅采集本机 App 声音并跳过视频 H.264 编码，无额外视频带宽占用"
+            return localizedUIString("通过 ReplayKit 仅采集本机 App 声音并跳过视频 H.264 编码，无额外视频带宽占用")
         }
         if coordinator.isBroadcastReceiving {
             return "\(telemetry.resolutionLabel) · \(telemetry.fps) fps · \(AudioBitratePreset.formatMeasuredBitrate(telemetry.bitrateBps))"
         }
-        return "通过 ReplayKit 实时推送整机画面与可选系统音频"
+        return localizedUIString("通过 ReplayKit 实时推送整机画面与可选系统音频")
     }
 
     private var videoMasterToggleCard: some View {
@@ -402,7 +402,7 @@ struct VideoTabView: View {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(coordinator.videoSourceMode == .systemAudioOnly ? "启用系统声音采集" : "启用视频采集推流")
+                        Text(localizedUIString(coordinator.videoSourceMode == .systemAudioOnly ? "启用系统声音采集" : "启用视频采集推流"))
                             .font(.headline)
                         Text(
                             coordinator.videoEnabled

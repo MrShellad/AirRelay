@@ -107,14 +107,6 @@ impl AppThemePreset {
             _ => Self::ObsidianDark,
         }
     }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::ObsidianDark => "深邃暗黑",
-            Self::MidnightSlate => "午夜深蓝",
-            Self::StudioLight => "纯净浅色",
-        }
-    }
 }
 
 /// A curated, installed UI font family discovered lazily when the user opens Settings.

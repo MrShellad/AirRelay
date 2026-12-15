@@ -3,7 +3,7 @@
 //!
 //! Strictly decoupled from `relay-core` and GPUI rendering widgets.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use relay_core::{
@@ -13,7 +13,7 @@ use relay_core::{
 use relay_protocol::{
     control::{
         CameraTelemetryMetadata, DeviceHealthMetadata, MetadataFrame, MetadataPayload,
-        PeerAudioRole, PeerAudioStateSnapshot, TallyState,
+        PeerAudioStateSnapshot, TallyState,
     },
     discovery::DeviceKind,
 };
@@ -244,7 +244,7 @@ impl Default for MasterBusState {
             gain: DEFAULT_PRESET_VOLUME_GAIN,
             muted: false,
             local_enabled: true,
-            remote_enabled: true,
+            remote_enabled: false,
             limiter_enabled: true,
             sample_rate_khz: 48,
             stream_bitrate_kbps: 128,
@@ -378,16 +378,6 @@ impl SettingsTab {
         Self::Streaming,
         Self::Network,
     ];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::General => "常规",
-            Self::Appearance => "外观",
-            Self::AudioVideo => "音视频",
-            Self::Streaming => "串流",
-            Self::Network => "网络与端口",
-        }
-    }
 }
 
 /// Top-level tab of the right sidebar separating track/video settings, local output routing,
@@ -653,7 +643,6 @@ pub struct MediaUiState {
     pub encrypted_transport: bool,
     pub force_controller_denoise: bool,
     pub remote_peer_states: HashMap<String, PeerAudioStateSnapshot>,
-    pub desired_remote_roles: HashMap<String, PeerAudioRole>,
     pub remote_control_notice: Option<String>,
     /// NDI-inspired tally feedback pushed by a remote receiver/mixer to this desktop endpoint.
     pub inbound_tally: TallyState,
@@ -669,6 +658,10 @@ pub struct MediaUiState {
     pub capturable_apps: Vec<AudioProcessEntry>,
     pub output_devices: Vec<AudioOutputDeviceEntry>,
     pub master_output_device_ids: Vec<String>,
+    /// Subset of `master_output_device_ids` currently enabled (open WASAPI render sink).
+    pub enabled_local_output_device_ids: HashSet<String>,
+    /// Subset of `audio_streaming_target_ids` currently enabled for remote output.
+    pub enabled_remote_output_device_ids: HashSet<String>,
     pub show_capture_source_popover: bool,
     pub capture_drawer_progress: f32,
     pub live_latency_ms: Option<u32>,
@@ -687,6 +680,8 @@ pub struct MediaUiState {
     pub show_settings_modal: bool,
     pub active_settings_tab: SettingsTab,
     pub theme_preset: AppThemePreset,
+    pub language_choice: crate::localization::LanguageChoice,
+    pub language: crate::localization::Language,
     /// Empty string means system default (`Segoe UI`).
     pub font_family: String,
     /// Lazily populated only when the user opens Settings (never scanned at startup).
@@ -720,7 +715,6 @@ pub struct MediaUiState {
     pub mixer_tracks: Vec<MixerTrack>,
     pub active_sidebar_tab: SidebarTab,
     pub active_mixer_tab: MixerTab,
-    pub hovered_mixer_track_id: Option<String>,
     pub default_preset_gain: u8,
     pub master_bus: MasterBusState,
     pub inspector_panel_tab: InspectorPanelTab,
@@ -763,7 +757,6 @@ impl Default for MediaUiState {
             encrypted_transport: false,
             force_controller_denoise: false,
             remote_peer_states: HashMap::new(),
-            desired_remote_roles: HashMap::new(),
             remote_control_notice: None,
             inbound_tally: TallyState::default(),
             peer_last_pong: HashMap::new(),
@@ -775,6 +768,8 @@ impl Default for MediaUiState {
             capturable_apps: Vec::new(),
             output_devices: Vec::new(),
             master_output_device_ids: Vec::new(),
+            enabled_local_output_device_ids: HashSet::new(),
+            enabled_remote_output_device_ids: HashSet::new(),
             show_capture_source_popover: false,
             capture_drawer_progress: 0.0,
             live_latency_ms: None,
@@ -790,6 +785,8 @@ impl Default for MediaUiState {
             show_settings_modal: false,
             active_settings_tab: SettingsTab::General,
             theme_preset: AppThemePreset::ObsidianDark,
+            language_choice: crate::localization::LanguageChoice::SimplifiedChinese,
+            language: crate::localization::Language::SimplifiedChinese,
             font_family: String::new(),
             available_fonts: None,
             ui_scale_pct: 115,
@@ -823,7 +820,6 @@ impl Default for MediaUiState {
             mixer_tracks: Vec::new(),
             active_sidebar_tab: SidebarTab::Devices,
             active_mixer_tab: MixerTab::Devices,
-            hovered_mixer_track_id: None,
             default_preset_gain: DEFAULT_PRESET_VOLUME_GAIN,
             master_bus: MasterBusState::default(),
             inspector_panel_tab: InspectorPanelTab::TrackSettings,
@@ -847,8 +843,11 @@ impl MediaUiState {
     pub fn validate_manual_address(&mut self) -> bool {
         let trimmed = self.manual_address.trim();
         if trimmed.is_empty() || !trimmed.contains(':') {
-            self.manual_address_error =
-                Some("请输入有效的 IP:端口（例如 192.168.1.105:8899）".into());
+            self.manual_address_error = Some(
+                self.language
+                    .text(crate::localization::Message::InvalidManualAddress)
+                    .into(),
+            );
             false
         } else {
             self.manual_address_error = None;
@@ -970,6 +969,14 @@ impl MediaUiState {
         self.incoming_audio_peers.iter().any(|id| id == device_id)
     }
 
+    pub fn is_local_output_enabled(&self, device_id: &str) -> bool {
+        self.enabled_local_output_device_ids.contains(device_id)
+    }
+
+    pub fn is_remote_output_enabled(&self, device_id: &str) -> bool {
+        self.enabled_remote_output_device_ids.contains(device_id)
+    }
+
     pub fn is_streaming_to(&self, device_id: &str) -> bool {
         self.audio_streaming_target_ids
             .iter()
@@ -1017,13 +1024,17 @@ impl MediaUiState {
     }
 
     pub fn master_levels(&self) -> (f32, f32) {
-        if !self.vmic_enabled || self.master_bus.muted {
+        let local_active = self.vmic_enabled && self.master_bus.local_enabled;
+        let remote_active = self.master_bus.remote_enabled;
+        if self.master_bus.muted || (!local_active && !remote_active) {
             return (0.0, 0.0);
         }
         let mut sum_l = 0.0f32;
         let mut sum_r = 0.0f32;
         for track in &self.mixer_tracks {
-            if !track.route.feeds_virtual_mic() {
+            let feeds_any = (local_active && track.route.feeds_virtual_mic())
+                || (remote_active && track.route.feeds_phone_output());
+            if !feeds_any {
                 continue;
             }
             let (l, r) = self.effective_track_levels(track);
@@ -1194,7 +1205,11 @@ impl MediaUiState {
         if !matches!(self.latency_ping_status, LatencyPingStatus::Running) {
             self.latency_ping_status = LatencyPingStatus::Idle;
         }
-        self.diagnostics_export_notice = Some("已重置诊断统计计数".into());
+        self.diagnostics_export_notice = Some(
+            self.language
+                .text(crate::localization::Message::DiagnosticsResetNotice)
+                .into(),
+        );
     }
 
     /// Returns effective cumulative counters relative to the last user reset.
