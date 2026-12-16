@@ -5,8 +5,7 @@ import SwiftUI
 /// 4. Appearance & Haptics  5. Diagnostics & Telemetry  6. About
 struct SettingsTabView: View {
     @ObservedObject var coordinator: AirRelayCoordinator
-    @State private var showRenameLocalAlert = false
-    @State private var localNameDraft = ""
+    @State private var showRenameLocalSheet = false
 
     var body: some View {
         VStack(spacing: 18) {
@@ -17,15 +16,15 @@ struct SettingsTabView: View {
             diagnosticsSection
             aboutSection
         }
-        .alert("修改本机名称", isPresented: $showRenameLocalAlert) {
-            TextField("输入本机显示名称", text: $localNameDraft)
-                .autocorrectionDisabled(true)
-            Button("取消", role: .cancel) {}
-            Button("保存") {
-                coordinator.updateLocalDeviceName(localNameDraft)
+        .sheet(isPresented: $showRenameLocalSheet) {
+            RenamePromptSheet(
+                title: "修改本机名称",
+                placeholder: "输入本机显示名称",
+                hint: "该名称将用于局域网设备发现与配对展示，留空则恢复系统默认设备名。",
+                initialValue: coordinator.localDeviceName
+            ) { newName in
+                coordinator.updateLocalDeviceName(newName)
             }
-        } message: {
-            Text("该名称将用于局域网设备发现与配对展示，留空则恢复系统默认设备名。")
         }
     }
 
@@ -410,8 +409,7 @@ struct SettingsTabView: View {
                     HIGCardDivider().padding(.leading, 16)
 
                     Button {
-                        localNameDraft = coordinator.localDeviceName
-                        showRenameLocalAlert = true
+                        showRenameLocalSheet = true
                     } label: {
                         HStack(spacing: 8) {
                             Text("本机名称")

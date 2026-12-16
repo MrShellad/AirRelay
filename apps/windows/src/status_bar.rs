@@ -21,6 +21,16 @@ impl DesktopView {
     ) -> impl IntoElement {
         let active_mix = self.ui.active_virtual_mic_track_count();
         let total_mix = self.ui.mixer_tracks.len();
+        let outbound_live_count = if self.ui.master_bus.remote_enabled {
+            self.ui
+                .audio_streaming_target_ids
+                .iter()
+                .filter(|id| self.ui.is_remote_output_enabled(id))
+                .count()
+        } else {
+            0
+        };
+        let inbound_live_count = self.ui.incoming_audio_peers.len();
         let lang = self.ui.language;
 
         div()
@@ -68,12 +78,13 @@ impl DesktopView {
                 div()
                     .flex()
                     .items_center()
-                    .gap_4()
+                    .gap_3()
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_1()
+                            .whitespace_nowrap()
                             .text_color(theme.text_dim)
                             .child(lang.text(Message::PacketLossColon))
                             .child(
@@ -84,74 +95,71 @@ impl DesktopView {
                     )
                     .child(
                         div()
+                            .px_2()
+                            .py(px(2.0))
+                            .rounded(px(radius::FULL))
+                            .bg(if inbound_live_count > 0 {
+                                theme.emerald_tint_bg
+                            } else {
+                                theme.surface_base
+                            })
                             .flex()
                             .items_center()
                             .gap_1()
-                            .text_color(theme.text_dim)
-                            .child(lang.text(Message::TransportProtocol))
-                            .child(
-                                div()
-                                    .text_color(theme.text_secondary)
-                                    .child("QUIC Datagram"),
-                            ),
+                            .whitespace_nowrap()
+                            .text_color(if inbound_live_count > 0 {
+                                theme.emerald_400
+                            } else {
+                                theme.text_muted
+                            })
+                            .child(icons::render(
+                                if inbound_live_count > 0 {
+                                    Icon::MicrophoneFill
+                                } else {
+                                    Icon::Microphone
+                                },
+                                11.0,
+                                if inbound_live_count > 0 {
+                                    theme.emerald_400
+                                } else {
+                                    theme.text_dim
+                                },
+                            ))
+                            .child(format!("收 {inbound_live_count}")),
                     )
                     .child(
                         div()
+                            .px_2()
+                            .py(px(2.0))
+                            .rounded(px(radius::FULL))
+                            .bg(if outbound_live_count > 0 {
+                                theme.blue_tint_bg
+                            } else {
+                                theme.surface_base
+                            })
                             .flex()
                             .items_center()
                             .gap_1()
-                            .text_color(theme.text_dim)
-                            .child(lang.text(Message::AudioLink))
-                            .child({
-                                let (label, color) = match self.ui.audio_connection_status {
-                                    AudioConnectionStatus::Idle => {
-                                        ("Opus 48kHz / 5ms".to_string(), theme.text_secondary)
-                                    }
-                                    AudioConnectionStatus::Connecting => (
-                                        format!("{}…", lang.text(Message::Connecting)),
-                                        theme.cyan_400,
-                                    ),
-                                    AudioConnectionStatus::Connected {
-                                        codec: AudioCodec::Opus,
-                                    } => ("Opus 48kHz / 5ms".to_string(), theme.emerald_400),
-                                    AudioConnectionStatus::Connected {
-                                        codec: AudioCodec::PcmI16,
-                                    } => ("PCM 48kHz / 5ms".to_string(), theme.cyan_400),
-                                    AudioConnectionStatus::Connected {
-                                        codec: AudioCodec::PcmI24,
-                                    } => ("Hi-Res 24-bit / 2.5ms".to_string(), theme.amber_400),
-                                    AudioConnectionStatus::Reconnecting { attempt } => (
-                                        format!(
-                                            "{}{attempt})…",
-                                            lang.text(Message::ReconnectingShortPrefix)
-                                        ),
-                                        theme.amber_400,
-                                    ),
-                                    AudioConnectionStatus::RejectedUnpaired => (
-                                        lang.text(Message::UnpairedBlocked).to_string(),
-                                        theme.rose_400,
-                                    ),
-                                };
-                                let is_hires_live = matches!(
-                                    self.ui.audio_connection_status,
-                                    AudioConnectionStatus::Connected {
-                                        codec: AudioCodec::PcmI24
-                                    }
-                                );
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .when(is_hires_live, |row| {
-                                        row.child(icons::render(
-                                            Icon::HiResBadge,
-                                            14.0,
-                                            theme.amber_400,
-                                        ))
-                                    })
-                                    .text_color(color)
-                                    .child(label)
-                            }),
+                            .whitespace_nowrap()
+                            .text_color(if outbound_live_count > 0 {
+                                theme.blue_300
+                            } else {
+                                theme.text_muted
+                            })
+                            .child(icons::render(
+                                if outbound_live_count > 0 {
+                                    Icon::SpeakerHighFill
+                                } else {
+                                    Icon::SpeakerHigh
+                                },
+                                11.0,
+                                if outbound_live_count > 0 {
+                                    theme.blue_400
+                                } else {
+                                    theme.text_dim
+                                },
+                            ))
+                            .child(format!("发 {outbound_live_count}")),
                     )
                     .child(
                         Button::new("status-diagnostics-btn", lang.text(Message::Diagnostics))

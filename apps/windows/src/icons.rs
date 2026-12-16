@@ -33,6 +33,7 @@ pub enum Icon {
     MusicNotes,
     Globe,
     MonitorPlay,
+    MonitorPlayFill,
     ChatCircleDots,
     SlidersHorizontal,
     Gear,
@@ -110,6 +111,7 @@ fn svg_bytes(icon: Icon) -> &'static [u8] {
         Icon::MusicNotes => include_bytes!("../assets/phosphor/regular/music-notes.svg"),
         Icon::Globe => include_bytes!("../assets/phosphor/regular/globe.svg"),
         Icon::MonitorPlay => include_bytes!("../assets/phosphor/regular/monitor-play.svg"),
+        Icon::MonitorPlayFill => include_bytes!("../assets/phosphor/fill/monitor-play-fill.svg"),
         Icon::ChatCircleDots => include_bytes!("../assets/phosphor/regular/chat-circle-dots.svg"),
         Icon::SlidersHorizontal => {
             include_bytes!("../assets/phosphor/regular/sliders-horizontal.svg")

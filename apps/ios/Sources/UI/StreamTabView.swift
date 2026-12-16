@@ -24,7 +24,6 @@ struct StreamTabView: View {
             microphoneCard(streaming: streaming)
             videoCaptureCard
             pcAudioReceiveCard(receiving: receiving)
-            pipelineSummaryStrip(streaming: streaming)
         }
         .sheet(isPresented: $showRemoteRoutingSheet) {
             RemoteRoutingSheetView(coordinator: coordinator)
@@ -204,16 +203,15 @@ struct StreamTabView: View {
                     Image(systemName: coordinator.micEnabled ? "mic.fill" : "mic.slash")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(coordinator.micEnabled ? Color.accentColor : Color.secondary)
-                    Text("高精度无线麦克风")
+                    Text("麦克风")
                         .font(.headline)
-                    if coordinator.micEnabled {
-                        Text(coordinator.currentMicDbText)
-                            .font(.caption2.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(streaming.active ? Color.cyan : Color.secondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    }
+                    HIGBadgePill(
+                        text: coordinator.selectedBitrate.isHiRes24Bit
+                            ? "Hi-Res 24-bit"
+                            : coordinator.selectedBitrate.shortLabel,
+                        foreground: coordinator.selectedBitrate.isHiRes24Bit ? Color.orange : Color.accentColor,
+                        background: (coordinator.selectedBitrate.isHiRes24Bit ? Color.orange : Color.accentColor).opacity(0.15)
+                    )
                     Spacer()
                     Toggle("", isOn: Binding(
                         get: { coordinator.micEnabled },
@@ -319,7 +317,7 @@ struct StreamTabView: View {
                     Image(systemName: coordinator.videoEnabled ? coordinator.videoSourceMode.symbolName : "video.slash")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(coordinator.videoEnabled ? Color.accentColor : Color.secondary)
-                    Text("画面与系统音采集")
+                    Text("视频流")
                         .font(.headline)
                     if coordinator.videoEnabled && (tel.active || (isAudioOnly && coordinator.isBroadcastReceiving)) {
                         HIGBadgePill(
@@ -437,7 +435,7 @@ struct StreamTabView: View {
                     Image(systemName: coordinator.isSessionActive && receiving.active ? "speaker.wave.2.fill" : "speaker.wave.2")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(coordinator.isSessionActive && receiving.active ? Color.cyan : Color.secondary)
-                    Text("接收电脑音频")
+                    Text("扬声器")
                         .font(.headline)
                     if coordinator.isSessionActive && receiving.active {
                         HIGBadgePill(
@@ -571,44 +569,6 @@ struct StreamTabView: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 48, alignment: .trailing)
         }
-    }
-
-    private func pipelineSummaryStrip(streaming: IosStreamingStatus) -> some View {
-        Button {
-            coordinator.currentTab = .settings
-        } label: {
-            HIGCard(padding: 15) {
-                HStack(spacing: 10) {
-                    HIGBadgePill(
-                        text: coordinator.encryptedTransport ? "QUIC 加密" : "局域网 UDP 直连",
-                        foreground: coordinator.encryptedTransport ? .blue : .green,
-                        background: (coordinator.encryptedTransport ? Color.blue : Color.green).opacity(0.15)
-                    )
-                    HIGBadgePill(
-                        text: coordinator.selectedBitrate.isHiRes24Bit
-                            ? "Hi-Res 24-bit"
-                            : coordinator.selectedBitrate.label,
-                        foreground: coordinator.selectedBitrate.isHiRes24Bit ? Color.orange : Color.cyan,
-                        background: (coordinator.selectedBitrate.isHiRes24Bit ? Color.orange : Color.cyan).opacity(0.15)
-                    )
-                    Spacer()
-                    if coordinator.isSessionActive, let latency = coordinator.effectiveLatencyMs {
-                        Text("\(latency) ms")
-                            .font(.caption.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(.green)
-                    } else if coordinator.isSessionActive, let bps = streaming.measuredBitrateBps {
-                        Text(AudioBitratePreset.formatMeasuredBitrate(bps))
-                            .font(.caption.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-        }
-        .buttonStyle(.plain)
     }
 }
 

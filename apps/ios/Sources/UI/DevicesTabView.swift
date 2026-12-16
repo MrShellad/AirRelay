@@ -9,18 +9,30 @@ private struct PendingUndoDelete: Equatable {
     var remainingSeconds: Int
 }
 
+private enum DevicesActiveSheet: Identifiable {
+    case qrScanner
+    case rename(IosPairedDevice)
+
+    var id: String {
+        switch self {
+        case .qrScanner:
+            return "qrScanner"
+        case .rename(let device):
+            return "rename-\(device.deviceId)"
+        }
+    }
+}
+
 /// Tab 3: Devices ("设备") — remote service management only (paired remote services,
 /// per-service routing enablement for future multi-service support, Bonjour discovery, manual pairing).
 /// Local streaming behaviors (start/stop session, mic, video, PC playback) live strictly in StreamTabView.
 struct DevicesTabView: View {
     @ObservedObject var coordinator: AirRelayCoordinator
     @State private var showManualForm = false
-    @State private var showQrScanner = false
+    @State private var activeSheet: DevicesActiveSheet?
     @State private var manualHost = ""
     @State private var manualPort = "8899"
     @State private var openSwipeDeviceId: String?
-    @State private var renamingDevice: IosPairedDevice?
-    @State private var renameDraft = ""
     @State private var pendingUndoDelete: PendingUndoDelete?
     @State private var pendingDeleteTask: Task<Void, Never>?
 
@@ -42,36 +54,27 @@ struct DevicesTabView: View {
         .onDisappear {
             commitPendingDeleteIfNeeded()
         }
-        .sheet(isPresented: $showQrScanner) {
-            QrCodeScannerSheet(
-                onScanned: { code in
-                    coordinator.beginQrPairing(rawPayload: code)
-                },
-                onOpenSettings: {
-                    coordinator.openSystemSettings()
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .qrScanner:
+                QrCodeScannerSheet(
+                    onScanned: { code in
+                        coordinator.beginQrPairing(rawPayload: code)
+                    },
+                    onOpenSettings: {
+                        coordinator.openSystemSettings()
+                    }
+                )
+            case .rename(let device):
+                RenamePromptSheet(
+                    title: "修改设备名称",
+                    placeholder: "输入设备备注名称",
+                    hint: "留空保存将恢复远端设备原始名称。",
+                    initialValue: coordinator.displayName(for: device)
+                ) { newName in
+                    coordinator.renameRemoteDevice(deviceId: device.deviceId, newName: newName)
                 }
-            )
-        }
-        .alert(
-            "修改设备名称",
-            isPresented: Binding(
-                get: { renamingDevice != nil },
-                set: { if !$0 { renamingDevice = nil } }
-            )
-        ) {
-            TextField("输入设备备注名称", text: $renameDraft)
-                .autocorrectionDisabled(true)
-            Button("取消", role: .cancel) {
-                renamingDevice = nil
             }
-            Button("保存") {
-                if let target = renamingDevice {
-                    coordinator.renameRemoteDevice(deviceId: target.deviceId, newName: renameDraft)
-                }
-                renamingDevice = nil
-            }
-        } message: {
-            Text("留空保存将恢复远端设备原始名称。")
         }
     }
 
@@ -188,8 +191,7 @@ struct DevicesTabView: View {
                                 hapticsEnabled: coordinator.hapticsEnabled,
                                 openSwipeDeviceId: $openSwipeDeviceId,
                                 onRename: {
-                                    renameDraft = displayTitle
-                                    renamingDevice = device
+                                    activeSheet = .rename(device)
                                 },
                                 onDelete: {
                                     scheduleUndoDelete(for: device, displayName: displayTitle)
@@ -394,7 +396,7 @@ struct DevicesTabView: View {
             HIGCard(padding: 0) {
                 VStack(spacing: 0) {
                     Button {
-                        showQrScanner = true
+                        activeSheet = .qrScanner
                     } label: {
                         HStack(spacing: 12) {
                             ZStack {
@@ -564,6 +566,7 @@ private struct PairedDeviceSwipeRow<Content: View>: View {
                         }
                         .frame(width: renameFillWidth)
                         .frame(maxHeight: .infinity)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
 
@@ -608,13 +611,14 @@ private struct PairedDeviceSwipeRow<Content: View>: View {
                             }
                     }
                 )
-                .offset(x: offset)
                 .contentShape(Rectangle())
                 .onTapGesture {
                     if abs(offset) > 1 {
                         close()
                     }
                 }
+                .offset(x: offset)
+                .zIndex(1)
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 14, coordinateSpace: .local)
                         .onChanged { value in

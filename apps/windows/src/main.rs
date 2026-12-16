@@ -988,6 +988,7 @@ impl DesktopView {
             );
         }
         self.ui.device_context_menu = None;
+        self.ui.active_device_properties_id = None;
         self.ui.pending_remove_device = None;
         self.ui.pending_rename_device = None;
         self.ui.show_add_device_popover = false;
@@ -1395,6 +1396,12 @@ impl Render for DesktopView {
                     .when_some(self.ui.device_context_menu.clone(), |view, menu| {
                         view.child(self.render_device_context_menu(&menu, theme, cx))
                     })
+                    .when_some(
+                        self.ui.active_device_properties_id.clone(),
+                        |view, dev_id| {
+                            view.child(self.render_device_properties_modal(&dev_id, theme, cx))
+                        },
+                    )
                     .when_some(self.ui.pending_remove_device.clone(), |view, pending| {
                         view.child(self.render_remove_device_modal(&pending, theme, cx))
                     })

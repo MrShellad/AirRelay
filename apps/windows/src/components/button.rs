@@ -214,10 +214,14 @@ impl Button {
                     style.bg(theme.focus_surface).text_color(theme.text_white)
                 });
             if let Some(on_click) = self.on_click {
-                el = el.on_click(move |event, window, cx| {
-                    cx.stop_propagation();
-                    on_click(event, window, cx);
-                });
+                el = el
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |event, window, cx| {
+                        cx.stop_propagation();
+                        on_click(event, window, cx);
+                    });
             }
             if let Some(on_key) = self.on_key_activate {
                 el = el.on_key_down(move |event: &KeyDownEvent, window, cx| {

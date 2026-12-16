@@ -989,20 +989,9 @@ impl DesktopView {
             theme.text_primary
         };
 
-        let input_btn_label = if in_mixer {
-            lang.text(Message::InputTrackActive)
-        } else {
-            lang.text(Message::AddInputTrack)
-        };
         let is_output_selected = self.ui.is_streaming_to(&device.id);
         let is_output_enabled = self.ui.is_remote_output_enabled(&device.id);
-        let output_btn_label = if is_output_enabled && self.ui.master_bus.remote_enabled {
-            lang.text(Message::OutputTrackLive)
-        } else if is_output_selected {
-            lang.text(Message::OutputTrackActive)
-        } else {
-            lang.text(Message::OutputTrack)
-        };
+        let is_output_live = is_output_enabled && self.ui.master_bus.remote_enabled;
 
         let device_health = self
             .ui
@@ -1229,71 +1218,101 @@ impl DesktopView {
                     div()
                         .flex()
                         .items_center()
-                        .gap_2()
-                        .child(
-                            Button::new(format!("pool-input-track-{}", device.id), input_btn_label)
-                                .icon(if in_mixer {
-                                    Icon::MicrophoneFill
-                                } else {
-                                    Icon::Microphone
-                                })
-                                .variant(if in_mixer {
-                                    ButtonVariant::SuccessTinted
-                                } else {
-                                    ButtonVariant::Secondary
-                                })
-                                .size(ButtonSize::Sm)
-                                .full_width(true)
-                                .disabled(!device.is_online && !in_mixer)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let addr = input_device_addr.parse().ok();
-                                    if this.ui.has_track(&format!("{input_device_id}-mic")) {
-                                        this.audio.disable_device_input_track(
-                                            &input_device_id,
-                                            addr,
-                                            &mut this.ui,
-                                        );
-                                    } else {
-                                        this.audio.enable_device_input_track(
-                                            &input_device_id,
-                                            addr,
-                                            &mut this.ui,
-                                        );
-                                    }
-                                    cx.notify();
-                                }))
-                                .render(theme),
-                        )
+                        .gap_1p5()
                         .child(
                             Button::new(
-                                format!("pool-output-track-{}", device.id),
-                                output_btn_label,
+                                format!("pool-input-track-{}", device.id),
+                                lang.text(Message::InputTrack),
                             )
-                            .icon(if is_output_active {
-                                Icon::SpeakerHighFill
+                            .icon(if in_mixer {
+                                Icon::MicrophoneFill
                             } else {
-                                Icon::SpeakerHigh
+                                Icon::Microphone
                             })
-                            .variant(if is_output_active {
-                                ButtonVariant::Tinted
+                            .variant(if in_mixer {
+                                ButtonVariant::SuccessTinted
                             } else {
                                 ButtonVariant::Secondary
                             })
                             .size(ButtonSize::Sm)
                             .full_width(true)
-                            .disabled(!device.is_online && !is_output_active)
+                            .disabled(!device.is_online && !in_mixer)
+                            .tooltip(Tooltip::state(
+                                lang.text(Message::InputTrack),
+                                if in_mixer {
+                                    lang.text(Message::Added)
+                                } else {
+                                    lang.text(Message::NotAdded)
+                                },
+                                if in_mixer {
+                                    TooltipTone::Success
+                                } else {
+                                    TooltipTone::Neutral
+                                },
+                            ))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if !this.audio.is_sending_to(&output_device_id) {
-                                    if let Ok(addr) = output_device_addr.parse() {
-                                        this.audio.start_sending_to(
-                                            &output_device_id,
-                                            addr,
-                                            &mut this.ui,
-                                        );
-                                    }
-                                } else if !this.ui.is_remote_output_enabled(&output_device_id) {
-                                    this.audio.deselect_remote_output_route(
+                                let addr = input_device_addr.parse().ok();
+                                if this.ui.has_track(&format!("{input_device_id}-mic")) {
+                                    this.audio.disable_device_input_track(
+                                        &input_device_id,
+                                        addr,
+                                        &mut this.ui,
+                                    );
+                                } else {
+                                    this.audio.enable_device_input_track(
+                                        &input_device_id,
+                                        addr,
+                                        &mut this.ui,
+                                    );
+                                }
+                                cx.notify();
+                            }))
+                            .render(theme),
+                        )
+                        .child(
+                            Button::new(
+                                format!("pool-output-track-{}", device.id),
+                                lang.text(Message::OutputTrack),
+                            )
+                            .icon(if is_output_selected {
+                                Icon::SpeakerHighFill
+                            } else {
+                                Icon::SpeakerHigh
+                            })
+                            .variant(if is_output_live {
+                                ButtonVariant::Tinted
+                            } else if is_output_selected {
+                                ButtonVariant::Selected
+                            } else {
+                                ButtonVariant::Secondary
+                            })
+                            .size(ButtonSize::Sm)
+                            .full_width(true)
+                            .disabled(!device.is_online && !is_output_selected)
+                            .tooltip(Tooltip::state(
+                                lang.text(Message::OutputTrack),
+                                if is_output_live {
+                                    lang.text(Message::StreamingLive)
+                                } else if is_output_selected {
+                                    lang.text(Message::ReadyToStream)
+                                } else {
+                                    lang.text(Message::NotAdded)
+                                },
+                                if is_output_live {
+                                    TooltipTone::Info
+                                } else {
+                                    TooltipTone::Neutral
+                                },
+                            ))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.audio.is_sending_to(&output_device_id)
+                                    || this.ui.is_remote_output_enabled(&output_device_id)
+                                {
+                                    this.audio.stop_sending_to(&output_device_id, &mut this.ui);
+                                } else if let Ok(addr) = output_device_addr.parse() {
+                                    this.audio.start_sending_to(
                                         &output_device_id,
+                                        addr,
                                         &mut this.ui,
                                     );
                                 }
@@ -1303,16 +1322,18 @@ impl DesktopView {
                         )
                         .when(device.has_camera, |row| {
                             let cam_dev_id = id.clone();
+                            let video_on = is_video_active || is_receiving_video;
                             row.child(
                                 Button::new(
                                     format!("pool-cam-{}", device.id),
-                                    if is_video_active {
-                                        lang.text(Message::VideoPreviewing)
-                                    } else {
-                                        lang.text(Message::SetAsVideo)
-                                    },
+                                    lang.text(Message::VideoTrack),
                                 )
-                                .variant(if is_video_active {
+                                .icon(if video_on {
+                                    Icon::MonitorPlayFill
+                                } else {
+                                    Icon::MonitorPlay
+                                })
+                                .variant(if video_on {
                                     ButtonVariant::Tinted
                                 } else {
                                     ButtonVariant::Secondary
@@ -1320,9 +1341,29 @@ impl DesktopView {
                                 .size(ButtonSize::Sm)
                                 .full_width(true)
                                 .disabled(!device.is_online)
+                                .tooltip(Tooltip::state(
+                                    lang.text(Message::VideoTrack),
+                                    if video_on {
+                                        lang.text(Message::VideoPreviewing)
+                                    } else {
+                                        lang.text(Message::SetAsVideo)
+                                    },
+                                    if video_on {
+                                        TooltipTone::Info
+                                    } else {
+                                        TooltipTone::Neutral
+                                    },
+                                ))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.selected_device_id = Some(cam_dev_id.clone());
-                                    this.ui.inspector_target = InspectorTarget::VideoStage;
+                                    let is_same_device = this.selected_device_id.as_deref()
+                                        == Some(cam_dev_id.as_str());
+                                    if is_same_device && this.ui.show_video_stage {
+                                        this.ui.show_video_stage = false;
+                                    } else {
+                                        this.selected_device_id = Some(cam_dev_id.clone());
+                                        this.ui.inspector_target = InspectorTarget::VideoStage;
+                                        this.ui.show_video_stage = true;
+                                    }
                                     cx.notify();
                                 }))
                                 .render(theme),
@@ -1792,6 +1833,7 @@ impl DesktopView {
         let lang = self.ui.language;
         let device_id = menu.device_id.clone();
         let device_name = menu.device_name.clone();
+        let props_device_id = menu.device_id.clone();
         let rename_device_id = menu.device_id.clone();
         let rename_device_name = menu.device_name.clone();
 
@@ -1839,6 +1881,42 @@ impl DesktopView {
                     .on_mouse_down(MouseButton::Right, |_, _, cx| {
                         cx.stop_propagation();
                     })
+                    .child(
+                        div()
+                            .id("ctx-menu-device-properties")
+                            .role(Role::MenuItem)
+                            .aria_label("属性")
+                            .focusable()
+                            .tab_stop(true)
+                            .w_full()
+                            .px(px(10.0))
+                            .py(px(8.0))
+                            .rounded(px(radius::LG))
+                            .bg(theme.popover_bg)
+                            .hover(move |style| style.bg(theme.surface_hover))
+                            .focus_visible(move |style| style.bg(theme.focus_surface))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .text_size(px(typography::XS))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text_primary)
+                            .whitespace_nowrap()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ui.device_context_menu = None;
+                                this.ui.active_device_properties_id = Some(props_device_id.clone());
+                                if let Some(dev) =
+                                    this.devices.iter().find(|d| d.id == props_device_id)
+                                    && let Ok(addr) = dev.address.parse()
+                                {
+                                    this.audio.query_remote_peer_state(addr);
+                                }
+                                cx.notify();
+                            }))
+                            .child(icons::render(Icon::SlidersHorizontal, 14.0, theme.blue_400))
+                            .child("属性"),
+                    )
                     .child(
                         div()
                             .id("ctx-menu-rename-device")
@@ -2244,6 +2322,795 @@ impl DesktopView {
                             ),
                     ),
             )
+    }
+
+    /// Concise HUD modal displaying bidirectional link & live network telemetry for a single paired device.
+    pub(crate) fn render_device_properties_modal(
+        &self,
+        device_id: &str,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let Some(device) = self.devices.iter().find(|d| d.id == device_id) else {
+            return div().id("device-properties-empty").into_any_element();
+        };
+
+        let in_mixer = self.ui.has_track(&device.audio_source_id);
+        let is_receiving_audio = self
+            .ui
+            .incoming_audio_peers
+            .iter()
+            .any(|id| id == &device.id);
+        let is_output_selected = self
+            .ui
+            .audio_streaming_target_ids
+            .iter()
+            .any(|id| id == &device.id);
+        let is_output_live = is_output_selected
+            && self.ui.is_remote_output_enabled(&device.id)
+            && self.ui.master_bus.remote_enabled
+            && !self.ui.master_bus.muted;
+        let is_audio_active = is_receiving_audio || is_output_live;
+        let is_receiving_video = self.ui.video_telemetry.active
+            && self.ui.video_telemetry.peer_device_id.as_deref() == Some(device.id.as_str());
+
+        let snapshot = self.ui.remote_peer_states.get(&device.id);
+        let metadata = self.ui.peer_metadata.get(&device.id);
+        let refresh_addr = device.address.clone();
+
+        let icon_kind = self
+            .ui
+            .resolved_device_icon(&device.id, device.device_kind, &device.name);
+        let icon = icons::for_device_icon(icon_kind);
+        let accent = if device.is_online {
+            theme.emerald_400
+        } else {
+            theme.text_muted
+        };
+
+        // Format codec/bitrate spec consistently for both inbound and outbound cards.
+        let format_audio_spec = |kbps: u16| -> (&'static str, Rgba) {
+            match kbps {
+                2304 => ("Hi-Res 24b", theme.amber_400),
+                0 => ("PCM 16b · 48k", theme.emerald_400),
+                64 => ("Opus 64k · 48k", theme.cyan_400),
+                128 => ("Opus 128k · 48k", theme.cyan_400),
+                192 => ("Opus 192k · 48k", theme.cyan_400),
+                320 => ("Opus 320k · 48k", theme.cyan_400),
+                _ => ("Opus · 48k", theme.cyan_400),
+            }
+        };
+
+        // Inbound status & peer audio spec (inside Inbound card to avoid ambiguity)
+        let (in_status, in_color, in_bg) = if is_receiving_audio {
+            ("接收中", theme.emerald_400, theme.emerald_tint_bg)
+        } else if in_mixer {
+            ("已加入", theme.cyan_400, theme.cyan_tint_bg)
+        } else {
+            ("未启用", theme.text_muted, theme.surface_base)
+        };
+        let (in_spec_label, in_spec_color) = match snapshot.map(|s| s.stream_bitrate_kbps) {
+            Some(kbps) => format_audio_spec(kbps),
+            None => ("等待同步", theme.text_muted),
+        };
+
+        // Outbound status & local outbound audio spec (inside Outbound card)
+        let (out_status, out_color, out_bg) = if is_output_live {
+            ("推流中", theme.blue_400, theme.blue_tint_bg)
+        } else if is_output_selected {
+            ("待推流", theme.cyan_400, theme.cyan_tint_bg)
+        } else {
+            ("未启用", theme.text_muted, theme.surface_base)
+        };
+        let (out_spec_label, out_spec_color) =
+            format_audio_spec(self.ui.master_bus.stream_bitrate_kbps);
+
+        // Reuse real-time stream latency when audio is active; fall back to probe RTT when idle.
+        let probe_rtt_ms = device
+            .latency_ms
+            .or_else(|| self.ui.peer_probe_rtt_ms.get(&device.id).copied());
+        let live_ms = if is_audio_active {
+            self.ui.live_latency_ms.or(probe_rtt_ms)
+        } else {
+            probe_rtt_ms
+        };
+        let (latency_val, latency_color) = match live_ms {
+            Some(ms) if ms <= 20 => (format!("{ms} ms"), theme.emerald_400),
+            Some(ms) if ms <= 60 => (format!("{ms} ms"), theme.amber_400),
+            Some(ms) => (format!("{ms} ms"), theme.rose_400),
+            None => ("—".to_string(), theme.text_muted),
+        };
+        let (avg_max_badge, max_scale_ms) =
+            if is_audio_active && let Some((avg, max)) = self.ui.latency_stats() {
+                (Some(format!("均 {avg} · 峰 {max} ms")), max.max(20))
+            } else {
+                (None, 20)
+            };
+        let samples: Vec<u32> = if is_audio_active {
+            self.ui.latency_history_ms.iter().copied().collect()
+        } else {
+            Vec::new()
+        };
+
+        // Live micro-metrics
+        let bitrate_text = if is_audio_active {
+            self.ui.live_bitrate_text()
+        } else {
+            "—".to_string()
+        };
+        let jitter_text = if is_audio_active {
+            self.ui
+                .live_buffer_depth_ms
+                .map(|ms| format!("{ms} ms"))
+                .unwrap_or_else(|| "0 ms".to_string())
+        } else {
+            "—".to_string()
+        };
+        let loss_count = if is_audio_active {
+            self.ui.live_packets_dropped + self.ui.pipeline_debug.plc_frames
+        } else {
+            0
+        };
+        let (loss_text, loss_color) = if is_audio_active {
+            let color = if loss_count > 0 {
+                theme.rose_400
+            } else {
+                theme.emerald_400
+            };
+            (self.ui.live_packet_loss_text(), color)
+        } else {
+            ("—".to_string(), theme.text_muted)
+        };
+        let (video_val, video_color) = if is_receiving_video {
+            let res = if self.ui.video_telemetry.height > 0 {
+                format!("{}p", self.ui.video_telemetry.height)
+            } else {
+                "实时".to_string()
+            };
+            (
+                format!("{res}·{:.0}fps", self.ui.video_telemetry.fps),
+                theme.blue_400,
+            )
+        } else if device.has_camera {
+            ("待机".to_string(), theme.text_secondary)
+        } else {
+            ("仅音频".to_string(), theme.text_muted)
+        };
+
+        let device_health = metadata.and_then(|m| m.health);
+        let battery_pill = device_health.and_then(|h| {
+            h.battery_percent.map(|pct| {
+                let text = if h.is_charging {
+                    format!("充电 {pct}%")
+                } else {
+                    format!("电量 {pct}%")
+                };
+                let color = if pct <= 20 && !h.is_charging {
+                    theme.rose_400
+                } else if h.is_charging {
+                    theme.emerald_400
+                } else {
+                    theme.text_secondary
+                };
+                (text, color)
+            })
+        });
+        let thermal_pill = device_health
+            .filter(|h| h.thermal_state.is_elevated())
+            .map(|h| self.ui.language.display_label(h.thermal_state.label()));
+
+        let remote_ctrl_badge = snapshot.map(|s| {
+            if s.allow_remote_control {
+                ("可遥控", theme.emerald_400)
+            } else {
+                ("仅只读", theme.text_muted)
+            }
+        });
+
+        let short_id = if device.id.len() > 14 {
+            format!("{}…{}", &device.id[..8], &device.id[device.id.len() - 4..])
+        } else {
+            device.id.clone()
+        };
+
+        let hud_metric = |label: &'static str, value: String, value_color: Rgba| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .px(px(10.0))
+                .py(px(8.0))
+                .rounded(px(radius::LG))
+                .bg(theme.surface_base)
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(typography::MICRO))
+                        .text_color(theme.text_muted)
+                        .whitespace_nowrap()
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .font_family(typography::FONT_MONO)
+                        .text_size(px(typography::XS))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(value_color)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(value),
+                )
+        };
+
+        div()
+            .id("device-properties-backdrop")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .bg(theme.modal_backdrop)
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.ui.active_device_properties_id = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("device-properties-hud")
+                    .role(Role::Dialog)
+                    .aria_label(format!("{} 属性", device.name))
+                    .w(px(468.0))
+                    .p(px(18.0))
+                    .rounded(px(radius::XXL))
+                    .bg(theme.popover_bg)
+                    .shadow(theme.shadow_floating())
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    // 1. Header: device icon + name + status pills + sync + close
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .size(px(42.0))
+                                            .flex_shrink_0()
+                                            .rounded(px(radius::XL))
+                                            .bg(if device.is_online {
+                                                theme.emerald_tint_bg
+                                            } else {
+                                                theme.surface_base
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(icons::render(icon, 20.0, accent)),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(4.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(typography::BASE))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(theme.text_white)
+                                                    .whitespace_nowrap()
+                                                    .truncate()
+                                                    .child(device.name.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .child(
+                                                        div()
+                                                            .px(px(7.0))
+                                                            .py(px(2.0))
+                                                            .rounded(px(radius::FULL))
+                                                            .bg(if device.is_online {
+                                                                theme.emerald_tint_bg
+                                                            } else {
+                                                                theme.surface_base
+                                                            })
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_1()
+                                                            .text_size(px(typography::MICRO))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(accent)
+                                                            .whitespace_nowrap()
+                                                            .child(
+                                                                div()
+                                                                    .size(px(6.0))
+                                                                    .rounded(px(radius::FULL))
+                                                                    .bg(accent),
+                                                            )
+                                                            .child(if device.is_online {
+                                                                "在线"
+                                                            } else {
+                                                                "离线"
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .px(px(7.0))
+                                                            .py(px(2.0))
+                                                            .rounded(px(radius::FULL))
+                                                            .bg(theme.surface_base)
+                                                            .text_size(px(typography::MICRO))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(theme.text_secondary)
+                                                            .whitespace_nowrap()
+                                                            .child(device.transport_badge.clone()),
+                                                    )
+                                                    .when_some(
+                                                        battery_pill,
+                                                        |row, (text, color)| {
+                                                            row.child(
+                                                                div()
+                                                                    .px(px(7.0))
+                                                                    .py(px(2.0))
+                                                                    .rounded(px(radius::FULL))
+                                                                    .bg(theme.surface_base)
+                                                                    .font_family(
+                                                                        typography::FONT_MONO,
+                                                                    )
+                                                                    .text_size(px(
+                                                                        typography::MICRO,
+                                                                    ))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(color)
+                                                                    .whitespace_nowrap()
+                                                                    .child(text),
+                                                            )
+                                                        },
+                                                    )
+                                                    .when_some(thermal_pill, |row, label| {
+                                                        row.child(
+                                                            div()
+                                                                .px(px(7.0))
+                                                                .py(px(2.0))
+                                                                .rounded(px(radius::FULL))
+                                                                .bg(theme.rose_tint_bg)
+                                                                .text_size(px(typography::MICRO))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(theme.rose_400)
+                                                                .whitespace_nowrap()
+                                                                .child(label),
+                                                        )
+                                                    }),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Button::icon_only(
+                                            "device-properties-sync",
+                                            Icon::Refresh,
+                                            "同步状态",
+                                        )
+                                        .variant(ButtonVariant::Ghost)
+                                        .size(ButtonSize::Sm)
+                                        .disabled(!device.is_online)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Ok(addr) = refresh_addr.parse() {
+                                                this.audio.query_remote_peer_state(addr);
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .render(theme),
+                                    )
+                                    .child(
+                                        Button::icon_only(
+                                            "device-properties-close",
+                                            Icon::Close,
+                                            "关闭",
+                                        )
+                                        .variant(ButtonVariant::Ghost)
+                                        .size(ButtonSize::Sm)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.ui.active_device_properties_id = None;
+                                            cx.notify();
+                                        }))
+                                        .render(theme),
+                                    ),
+                            ),
+                    )
+                    // 2. Bidirectional Link Cards (audio specs scoped per direction)
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_stretch()
+                            .gap_2()
+                            // Inbound Card (Device -> This PC)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px(px(12.0))
+                                    .py(px(10.0))
+                                    .rounded(px(radius::XL))
+                                    .bg(in_bg)
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .child(icons::render(
+                                                        if in_mixer || is_receiving_audio {
+                                                            Icon::MicrophoneFill
+                                                        } else {
+                                                            Icon::Microphone
+                                                        },
+                                                        15.0,
+                                                        in_color,
+                                                    ))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(typography::XS))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(theme.text_primary)
+                                                            .whitespace_nowrap()
+                                                            .child("输入链路"),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(typography::MICRO))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(in_color)
+                                                    .whitespace_nowrap()
+                                                    .child(in_status),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_size(px(typography::MICRO))
+                                                    .text_color(theme.text_muted)
+                                                    .whitespace_nowrap()
+                                                    .child("设备 → 本机"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .px(px(6.0))
+                                                    .py(px(2.0))
+                                                    .rounded(px(radius::SM))
+                                                    .bg(theme.surface_base)
+                                                    .font_family(typography::FONT_MONO)
+                                                    .text_size(px(typography::MICRO))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(in_spec_color)
+                                                    .whitespace_nowrap()
+                                                    .child(in_spec_label),
+                                            ),
+                                    ),
+                            )
+                            // Outbound Card (This PC -> Device)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px(px(12.0))
+                                    .py(px(10.0))
+                                    .rounded(px(radius::XL))
+                                    .bg(out_bg)
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .child(icons::render(
+                                                        if is_output_selected {
+                                                            Icon::SpeakerHighFill
+                                                        } else {
+                                                            Icon::SpeakerHigh
+                                                        },
+                                                        15.0,
+                                                        out_color,
+                                                    ))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(typography::XS))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(theme.text_primary)
+                                                            .whitespace_nowrap()
+                                                            .child("输出链路"),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(typography::MICRO))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(out_color)
+                                                    .whitespace_nowrap()
+                                                    .child(out_status),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_size(px(typography::MICRO))
+                                                    .text_color(theme.text_muted)
+                                                    .whitespace_nowrap()
+                                                    .child("本机 → 设备"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .px(px(6.0))
+                                                    .py(px(2.0))
+                                                    .rounded(px(radius::SM))
+                                                    .bg(theme.surface_base)
+                                                    .font_family(typography::FONT_MONO)
+                                                    .text_size(px(typography::MICRO))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(out_spec_color)
+                                                    .whitespace_nowrap()
+                                                    .child(out_spec_label),
+                                            ),
+                                    ),
+                            ),
+                    )
+                    // 3. Real-Time Latency Waveform & Network Telemetry HUD
+                    .child(
+                        div()
+                            .w_full()
+                            .p(px(12.0))
+                            .rounded(px(radius::XL))
+                            .bg(theme.surface_raised)
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(icons::render(
+                                                Icon::WifiHigh,
+                                                14.0,
+                                                theme.cyan_400,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .text_size(px(typography::XS))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(theme.text_primary)
+                                                    .whitespace_nowrap()
+                                                    .child("实时链路延迟"),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .when_some(avg_max_badge, |row, text| {
+                                                row.child(
+                                                    div()
+                                                        .font_family(typography::FONT_MONO)
+                                                        .text_size(px(typography::MICRO))
+                                                        .text_color(theme.text_muted)
+                                                        .whitespace_nowrap()
+                                                        .child(text),
+                                                )
+                                            })
+                                            .child(
+                                                div()
+                                                    .font_family(typography::FONT_MONO)
+                                                    .text_size(px(typography::SM))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(latency_color)
+                                                    .whitespace_nowrap()
+                                                    .child(latency_val),
+                                            ),
+                                    ),
+                            )
+                            // Reused live latency sparkline bar chart
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(40.0))
+                                    .px(px(6.0))
+                                    .py(px(5.0))
+                                    .rounded(px(radius::LG))
+                                    .bg(theme.input_bg)
+                                    .flex()
+                                    .items_end()
+                                    .gap(px(2.0))
+                                    .when(samples.is_empty(), |box_el| {
+                                        let idle_hint = if !device.is_online {
+                                            "设备离线 · 暂无链路数据"
+                                        } else if is_audio_active {
+                                            "正在采集实时延迟样本…"
+                                        } else {
+                                            "音频空闲 · 推流后显示实时延迟波形"
+                                        };
+                                        box_el.items_center().justify_center().child(
+                                            div()
+                                                .text_size(px(typography::MICRO))
+                                                .text_color(theme.text_dim)
+                                                .whitespace_nowrap()
+                                                .child(idle_hint),
+                                        )
+                                    })
+                                    .when(!samples.is_empty(), |box_el| {
+                                        box_el.children(samples.into_iter().map(|ms| {
+                                            let ratio =
+                                                (ms as f32 / max_scale_ms as f32).clamp(0.14, 1.0);
+                                            let bar_h = (ratio * 30.0).max(4.0);
+                                            let bar_color = if ms <= 20 {
+                                                theme.emerald_400
+                                            } else if ms <= 60 {
+                                                theme.amber_400
+                                            } else {
+                                                theme.rose_400
+                                            };
+                                            div()
+                                                .flex_1()
+                                                .h(px(bar_h))
+                                                .rounded(px(2.0))
+                                                .bg(bar_color)
+                                        }))
+                                    }),
+                            )
+                            // 4-column micro-telemetry strip
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_stretch()
+                                    .gap_1p5()
+                                    .child(hud_metric(
+                                        "实时码率",
+                                        bitrate_text,
+                                        if is_audio_active {
+                                            theme.text_white
+                                        } else {
+                                            theme.text_muted
+                                        },
+                                    ))
+                                    .child(hud_metric(
+                                        "抖动缓冲",
+                                        jitter_text,
+                                        if is_audio_active {
+                                            theme.cyan_400
+                                        } else {
+                                            theme.text_muted
+                                        },
+                                    ))
+                                    .child(hud_metric("丢包率", loss_text, loss_color))
+                                    .child(hud_metric("视频流", video_val, video_color)),
+                            ),
+                    )
+                    // 4. Compact Endpoint, Remote Permission & Identity Strip
+                    .child(
+                        div()
+                            .w_full()
+                            .px(px(12.0))
+                            .py(px(8.0))
+                            .rounded(px(radius::LG))
+                            .bg(theme.segmented_track)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .font_family(typography::FONT_MONO)
+                            .text_size(px(typography::MICRO))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .text_color(theme.text_secondary)
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .child(icons::render(
+                                        icons::for_transport_badge(&device.transport_badge),
+                                        12.0,
+                                        theme.cyan_400,
+                                    ))
+                                    .child(device.address.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .when_some(remote_ctrl_badge, |row, (text, color)| {
+                                        row.child(
+                                            div()
+                                                .px(px(6.0))
+                                                .py(px(1.0))
+                                                .rounded(px(radius::SM))
+                                                .bg(theme.surface_base)
+                                                .text_color(color)
+                                                .whitespace_nowrap()
+                                                .child(text),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .text_color(theme.text_muted)
+                                            .whitespace_nowrap()
+                                            .child(format!("ID {short_id}")),
+                                    ),
+                            ),
+                    ),
+            )
+            .into_any_element()
     }
 }
 
