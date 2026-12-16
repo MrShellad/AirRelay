@@ -208,6 +208,7 @@ impl DiscoveryAnnouncement {
             ("kind", self.device_kind.as_txt_value().to_string()),
             ("cap", self.capabilities.bits().to_string()),
             ("tr", self.transport_hint.as_txt_value().to_string()),
+            ("av", env!("CARGO_PKG_VERSION").to_string()),
         ]
     }
 
@@ -319,6 +320,12 @@ mod tests {
         };
 
         let mut records = ann.to_txt_records();
+        assert!(
+            records
+                .iter()
+                .any(|(k, v)| *k == "av" && v == env!("CARGO_PKG_VERSION")),
+            "mDNS TXT records should carry aligned app version (av)"
+        );
         records.push(("future_key", "future_value".into()));
 
         let parsed = DiscoveryAnnouncement::from_txt_records(

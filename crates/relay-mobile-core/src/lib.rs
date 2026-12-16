@@ -6,7 +6,11 @@
 //! - Isolates real-time TX/RX audio frames in lock-avoiding `rtrb` SPSC ring slots so UI polling
 //!   never contends with OS audio threads.
 
+pub mod audio_slots;
 pub mod engine;
+pub mod pairing_flow;
+pub mod remote_control;
+pub mod snapshot;
 
 pub use engine::*;
 

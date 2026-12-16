@@ -397,7 +397,7 @@ struct SettingsTabView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("AirRelay")
                                 .font(.headline)
-                            Text("v0.1.0 · 局域网低延迟音视频串流")
+                            Text("v\(AppVersionHelper.currentAppVersion) · 局域网低延迟音视频串流")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

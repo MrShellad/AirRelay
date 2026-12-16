@@ -290,7 +290,7 @@ impl DesktopView {
                                     .py_1()
                                     .text_size(px(typography::MICRO))
                                     .text_color(theme.text_dim)
-                                    .child("AirRelay Pro v0.1.0"),
+                                    .child(concat!("AirRelay Pro v", env!("CARGO_PKG_VERSION"))),
                             ),
                     )
                     // Right Content Pane

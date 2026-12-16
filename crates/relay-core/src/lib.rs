@@ -4,6 +4,7 @@ pub mod audio;
 pub mod denoise;
 pub mod discovery;
 pub mod pairing;
+pub mod remote_control;
 pub mod video;
 pub mod virtual_mic;
 

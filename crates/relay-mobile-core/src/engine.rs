@@ -9,57 +9,52 @@
 #![forbid(unsafe_code)]
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     f32::consts::TAU,
-    net::{IpAddr, SocketAddr},
+    net::SocketAddr,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
-        mpsc::{self, SyncSender, TrySendError},
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 use relay_core::{
-    audio::{
-        AudioConnectionStatus, AudioPlaybackSink, AudioTelemetryUpdate, compute_stereo_levels,
-    },
-    denoise::{DenoiseMode, VoiceDenoiser},
+    audio::{AudioConnectionStatus, AudioPlaybackSink, AudioTelemetryUpdate},
     pairing::{
         PairedDeviceRecord, PairedDeviceStore, PairingCodeGenerator, PairingOutcome,
-        PairingStateMachine, PairingTarget, PairingTransportEvent, PairingTransportPort,
+        PairingStateMachine, PairingTransportEvent, PairingTransportPort,
     },
+    remote_control::RemoteDirectionArbiter,
 };
 use relay_protocol::{
-    ProtocolVersion,
-    control::{
-        MetadataFrame, MetadataPayload, PeerAudioStateSnapshot, RemoteControlPacket,
-        RemoteInputDevice, RemoteOutputDevice, TallyState,
-    },
-    discovery::{
-        DEFAULT_SERVICE_PORT, DeviceId, DeviceKind, DiscoveryAnnouncement, PeerCapabilities,
-        TransportHint,
-    },
-    media::{AudioCodec, DEFAULT_CHANNELS, PCM_SAMPLES_PER_CHANNEL},
-    pairing::{DEFAULT_PAIRING_TTL_MS, PairingSignal, PeerFingerprint},
+    control::{MetadataFrame, MetadataPayload, RemoteControlPacket, RemoteInputDevice, TallyState},
+    discovery::{DEFAULT_SERVICE_PORT, DeviceId, DeviceKind, PeerCapabilities, TransportHint},
+    media::{AudioCodec, PCM_SAMPLES_PER_CHANNEL},
+    pairing::{DEFAULT_PAIRING_TTL_MS, PeerFingerprint},
 };
 use relay_transport::{
     JsonPairedDeviceStore, LanPairingTransport, QuinnAudioTransport, RemoteControlInbound,
     SystemPairingCodeGenerator,
 };
-use rtrb::{Consumer, Producer, RingBuffer};
-use serde::{Deserialize, Serialize};
 
-/// Interleaved stereo `f32` samples per 5 ms frame at 48 kHz (`240 * 2 = 480`).
-pub const FRAME_SAMPLES_INTERLEAVED: usize = PCM_SAMPLES_PER_CHANNEL * DEFAULT_CHANNELS as usize;
-
-/// Bounded outbound audio frame queue (`64 * 5 ms = 320 ms` ceiling) so even 100 ms OS capture
-/// bursts never drop frames, while real-time 5 ms RemoteIO callbacks stay near-zero depth.
-pub const AUDIO_TX_QUEUE_CAPACITY: usize = 64;
-
-/// Maximum samples queued between the real-time callback and the framing worker (160 ms).
-const MAX_PENDING_SAMPLES: usize = FRAME_SAMPLES_INTERLEAVED * 32;
+pub use crate::{
+    audio_slots::{
+        AUDIO_TX_QUEUE_CAPACITY, AudioIngestSlot, AudioPushOutcome, AudioReceiveSlot,
+        FRAME_SAMPLES_INTERLEAVED,
+    },
+    snapshot::{
+        IosActivePairingView, IosCoreConfig, IosCoreSnapshot, IosDiscoveredPeerView,
+        IosPairedDeviceView, IosReceivingStatusView, IosRemoteMicControlView,
+        IosRemotePlaybackControlView, IosRemoteVideoControlView, IosStreamingStatusView,
+    },
+};
+use crate::{
+    pairing_flow::DiscoveredPeerRecord,
+    snapshot::{codec_label, compute_ios_peer_online},
+};
 
 /// Bonjour service type string expected by Apple `NWBrowser` / `NWListener` (without `.local.`).
 pub const APPLE_BONJOUR_SERVICE_TYPE: &str = "_airrelay._udp";
@@ -67,653 +62,44 @@ pub const APPLE_BONJOUR_SERVICE_TYPE: &str = "_airrelay._udp";
 /// Telemetry staleness timeout when no outbound updates arrive.
 const TELEMETRY_STALE_TIMEOUT: Duration = Duration::from_millis(1_000);
 
-/// Startup configuration passed from Swift into `IosAudioEngine`.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct IosCoreConfig {
-    pub device_name: String,
-    #[serde(default)]
-    pub storage_path: String,
-    #[serde(default = "default_preferred_port")]
-    pub preferred_port: u16,
-    #[serde(default = "default_transport_hint")]
-    pub transport_hint: String,
-    #[serde(default)]
-    pub encrypted_transport: bool,
-}
-
-fn default_preferred_port() -> u16 {
-    DEFAULT_SERVICE_PORT
-}
-
-fn default_transport_hint() -> String {
-    "wifi".into()
-}
-
-/// Result of pushing microphone samples into the non-blocking ingest slot.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AudioPushOutcome {
-    Accepted,
-    DroppedBackpressure,
-}
-
-/// The callback only copies samples into a preallocated SPSC ring. Framing, denoising,
-/// level measurement, and outbound queueing run on the dedicated worker.
-pub struct AudioIngestSlot {
-    producer: Mutex<Producer<f32>>,
-    sender: Arc<Mutex<Option<SyncSender<Vec<f32>>>>>,
-    active: AtomicBool,
-    generation: Arc<AtomicU64>,
-    generation_ack: Arc<AtomicU64>,
-    stop: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
-    pushed_frames: Arc<AtomicU64>,
-    dropped_frames: Arc<AtomicU64>,
-    level_l_bits: Arc<AtomicU32>,
-    level_r_bits: Arc<AtomicU32>,
-    denoise_level: Arc<AtomicU8>,
-}
-
-impl AudioIngestSlot {
-    pub fn new() -> Self {
-        let (producer, consumer) = RingBuffer::<f32>::new(MAX_PENDING_SAMPLES);
-        let sender = Arc::new(Mutex::new(None));
-        let generation = Arc::new(AtomicU64::new(0));
-        let generation_ack = Arc::new(AtomicU64::new(0));
-        let stop = Arc::new(AtomicBool::new(false));
-        let pushed_frames = Arc::new(AtomicU64::new(0));
-        let dropped_frames = Arc::new(AtomicU64::new(0));
-        let level_l_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
-        let level_r_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
-        let denoise_level = Arc::new(AtomicU8::new(DenoiseMode::Off.as_u8()));
-        let worker = {
-            let sender = Arc::clone(&sender);
-            let generation = Arc::clone(&generation);
-            let generation_ack = Arc::clone(&generation_ack);
-            let stop = Arc::clone(&stop);
-            let pushed = Arc::clone(&pushed_frames);
-            let dropped = Arc::clone(&dropped_frames);
-            let left = Arc::clone(&level_l_bits);
-            let right = Arc::clone(&level_r_bits);
-            let denoise = Arc::clone(&denoise_level);
-            thread::Builder::new()
-                .name("airrelay-ios-audio-ingest".into())
-                .spawn(move || {
-                    run_audio_ingest_worker(
-                        consumer,
-                        sender,
-                        generation,
-                        generation_ack,
-                        stop,
-                        pushed,
-                        dropped,
-                        left,
-                        right,
-                        denoise,
-                    )
-                })
-                .expect("audio ingest worker must start")
-        };
-        Self {
-            producer: Mutex::new(producer),
-            sender,
-            active: AtomicBool::new(false),
-            generation,
-            generation_ack,
-            stop,
-            worker: Some(worker),
-            pushed_frames,
-            dropped_frames,
-            level_l_bits,
-            level_r_bits,
-            denoise_level,
-        }
-    }
-
-    pub fn set_denoise_level(&self, level: u8) {
-        self.denoise_level
-            .store(DenoiseMode::from_u8(level).as_u8(), Ordering::Relaxed);
-    }
-
-    pub fn denoise_level(&self) -> u8 {
-        self.denoise_level.load(Ordering::Relaxed)
-    }
-
-    pub fn install_sender(&self, tx: SyncSender<Vec<f32>>) {
-        self.active.store(false, Ordering::Release);
-        if let Ok(mut sender) = self.sender.lock() {
-            *sender = Some(tx);
-        }
-        let next_generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
-        while self.generation_ack.load(Ordering::Acquire) < next_generation {
-            thread::sleep(Duration::from_millis(1));
-        }
-        self.dropped_frames.store(0, Ordering::Relaxed);
-        self.pushed_frames.store(0, Ordering::Relaxed);
-        self.active.store(true, Ordering::Release);
-    }
-
-    pub fn clear_sender(&self) {
-        self.active.store(false, Ordering::Release);
-        if let Ok(mut sender) = self.sender.lock() {
-            *sender = None;
-        }
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        self.level_l_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
-        self.level_r_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
-    }
-
-    /// Hot-path ingest for interleaved 48 kHz stereo `f32` samples.
-    /// Uses `try_lock` on the producer only; it never allocates, denoises, or waits for the network.
-    pub fn push_interleaved_f32(&self, samples: &[f32]) -> AudioPushOutcome {
-        if samples.is_empty() {
-            return AudioPushOutcome::Accepted;
-        }
-        if !self.active.load(Ordering::Acquire) {
-            return AudioPushOutcome::Accepted;
-        }
-        let Ok(mut producer) = self.producer.try_lock() else {
-            self.dropped_frames.fetch_add(1, Ordering::Relaxed);
-            return AudioPushOutcome::DroppedBackpressure;
-        };
-        if producer.slots() < samples.len() {
-            self.dropped_frames.fetch_add(1, Ordering::Relaxed);
-            return AudioPushOutcome::DroppedBackpressure;
-        }
-        for &sample in samples {
-            let _ = producer.push(sample);
-        }
-        AudioPushOutcome::Accepted
-    }
-
-    pub fn levels(&self) -> (f32, f32) {
-        (
-            f32::from_bits(self.level_l_bits.load(Ordering::Relaxed)),
-            f32::from_bits(self.level_r_bits.load(Ordering::Relaxed)),
-        )
-    }
-
-    pub fn pushed_frames(&self) -> u64 {
-        self.pushed_frames.load(Ordering::Relaxed)
-    }
-
-    pub fn dropped_frames(&self) -> u64 {
-        self.dropped_frames.load(Ordering::Relaxed)
-    }
-}
-
-impl Drop for AudioIngestSlot {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_audio_ingest_worker(
-    mut consumer: Consumer<f32>,
-    sender: Arc<Mutex<Option<SyncSender<Vec<f32>>>>>,
-    generation: Arc<AtomicU64>,
-    generation_ack: Arc<AtomicU64>,
-    stop: Arc<AtomicBool>,
-    pushed: Arc<AtomicU64>,
-    dropped: Arc<AtomicU64>,
-    left: Arc<AtomicU32>,
-    right: Arc<AtomicU32>,
-    denoise_level: Arc<AtomicU8>,
-) {
-    let mut seen_generation = 0;
-    let mut denoiser = VoiceDenoiser::new(
-        relay_protocol::media::DEFAULT_SAMPLE_RATE_HZ,
-        DEFAULT_CHANNELS,
-    );
-    while !stop.load(Ordering::Acquire) {
-        let current_generation = generation.load(Ordering::Acquire);
-        if current_generation != seen_generation {
-            while consumer.pop().is_ok() {}
-            seen_generation = current_generation;
-            generation_ack.store(current_generation, Ordering::Release);
-        }
-        let tx = sender.lock().ok().and_then(|guard| guard.clone());
-        if tx.is_none() {
-            thread::sleep(Duration::from_millis(10));
-            continue;
-        }
-        if consumer.slots() < FRAME_SAMPLES_INTERLEAVED {
-            thread::sleep(Duration::from_millis(1));
-            continue;
-        }
-        let mut frame = Vec::with_capacity(FRAME_SAMPLES_INTERLEAVED);
-        for _ in 0..FRAME_SAMPLES_INTERLEAVED {
-            if let Ok(sample) = consumer.pop() {
-                frame.push(sample);
-            }
-        }
-        if frame.len() != FRAME_SAMPLES_INTERLEAVED {
-            continue;
-        }
-        let (lvl_l, lvl_r) = compute_stereo_levels(&frame, DEFAULT_CHANNELS);
-        left.store(lvl_l.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-        right.store(lvl_r.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-        denoiser.set_mode(DenoiseMode::from_u8(denoise_level.load(Ordering::Relaxed)));
-        denoiser.process_interleaved(&mut frame);
-        if let Some(tx) = tx {
-            match tx.try_send(frame) {
-                Ok(()) => {
-                    pushed.fetch_add(1, Ordering::Relaxed);
-                }
-                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
-                    dropped.fetch_add(1, Ordering::Relaxed);
-                }
-            }
-        }
-    }
-}
-
-impl Default for AudioIngestSlot {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Maximum buffered incoming PC playback samples (`12 * 5 ms = 60 ms` stereo ceiling).
-/// When exceeded (e.g. during initial CoreAudio startup), trims oldest samples back down
-/// to `RX_PLAYBACK_PREBUFFER_SAMPLES` so playback stays low-latency without trapping backlog.
-const MAX_RX_PLAYBACK_SAMPLES: usize = FRAME_SAMPLES_INTERLEAVED * 12;
-
-/// Pre-buffer threshold (`4 * 5 ms = 20 ms`) before starting playback after underrun to absorb Wi-Fi jitter.
-const RX_PLAYBACK_PREBUFFER_SAMPLES: usize = FRAME_SAMPLES_INTERLEAVED * 4;
-
-/// Lock-avoiding incoming PC audio playback buffer implementing `AudioPlaybackSink`.
-///
-/// Decoupling rule:
-/// - Written by `QuinnAudioTransport` receive tasks (QUIC or plain LAN UDP).
-/// - Read by iOS CoreAudio playback render callback via `pull_interleaved_f32` (`try_lock`, never blocks).
-pub struct AudioReceiveSlot {
-    ring: Mutex<AudioReceiveRing>,
-    enabled: AtomicBool,
-    muted: AtomicBool,
-    gain_bits: AtomicU32,
-    overflow_drops: AtomicU64,
-    level_l_bits: AtomicU32,
-    level_r_bits: AtomicU32,
-}
-
-struct AudioReceiveRing {
-    samples: VecDeque<f32>,
-    buffering: bool,
-}
-
-impl AudioReceiveSlot {
-    pub fn new() -> Self {
-        Self {
-            ring: Mutex::new(AudioReceiveRing {
-                samples: VecDeque::with_capacity(MAX_RX_PLAYBACK_SAMPLES),
-                buffering: true,
-            }),
-            enabled: AtomicBool::new(false),
-            muted: AtomicBool::new(false),
-            gain_bits: AtomicU32::new(1.0f32.to_bits()),
-            overflow_drops: AtomicU64::new(0),
-            level_l_bits: AtomicU32::new(0.0f32.to_bits()),
-            level_r_bits: AtomicU32::new(0.0f32.to_bits()),
-        }
-    }
-
-    pub fn set_enabled(&self, enabled: bool) {
-        self.enabled.store(enabled, Ordering::Release);
-        if !enabled {
-            self.clear();
-        }
-    }
-
-    pub fn is_enabled(&self) -> bool {
-        self.enabled.load(Ordering::Acquire)
-    }
-
-    pub fn is_muted(&self) -> bool {
-        self.muted.load(Ordering::Acquire)
-    }
-
-    pub fn gain(&self) -> f32 {
-        f32::from_bits(self.gain_bits.load(Ordering::Relaxed))
-    }
-
-    pub fn clear(&self) {
-        if let Ok(mut guard) = self.ring.lock() {
-            guard.samples.clear();
-            guard.buffering = true;
-        }
-        self.level_l_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
-        self.level_r_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
-    }
-
-    /// Hot-path non-blocking pull invoked from CoreAudio's output render thread.
-    /// Writes up to `dst.len()` interleaved 48 kHz stereo `f32` samples and zero-fills any remainder.
-    pub fn pull_interleaved_f32(&self, dst: &mut [f32]) -> usize {
-        dst.fill(0.0);
-        if dst.is_empty() || !self.enabled.load(Ordering::Acquire) {
-            return 0;
-        }
-        let Ok(mut guard) = self.ring.try_lock() else {
-            return 0;
-        };
-        if guard.buffering {
-            if guard.samples.len() < RX_PLAYBACK_PREBUFFER_SAMPLES {
-                return 0;
-            }
-            guard.buffering = false;
-        }
-        let avail = guard.samples.len().min(dst.len()) & !1;
-        if avail == 0 {
-            guard.buffering = true;
-            return 0;
-        }
-        let muted = self.muted.load(Ordering::Relaxed);
-        let gain = if muted {
-            0.0
-        } else {
-            f32::from_bits(self.gain_bits.load(Ordering::Relaxed))
-        };
-        for slot in dst.iter_mut().take(avail) {
-            if let Some(sample) = guard.samples.pop_front() {
-                *slot = (sample * gain).clamp(-1.0, 1.0);
-            }
-        }
-        if guard.samples.is_empty() {
-            guard.buffering = true;
-        }
-        avail
-    }
-
-    pub fn levels(&self) -> (f32, f32) {
-        (
-            f32::from_bits(self.level_l_bits.load(Ordering::Relaxed)),
-            f32::from_bits(self.level_r_bits.load(Ordering::Relaxed)),
-        )
-    }
-
-    pub fn overflow_drops(&self) -> u64 {
-        self.overflow_drops.load(Ordering::Relaxed)
-    }
-
-    pub fn buffered_ms(&self) -> u32 {
-        let Ok(guard) = self.ring.try_lock() else {
-            return 0;
-        };
-        let frames = guard.samples.len() / usize::from(DEFAULT_CHANNELS);
-        u32::try_from(frames / 48).unwrap_or(u32::MAX)
-    }
-}
-
-impl Default for AudioReceiveSlot {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl AudioPlaybackSink for AudioReceiveSlot {
-    fn push_interleaved_stereo(&self, samples: &[f32]) -> bool {
-        if samples.is_empty() {
-            return true;
-        }
-        let (lvl_l, lvl_r) = compute_stereo_levels(samples, DEFAULT_CHANNELS);
-        self.level_l_bits
-            .store(lvl_l.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-        self.level_r_bits
-            .store(lvl_r.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-
-        if !self.enabled.load(Ordering::Acquire) {
-            return true;
-        }
-
-        // Invoked on the async network receive task (not the real-time CoreAudio callback),
-        // so blocking briefly (<5 us) avoids dropping valid LAN packets on momentary lock contention.
-        let Ok(mut guard) = self.ring.lock() else {
-            self.overflow_drops.fetch_add(1, Ordering::Relaxed);
-            return false;
-        };
-
-        let mut ok = true;
-        if guard.samples.len().saturating_add(samples.len()) > MAX_RX_PLAYBACK_SAMPLES {
-            let target_len = RX_PLAYBACK_PREBUFFER_SAMPLES.saturating_sub(samples.len());
-            let drop_count = guard.samples.len().saturating_sub(target_len) & !1;
-            if drop_count > 0 {
-                guard.samples.drain(..drop_count);
-            }
-            self.overflow_drops.fetch_add(1, Ordering::Relaxed);
-            ok = false;
-        }
-        guard.samples.extend(samples.iter().copied());
-        ok
-    }
-
-    fn set_gain(&self, gain: f32) {
-        self.gain_bits
-            .store(gain.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
-    }
-
-    fn set_muted(&self, muted: bool) {
-        self.muted.store(muted, Ordering::Release);
-    }
-}
-
-/// Discovered LAN peer view projected to SwiftUI.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct IosDiscoveredPeerView {
-    pub device_id: String,
-    pub device_name: String,
-    pub device_kind: String,
-    pub address: String,
-    pub transport_badge: String,
-    pub protocol_version: String,
-    pub app_version: Option<String>,
-    pub compatible: bool,
-    pub is_paired: bool,
-    pub can_receive_audio: bool,
-}
-
-/// Persisted paired device view projected to SwiftUI.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct IosPairedDeviceView {
-    pub device_id: String,
-    pub display_name: String,
-    pub device_kind: String,
-    pub address: String,
-    pub transport_badge: String,
-    pub protocol_version: Option<String>,
-    pub app_version: Option<String>,
-    pub compatible: bool,
-    pub online: bool,
-    pub is_streaming_target: bool,
-}
-
-/// Active first-time 6-digit numeric comparison pairing prompt projected to SwiftUI.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct IosActivePairingView {
-    pub pairing_id: u64,
-    pub peer_device_id: String,
-    pub peer_name: String,
-    pub peer_device_kind: String,
-    pub peer_address: String,
-    pub code_grouped: String,
-    pub local_confirmed: bool,
-    pub remote_confirmed: bool,
-    pub remaining_seconds: u64,
-}
-
-/// Rate-limited outbound microphone streaming metrics projected to SwiftUI.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct IosStreamingStatusView {
-    pub active: bool,
-    pub target_device_id: Option<String>,
-    pub target_device_name: Option<String>,
-    pub target_address: Option<String>,
-    pub status: String,
-    pub codec: Option<String>,
-    pub encrypted_transport: bool,
-    pub test_tone_enabled: bool,
-    pub bitrate_kbps: u16,
-    pub level_l: f32,
-    pub level_r: f32,
-    pub latency_ms: Option<u32>,
-    pub measured_bitrate_bps: Option<u64>,
-    pub packet_loss_ratio: Option<f32>,
-    pub packets_sent: u64,
-    pub pushed_frames: u64,
-    pub dropped_tx_frames: u64,
-    pub reconnect_attempt: Option<u32>,
-}
-
-/// Rate-limited incoming PC-to-iPhone audio playback state projected to SwiftUI.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct IosReceivingStatusView {
-    pub enabled: bool,
-    pub muted: bool,
-    pub gain: f32,
-    pub active: bool,
-    pub source_device_id: Option<String>,
-    pub source_device_name: Option<String>,
-    pub codec: Option<String>,
-    pub level_l: f32,
-    pub level_r: f32,
-    pub latency_ms: Option<u32>,
-    pub measured_bitrate_bps: Option<u64>,
-    pub packet_loss_ratio: Option<f32>,
-    pub buffer_depth_ms: u32,
-    pub packets_received: u64,
-    pub overflow_drops: u64,
-}
-
-/// Latest authenticated remote microphone (Input Track) control requests received from a paired PC.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-pub struct IosRemoteMicControlView {
-    pub mic_request_seq: u64,
-    pub requested_mic_enabled: Option<bool>,
-    pub requested_target_device_id: Option<String>,
-    pub input_request_seq: u64,
-    pub requested_input_device_id: Option<String>,
-}
-
-/// Latest authenticated remote playback (Output Track) control requests received from a paired PC.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-pub struct IosRemotePlaybackControlView {
-    pub playback_request_seq: u64,
-    pub requested_playback_enabled: Option<bool>,
-    pub requested_source_device_id: Option<String>,
-}
-
-/// Immutable state snapshot returned to Swift on every poll tick.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct IosCoreSnapshot {
-    pub local_device_id: String,
-    pub local_device_name: String,
-    pub service_port: u16,
-    pub bonjour_service_type: String,
-    pub bonjour_txt_records: HashMap<String, String>,
-    pub discovered_peers: Vec<IosDiscoveredPeerView>,
-    pub paired_devices: Vec<IosPairedDeviceView>,
-    pub active_pairing: Option<IosActivePairingView>,
-    pub last_pairing_outcome: Option<String>,
-    pub streaming: IosStreamingStatusView,
-    pub receiving: IosReceivingStatusView,
-    pub remote_mic_control: IosRemoteMicControlView,
-    pub remote_playback_control: IosRemotePlaybackControlView,
-    pub remote_video_control: IosRemoteVideoControlView,
-    pub inbound_tally: TallyState,
-    pub last_error: Option<String>,
-}
-
-/// Remote video camera ISP & hardware H.264 encoder settings pushed from PC remote control.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct IosRemoteVideoControlView {
-    pub video_request_seq: u64,
-    pub width: u16,
-    pub height: u16,
-    pub fps: u16,
-    pub bitrate_kbps: u16,
-    pub lens_index: Option<u8>,
-    pub mirrored: Option<bool>,
-    pub zoom_tenths: Option<u16>,
-    pub stabilization: Option<bool>,
-    /// Incremented on each NDI Zero-Idle `SetVideoSubscription` signal from a paired receiver.
-    pub subscription_seq: u64,
-    /// Whether the remote receiver is actively consuming video (`false` = pause encoding).
-    pub video_subscribed: bool,
-    /// Incremented on each PLI `RequestKeyframe` (or subscription resume) to force an IDR frame.
-    pub keyframe_request_seq: u64,
-}
-
-impl Default for IosRemoteVideoControlView {
-    fn default() -> Self {
-        Self {
-            video_request_seq: 0,
-            width: 0,
-            height: 0,
-            fps: 0,
-            bitrate_kbps: 0,
-            lens_index: None,
-            mirrored: None,
-            zoom_tenths: None,
-            stabilization: None,
-            subscription_seq: 0,
-            video_subscribed: true,
-            keyframe_request_seq: 0,
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-struct DiscoveredPeerRecord {
-    device_id: DeviceId,
-    device_name: String,
-    device_kind: DeviceKind,
-    address: SocketAddr,
-    transport_hint: TransportHint,
-    protocol_version: ProtocolVersion,
-    app_version: Option<String>,
-    compatible: bool,
-    capabilities: PeerCapabilities,
-}
-
-/// Safe Rust coordinator owning pairing, persistence, and QUIC audio streaming for iOS.
 pub struct IosAudioEngine {
-    local_device_id: DeviceId,
-    local_device_name: String,
-    local_device_kind: DeviceKind,
-    service_port: u16,
-    transport_hint: TransportHint,
-    pairing_state: PairingStateMachine,
-    code_generator: SystemPairingCodeGenerator,
-    pairing_transport: LanPairingTransport,
-    store: Option<JsonPairedDeviceStore>,
-    audio_transport: QuinnAudioTransport,
-    ingest_slot: Arc<AudioIngestSlot>,
-    receive_slot: Arc<AudioReceiveSlot>,
-    discovered: HashMap<String, DiscoveredPeerRecord>,
-    streaming_target_device_id: Option<String>,
-    streaming_target_addr: Option<SocketAddr>,
-    stream_bitrate_kbps: u16,
-    encrypted_transport: bool,
-    test_tone_stop: Option<Arc<AtomicBool>>,
-    test_tone_worker: Option<JoinHandle<()>>,
-    last_connection_status: Option<AudioConnectionStatus>,
-    last_telemetry: Option<(AudioTelemetryUpdate, Instant)>,
-    last_incoming_telemetry: Option<(AudioTelemetryUpdate, Instant)>,
-    last_control_seen: HashMap<String, Instant>,
-    local_input_devices: Vec<RemoteInputDevice>,
-    selected_input_device_id: Option<String>,
-    allow_remote_control: bool,
-    remote_mic_control: IosRemoteMicControlView,
-    remote_playback_control: IosRemotePlaybackControlView,
-    remote_video_control: IosRemoteVideoControlView,
-    inbound_tally: TallyState,
-    last_error: Option<String>,
-    pending_pairing_events: Vec<PairingTransportEvent>,
-    pending_telemetry: Vec<AudioTelemetryUpdate>,
-    pending_control: Vec<RemoteControlInbound>,
-    epoch: Instant,
+    pub(crate) local_device_id: DeviceId,
+    pub(crate) local_device_name: String,
+    pub(crate) local_device_kind: DeviceKind,
+    pub(crate) service_port: u16,
+    pub(crate) transport_hint: TransportHint,
+    pub(crate) pairing_state: PairingStateMachine,
+    pub(crate) code_generator: SystemPairingCodeGenerator,
+    pub(crate) pairing_transport: LanPairingTransport,
+    pub(crate) store: Option<JsonPairedDeviceStore>,
+    pub(crate) audio_transport: QuinnAudioTransport,
+    pub(crate) ingest_slot: Arc<AudioIngestSlot>,
+    pub(crate) receive_slot: Arc<AudioReceiveSlot>,
+    pub(crate) discovered: HashMap<String, DiscoveredPeerRecord>,
+    pub(crate) streaming_target_device_id: Option<String>,
+    pub(crate) streaming_target_addr: Option<SocketAddr>,
+    pub(crate) stream_bitrate_kbps: u16,
+    pub(crate) encrypted_transport: bool,
+    pub(crate) test_tone_stop: Option<Arc<AtomicBool>>,
+    pub(crate) test_tone_worker: Option<JoinHandle<()>>,
+    pub(crate) last_connection_status: Option<AudioConnectionStatus>,
+    pub(crate) last_telemetry: Option<(AudioTelemetryUpdate, Instant)>,
+    pub(crate) last_incoming_telemetry: Option<(AudioTelemetryUpdate, Instant)>,
+    pub(crate) last_control_seen: HashMap<String, Instant>,
+    pub(crate) local_input_devices: Vec<RemoteInputDevice>,
+    pub(crate) selected_input_device_id: Option<String>,
+    pub(crate) allow_remote_control: bool,
+    pub(crate) remote_mic_control: IosRemoteMicControlView,
+    pub(crate) remote_playback_control: IosRemotePlaybackControlView,
+    pub(crate) remote_video_control: IosRemoteVideoControlView,
+    /// Shared edge-triggered arbiter for inbound `ApplyRole` direction changes.
+    pub(crate) direction_arbiter: RemoteDirectionArbiter,
+    pub(crate) inbound_tally: TallyState,
+    pub(crate) last_error: Option<String>,
+    pub(crate) pending_pairing_events: Vec<PairingTransportEvent>,
+    pub(crate) pending_telemetry: Vec<AudioTelemetryUpdate>,
+    pub(crate) pending_control: Vec<RemoteControlInbound>,
+    pub(crate) epoch: Instant,
 }
 
 impl IosAudioEngine {
@@ -843,6 +229,7 @@ impl IosAudioEngine {
             remote_mic_control: IosRemoteMicControlView::default(),
             remote_playback_control: IosRemotePlaybackControlView::default(),
             remote_video_control: IosRemoteVideoControlView::default(),
+            direction_arbiter: RemoteDirectionArbiter::new(),
             inbound_tally: TallyState::default(),
             last_error: None,
             pending_pairing_events: Vec::with_capacity(16),
@@ -860,290 +247,8 @@ impl IosAudioEngine {
         &self.local_device_id
     }
 
-    fn now_ms(&self) -> u64 {
+    pub(crate) fn now_ms(&self) -> u64 {
         u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
-    }
-
-    fn persist_paired_devices(&self) {
-        if let Some(store) = self.store.as_ref() {
-            let _ = store.save(self.pairing_state.paired_devices());
-        }
-    }
-
-    fn sync_allowed_peers(&self) {
-        let allowed = self
-            .pairing_state
-            .paired_devices()
-            .iter()
-            .map(|rec| rec.device_id.as_str().to_string());
-        self.audio_transport.set_allowed_peers(allowed);
-    }
-
-    fn bonjour_txt_records(&self) -> HashMap<String, String> {
-        let announcement = DiscoveryAnnouncement {
-            protocol_version: ProtocolVersion::CURRENT,
-            device_id: self.local_device_id.clone(),
-            device_name: self.local_device_name.clone(),
-            device_kind: self.local_device_kind,
-            listen_port: self.service_port,
-            capabilities: PeerCapabilities::AUDIO_SEND
-                .with(PeerCapabilities::AUDIO_RECV)
-                .with(PeerCapabilities::VIDEO_SEND),
-            transport_hint: self.transport_hint,
-        };
-        announcement
-            .to_txt_records()
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect()
-    }
-
-    /// Parses Bonjour TXT metadata via `relay-protocol` and updates the discovered LAN peer table.
-    pub fn upsert_discovered_peer(
-        &mut self,
-        host_ip: &str,
-        port: u16,
-        txt_records: &HashMap<String, String>,
-    ) -> Result<(), String> {
-        let ip: IpAddr = host_ip
-            .trim()
-            .parse()
-            .map_err(|_| format!("无效的局域网 IP 地址：{host_ip}"))?;
-        let announcement = DiscoveryAnnouncement::from_txt_records(
-            port,
-            txt_records.iter().map(|(k, v)| (k.as_str(), v.as_str())),
-        )
-        .map_err(|err| format!("mDNS TXT 元数据无效：{err}"))?;
-
-        if announcement.device_id == self.local_device_id {
-            return Ok(());
-        }
-
-        let address = SocketAddr::new(ip, announcement.listen_port);
-        let compatible = ProtocolVersion::CURRENT.is_compatible_with(announcement.protocol_version);
-
-        // Keep paired device IP/port fresh when Bonjour resolves an updated LAN endpoint.
-        if self.pairing_state.update_paired_metadata(
-            &announcement.device_id,
-            &announcement.device_name,
-            announcement.device_kind,
-            &address.to_string(),
-            announcement.transport_hint.badge_label(),
-            announcement.capabilities.can_send_video(),
-        ) {
-            self.persist_paired_devices();
-        }
-
-        let app_version = txt_records
-            .get("av")
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty());
-
-        self.discovered.insert(
-            announcement.device_id.as_str().to_string(),
-            DiscoveredPeerRecord {
-                device_id: announcement.device_id,
-                device_name: announcement.device_name,
-                device_kind: announcement.device_kind,
-                address,
-                transport_hint: announcement.transport_hint,
-                protocol_version: announcement.protocol_version,
-                app_version,
-                compatible,
-                capabilities: announcement.capabilities,
-            },
-        );
-        self.last_error = None;
-        Ok(())
-    }
-
-    pub fn remove_discovered_peer(&mut self, device_id: &str) {
-        self.discovered.remove(device_id.trim());
-    }
-
-    /// Starts first-time numeric comparison pairing with a Bonjour-discovered peer.
-    pub fn begin_pairing(&mut self, device_id: &str) -> Result<(), String> {
-        let Some(peer) = self.discovered.get(device_id.trim()).cloned() else {
-            let msg = "未找到该局域网设备，请先刷新发现列表".to_string();
-            self.last_error = Some(msg.clone());
-            return Err(msg);
-        };
-        if !peer.compatible {
-            let msg = "对端协议主版本不兼容，请升级两端 AirRelay".to_string();
-            self.last_error = Some(msg.clone());
-            return Err(msg);
-        }
-        let target = PairingTarget {
-            device_id: peer.device_id,
-            device_name: peer.device_name,
-            device_kind: peer.device_kind,
-            address: peer.address.to_string(),
-            transport_badge: peer.transport_hint.badge_label().to_string(),
-            has_camera: peer.capabilities.can_send_video(),
-        };
-        self.begin_pairing_target(target, peer.address)
-    }
-
-    /// Starts first-time pairing directly against a user-entered `ip:port` (or `ip`, defaulting to 8899).
-    pub fn begin_manual_pairing(&mut self, raw_address: &str) -> Result<(), String> {
-        let trimmed = raw_address.trim();
-        let addr: SocketAddr = if let Ok(parsed) = trimmed.parse::<SocketAddr>() {
-            parsed
-        } else if let Ok(ip) = trimmed.parse::<IpAddr>() {
-            SocketAddr::new(ip, DEFAULT_SERVICE_PORT)
-        } else {
-            let msg = format!("地址格式无效（示例 192.168.1.10:8899）：{trimmed}");
-            self.last_error = Some(msg.clone());
-            return Err(msg);
-        };
-
-        let synthetic_id = format!(
-            "manual-{}-{}",
-            addr.ip().to_string().replace(['.', ':'], "-"),
-            addr.port()
-        );
-        let device_id =
-            DeviceId::new(synthetic_id).map_err(|err| format!("生成手动目标标识失败：{err}"))?;
-        let target = PairingTarget {
-            device_id,
-            device_name: format!("PC ({})", addr.ip()),
-            device_kind: DeviceKind::WindowsDesktop,
-            address: addr.to_string(),
-            transport_badge: self.transport_hint.badge_label().to_string(),
-            has_camera: false,
-        };
-        self.begin_pairing_target(target, addr)
-    }
-
-    fn begin_pairing_target(
-        &mut self,
-        target: PairingTarget,
-        target_addr: SocketAddr,
-    ) -> Result<(), String> {
-        let pairing_id = self.code_generator.next_pairing_id();
-        let code = self.code_generator.generate_code();
-        let now_ms = self.now_ms();
-
-        self.pairing_state
-            .begin_pairing(target, pairing_id, code, now_ms, DEFAULT_PAIRING_TTL_MS);
-
-        let signal = PairingSignal::Request {
-            protocol_major: ProtocolVersion::CURRENT.major,
-            protocol_minor: ProtocolVersion::CURRENT.minor,
-            pairing_id: pairing_id.0,
-            initiator_id: self.local_device_id.as_str().to_string(),
-            initiator_name: self.local_device_name.clone(),
-            initiator_kind: self.local_device_kind.as_txt_value().to_string(),
-            initiator_service_port: self.service_port,
-            transport_badge: self.transport_hint.badge_label().to_string(),
-            has_camera: false,
-            code_digits: code.as_u32(),
-        };
-
-        self.pairing_transport
-            .send_signal(target_addr, signal)
-            .map_err(|err| {
-                let msg = format!("发送配对请求失败：{err}");
-                self.last_error = Some(msg.clone());
-                msg
-            })?;
-
-        self.last_error = None;
-        Ok(())
-    }
-
-    /// Confirms the active 6-digit pairing code locally and notifies the remote PC.
-    pub fn confirm_pairing(&mut self) -> Result<(), String> {
-        let Some(active) = self.pairing_state.active().cloned() else {
-            let msg = "当前没有待确认的配对请求".to_string();
-            self.last_error = Some(msg.clone());
-            return Err(msg);
-        };
-        let target_addr: SocketAddr = active.target.address.parse().map_err(|_| {
-            let msg = "对端配对地址无效".to_string();
-            self.last_error = Some(msg.clone());
-            msg
-        })?;
-
-        let my_fp = format!(
-            "verified:{}:{}",
-            self.local_device_id.as_str(),
-            active.pairing_id.0
-        );
-        self.pairing_transport
-            .send_signal(
-                target_addr,
-                PairingSignal::Decision {
-                    pairing_id: active.pairing_id.0,
-                    sender_id: self.local_device_id.as_str().to_string(),
-                    sender_name: Some(self.local_device_name.clone()),
-                    sender_kind: self.local_device_kind.as_txt_value().to_string(),
-                    sender_transport_badge: Some(self.transport_hint.badge_label().to_string()),
-                    accepted: true,
-                    fingerprint: Some(my_fp),
-                },
-            )
-            .map_err(|err| {
-                let msg = format!("发送配对确认失败：{err}");
-                self.last_error = Some(msg.clone());
-                msg
-            })?;
-
-        let now_ms = self.now_ms();
-        if self
-            .pairing_state
-            .confirm_local(active.pairing_id, now_ms)
-            .is_some()
-        {
-            self.persist_paired_devices();
-            self.sync_allowed_peers();
-        }
-        self.last_error = None;
-        Ok(())
-    }
-
-    /// Rejects or cancels the active pairing attempt and notifies the remote PC.
-    pub fn reject_pairing(&mut self) {
-        let Some(active) = self.pairing_state.active().cloned() else {
-            return;
-        };
-        if let Ok(target_addr) = active.target.address.parse::<SocketAddr>() {
-            let _ = self.pairing_transport.send_signal(
-                target_addr,
-                PairingSignal::Decision {
-                    pairing_id: active.pairing_id.0,
-                    sender_id: self.local_device_id.as_str().to_string(),
-                    sender_name: Some(self.local_device_name.clone()),
-                    sender_kind: self.local_device_kind.as_txt_value().to_string(),
-                    sender_transport_badge: None,
-                    accepted: false,
-                    fingerprint: None,
-                },
-            );
-        }
-        self.pairing_state.reject(active.pairing_id, "已取消配对");
-    }
-
-    /// Revokes a paired PC, stops streaming to it if active, and persists the update.
-    pub fn revoke_pairing(&mut self, device_id: &str) -> Result<(), String> {
-        let id = DeviceId::new(device_id).map_err(|err| format!("无效的设备 ID：{err}"))?;
-        if let Some(removed) = self.pairing_state.revoke_pairing(&id) {
-            if self.streaming_target_device_id.as_deref() == Some(id.as_str()) {
-                self.stop_mic_stream();
-            }
-            if let Ok(addr) = removed.address.parse::<SocketAddr>() {
-                let _ = self.pairing_transport.send_signal(
-                    addr,
-                    PairingSignal::Unpaired {
-                        sender_id: self.local_device_id.as_str().to_string(),
-                    },
-                );
-            }
-            self.persist_paired_devices();
-            self.sync_allowed_peers();
-        }
-        self.last_error = None;
-        Ok(())
     }
 
     /// Starts streaming microphone 48 kHz stereo PCM/Opus frames over QUIC to a paired PC.
@@ -1312,37 +417,6 @@ impl IosAudioEngine {
         self.selected_input_device_id = selected_input_id;
     }
 
-    fn build_local_control_snapshot(&self) -> PeerAudioStateSnapshot {
-        let playback_enabled = self.receive_slot.is_enabled();
-        let sending_ids: Vec<String> = self.streaming_target_device_id.iter().cloned().collect();
-        PeerAudioStateSnapshot {
-            device_id: self.local_device_id.as_str().to_string(),
-            sending_to_device_id: self.streaming_target_device_id.clone(),
-            playback_enabled,
-            playback_muted: self.receive_slot.is_muted(),
-            selected_output_device_ids: if playback_enabled {
-                vec!["ios-default".into()]
-            } else {
-                Vec::new()
-            },
-            output_devices: vec![RemoteOutputDevice {
-                id: "ios-default".into(),
-                name: "iPhone 扬声器 / 耳机".into(),
-                is_virtual: false,
-                is_default: true,
-            }],
-            capturable_apps: Vec::new(),
-            allow_remote_control: self.allow_remote_control,
-            stream_bitrate_kbps: self.stream_bitrate_kbps,
-            mic_enabled: self.streaming_target_device_id.is_some(),
-            selected_input_device_id: self.selected_input_device_id.clone(),
-            input_devices: self.local_input_devices.clone(),
-            sending_to_device_ids: sending_ids,
-            denoise_level: self.ingest_slot.denoise_level(),
-        }
-    }
-
-    /// Drains non-blocking pairing, control, and telemetry queues and builds an immutable UI snapshot.
     pub fn poll_snapshot(&mut self) -> IosCoreSnapshot {
         let now_ms = self.now_ms();
         let _ = self.pairing_state.tick(now_ms);
@@ -1421,197 +495,7 @@ impl IosAudioEngine {
         }
 
         // 2. Drain authenticated remote-control packets from paired PCs.
-        self.pending_control.clear();
-        self.audio_transport
-            .poll_control_events(&mut self.pending_control);
-        let inbound_controls: Vec<RemoteControlInbound> = self.pending_control.drain(..).collect();
-        let control_now = Instant::now();
-        for inbound in inbound_controls {
-            self.last_control_seen
-                .insert(inbound.peer_device_id.clone(), control_now);
-            match inbound.packet {
-                RemoteControlPacket::QueryState {
-                    requester_listen_port,
-                }
-                | RemoteControlPacket::ToggleCaptureApp {
-                    requester_listen_port,
-                    ..
-                } => {
-                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
-                    let snap = self.build_local_control_snapshot();
-                    let _ = self
-                        .audio_transport
-                        .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
-                }
-                RemoteControlPacket::ApplyRole {
-                    requester_listen_port,
-                    want_peer_send,
-                    want_peer_play,
-                } => {
-                    if self.allow_remote_control {
-                        self.set_playback_enabled(want_peer_play);
-                        self.remote_playback_control.playback_request_seq = self
-                            .remote_playback_control
-                            .playback_request_seq
-                            .wrapping_add(1);
-                        self.remote_playback_control.requested_playback_enabled =
-                            Some(want_peer_play);
-                        self.remote_playback_control.requested_source_device_id =
-                            Some(inbound.peer_device_id.clone());
-
-                        self.remote_mic_control.mic_request_seq =
-                            self.remote_mic_control.mic_request_seq.wrapping_add(1);
-                        self.remote_mic_control.requested_mic_enabled = Some(want_peer_send);
-                        self.remote_mic_control.requested_target_device_id =
-                            Some(inbound.peer_device_id.clone());
-                    }
-                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
-                    let snap = self.build_local_control_snapshot();
-                    let _ = self
-                        .audio_transport
-                        .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
-                }
-                RemoteControlPacket::SetMicEnabled {
-                    requester_listen_port,
-                    enabled,
-                } => {
-                    if self.allow_remote_control {
-                        self.remote_mic_control.mic_request_seq =
-                            self.remote_mic_control.mic_request_seq.wrapping_add(1);
-                        self.remote_mic_control.requested_mic_enabled = Some(enabled);
-                        self.remote_mic_control.requested_target_device_id =
-                            Some(inbound.peer_device_id.clone());
-                    }
-                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
-                    let mut snap = self.build_local_control_snapshot();
-                    if self.allow_remote_control {
-                        snap.mic_enabled = enabled;
-                    }
-                    let _ = self
-                        .audio_transport
-                        .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
-                }
-                RemoteControlPacket::SetInputDevice {
-                    requester_listen_port,
-                    device_id,
-                } => {
-                    if self.allow_remote_control {
-                        self.selected_input_device_id = device_id.clone();
-                        self.remote_mic_control.input_request_seq =
-                            self.remote_mic_control.input_request_seq.wrapping_add(1);
-                        self.remote_mic_control.requested_input_device_id = device_id;
-                    }
-                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
-                    let snap = self.build_local_control_snapshot();
-                    let _ = self
-                        .audio_transport
-                        .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
-                }
-                RemoteControlPacket::SetVideoConfig {
-                    requester_listen_port,
-                    config,
-                } => {
-                    if self.allow_remote_control {
-                        self.remote_video_control.video_request_seq =
-                            self.remote_video_control.video_request_seq.wrapping_add(1);
-                        self.remote_video_control.width = config.width;
-                        self.remote_video_control.height = config.height;
-                        self.remote_video_control.fps = config.fps;
-                        self.remote_video_control.bitrate_kbps = config.bitrate_kbps;
-                        self.remote_video_control.lens_index = config.lens_index;
-                        self.remote_video_control.mirrored = config.mirrored;
-                        self.remote_video_control.zoom_tenths = config.zoom_tenths;
-                        self.remote_video_control.stabilization = config.stabilization;
-                    }
-                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
-                    let snap = self.build_local_control_snapshot();
-                    let _ = self
-                        .audio_transport
-                        .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
-                }
-                RemoteControlPacket::SetOutputDevice {
-                    requester_listen_port,
-                    device_id,
-                } => {
-                    if self.allow_remote_control {
-                        let want_play = device_id.is_some();
-                        self.set_playback_enabled(want_play);
-                        self.remote_playback_control.playback_request_seq = self
-                            .remote_playback_control
-                            .playback_request_seq
-                            .wrapping_add(1);
-                        self.remote_playback_control.requested_playback_enabled = Some(want_play);
-                        self.remote_playback_control.requested_source_device_id =
-                            Some(inbound.peer_device_id.clone());
-                    }
-                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
-                    let snap = self.build_local_control_snapshot();
-                    let _ = self
-                        .audio_transport
-                        .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
-                }
-                RemoteControlPacket::SetPlaybackMuted {
-                    requester_listen_port,
-                    muted,
-                } => {
-                    if self.allow_remote_control {
-                        self.set_playback_muted(muted);
-                    }
-                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
-                    let snap = self.build_local_control_snapshot();
-                    let _ = self
-                        .audio_transport
-                        .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
-                }
-                RemoteControlPacket::SetStreamBitrate {
-                    requester_listen_port,
-                    bitrate_kbps,
-                } => {
-                    if self.allow_remote_control {
-                        self.set_bitrate_kbps(bitrate_kbps);
-                    }
-                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
-                    let snap = self.build_local_control_snapshot();
-                    let _ = self
-                        .audio_transport
-                        .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
-                }
-                RemoteControlPacket::SetDenoiseLevel {
-                    requester_listen_port,
-                    level,
-                } => {
-                    if self.allow_remote_control {
-                        self.ingest_slot.set_denoise_level(level);
-                    }
-                    let reply_addr = SocketAddr::new(inbound.peer_addr.ip(), requester_listen_port);
-                    let snap = self.build_local_control_snapshot();
-                    let _ = self
-                        .audio_transport
-                        .send_control(reply_addr, RemoteControlPacket::StateSnapshot(snap));
-                }
-                RemoteControlPacket::SetTally { tally } => {
-                    self.inbound_tally = tally;
-                }
-                RemoteControlPacket::SetVideoSubscription { active } => {
-                    self.remote_video_control.subscription_seq =
-                        self.remote_video_control.subscription_seq.wrapping_add(1);
-                    self.remote_video_control.video_subscribed = active;
-                    if active {
-                        self.remote_video_control.keyframe_request_seq = self
-                            .remote_video_control
-                            .keyframe_request_seq
-                            .wrapping_add(1);
-                    }
-                }
-                RemoteControlPacket::RequestKeyframe => {
-                    self.remote_video_control.keyframe_request_seq = self
-                        .remote_video_control
-                        .keyframe_request_seq
-                        .wrapping_add(1);
-                }
-                RemoteControlPacket::Metadata(_) | RemoteControlPacket::StateSnapshot(_) => {}
-            }
-        }
+        self.drain_and_handle_remote_control();
 
         // 3. Drain outbound & inbound audio telemetry updates.
         self.pending_telemetry.clear();
@@ -1907,24 +791,6 @@ impl IosAudioEngine {
 impl Drop for IosAudioEngine {
     fn drop(&mut self) {
         self.stop_mic_stream();
-    }
-}
-
-fn compute_ios_peer_online(
-    in_bonjour: bool,
-    sending_connected: bool,
-    receiving_audio: bool,
-    recent_control: bool,
-    is_manual: bool,
-) -> bool {
-    in_bonjour || sending_connected || receiving_audio || recent_control || is_manual
-}
-
-fn codec_label(codec: AudioCodec) -> &'static str {
-    match codec {
-        AudioCodec::Opus => "Opus",
-        AudioCodec::PcmI16 => "PCM 16-bit",
-        AudioCodec::PcmI24 => "Hi-Res PCM 24-bit",
     }
 }
 
