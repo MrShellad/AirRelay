@@ -101,7 +101,11 @@ impl VideoDecoder for OpenH264Decoder {
         "OpenH264 (SW)"
     }
 
-    fn decode(&mut self, annex_b: &[u8]) -> Result<Option<DecodedBgraFrame>, VideoDecodeError> {
+    fn decode(
+        &mut self,
+        annex_b: &[u8],
+        _capture_timestamp_us: u64,
+    ) -> Result<Option<DecodedBgraFrame>, VideoDecodeError> {
         match self.inner.decode(annex_b) {
             Ok(Some(yuv)) => {
                 let (w, h) = yuv.dimensions();
@@ -580,7 +584,7 @@ fn run_video_decode_thread(
                 last_fed_frame_id = Some(assembled.frame_id);
 
                 let dec_start = Instant::now();
-                match decoder.decode(&assembled.annex_b_data) {
+                match decoder.decode(&assembled.annex_b_data, assembled.timestamp_us) {
                     Ok(Some(decoded)) => {
                         if decoded.width == 0 || decoded.height == 0 {
                             continue;

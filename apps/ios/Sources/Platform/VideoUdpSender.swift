@@ -40,6 +40,8 @@ final class VideoUdpSender {
     static let videoPortOffset: UInt16 = 2_000
     static let maxChunkPayloadBytes: Int = 1_120
     private static let maxInFlightDatagrams: Int = 64
+    // Six 60 fps frames represent at most about 100 ms of TCP handoff work.
+    private static let maxInFlightTcpFrames: Int = 6
     private static let protocolMajor: UInt16 = 0
 
     private let sendQueue = DispatchQueue(
@@ -200,7 +202,7 @@ final class VideoUdpSender {
 
             // Prefer reliable TCP (`b"AVS1"`) when connected to eliminate Wi-Fi UDP chunk loss.
             if self.tcpReady, let tcp = self.tcpConnection {
-                if !frame.isKeyframe && self.inFlightTcpFrames >= 3 {
+                if !frame.isKeyframe && self.inFlightTcpFrames >= Self.maxInFlightTcpFrames {
                     self.statsLock.lock()
                     self.totalDroppedFrames &+= 1
                     self.statsLock.unlock()

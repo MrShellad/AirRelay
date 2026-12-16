@@ -193,7 +193,12 @@ struct VideoTabView: View {
     private var cameraOverlayStatusText: String {
         let tel = coordinator.videoTelemetry
         if tel.active && tel.fps > 0 {
-            return "LIVE · \(tel.resolutionLabel) · \(tel.fps) fps · \(AudioBitratePreset.formatMeasuredBitrate(tel.bitrateBps))"
+            return localizedUIFormat(
+                "LIVE · 实测%d/目标%d fps · %@",
+                tel.fps,
+                coordinator.videoFps.rawValue,
+                AudioBitratePreset.formatMeasuredBitrate(tel.bitrateBps)
+            )
         }
         if coordinator.isSessionActive && coordinator.videoEnabled {
             return localizedUIFormat("推流中 · %@ %@", coordinator.videoResolution.label, coordinator.videoFps.label)

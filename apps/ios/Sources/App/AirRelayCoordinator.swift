@@ -380,6 +380,11 @@ final class AirRelayCoordinator: ObservableObject {
         cameraCapture.onPixelBuffer = { pixelBuffer, pts in
             encoder.encode(pixelBuffer: pixelBuffer, presentationTime: pts)
         }
+        cameraCapture.onFrameRateUnavailable = { [weak self] lensName, fps in
+            Task { @MainActor [weak self] in
+                self?.bannerError = "\(lensName) 不支持当前分辨率下的 \(fps) fps，请切换镜头或选择 30 fps"
+            }
+        }
         videoEncoder.onEncodedFrame = { frame in
             sender.sendEncodedFrame(frame)
         }

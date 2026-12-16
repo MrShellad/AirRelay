@@ -64,9 +64,13 @@ pub trait VideoDecoder: Send {
     /// Human-readable backend identifier shown in diagnostics (e.g. `"D3D11 HW · NVIDIA RTX"` / `"OpenH264 (SW)"`).
     fn backend_name(&self) -> &str;
 
-    /// Feeds one complete Annex-B access unit (SPS/PPS + IDR or P-frame) and returns a decoded
-    /// BGRA8 frame when one is ready.
-    fn decode(&mut self, annex_b: &[u8]) -> Result<Option<DecodedBgraFrame>, VideoDecodeError>;
+    /// Feeds one complete Annex-B access unit (SPS/PPS + IDR or P-frame) with its
+    /// mobile monotonic capture timestamp in microseconds, and returns a decoded BGRA8 frame.
+    fn decode(
+        &mut self,
+        annex_b: &[u8],
+        capture_timestamp_us: u64,
+    ) -> Result<Option<DecodedBgraFrame>, VideoDecodeError>;
 }
 
 /// Real-time video reception telemetry projected into the desktop UI.

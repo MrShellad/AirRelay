@@ -200,6 +200,7 @@
 "请前往系统设置开启相机权限以启用摄像头预览与推流" = "Enable camera access in Settings to preview and stream video.";
 "分辨率" = "Resolution";
 "帧率" = "Frame rate";
+"LIVE · 实测%d/目标%d fps · %@" = "LIVE · Actual %d / Target %d fps · %@";
 "目标码率 (VideoToolbox H.264)" = "Target bitrate (VideoToolbox H.264)";
 "目标码率" = "Target bitrate";
 "前置摄像头镜像" = "Mirror front camera";

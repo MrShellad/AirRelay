@@ -127,7 +127,29 @@ struct MfRuntime {
     stride: usize,
     output_buf_size: u32,
     provides_samples: bool,
-    sample_index: i64,
+    sample_clock: VideoSampleClock,
+}
+
+#[derive(Default)]
+struct VideoSampleClock {
+    last_capture_timestamp_us: Option<u64>,
+    sample_time_100ns: i64,
+}
+
+impl VideoSampleClock {
+    fn next(&mut self, capture_timestamp_us: u64) -> (i64, i64) {
+        // Media Foundation uses 100 ns units. Preserve mobile capture cadence rather
+        // than manufacturing 30 fps timestamps for a 60 fps camera.
+        let delta_us = self
+            .last_capture_timestamp_us
+            .and_then(|last| capture_timestamp_us.checked_sub(last))
+            .filter(|delta| (5_000..=100_000).contains(delta))
+            .unwrap_or(16_667);
+        let duration = i64::try_from(delta_us.saturating_mul(10)).unwrap_or(166_670);
+        self.sample_time_100ns = self.sample_time_100ns.saturating_add(duration);
+        self.last_capture_timestamp_us = Some(capture_timestamp_us);
+        (self.sample_time_100ns, duration)
+    }
 }
 
 impl Drop for MfRuntime {
@@ -187,7 +209,11 @@ impl VideoDecoder for MfH264Decoder {
             .unwrap_or(self.backend_label.as_str())
     }
 
-    fn decode(&mut self, annex_b: &[u8]) -> Result<Option<DecodedBgraFrame>, VideoDecodeError> {
+    fn decode(
+        &mut self,
+        annex_b: &[u8],
+        capture_timestamp_us: u64,
+    ) -> Result<Option<DecodedBgraFrame>, VideoDecodeError> {
         if annex_b.is_empty() {
             return Ok(None);
         }
@@ -200,7 +226,7 @@ impl VideoDecoder for MfH264Decoder {
             .runtime
             .as_mut()
             .ok_or_else(|| VideoDecodeError("Media Foundation runtime unavailable".into()))?;
-        rt.decode_access_unit(annex_b)
+        rt.decode_access_unit(annex_b, capture_timestamp_us)
     }
 }
 
@@ -273,7 +299,7 @@ impl MfRuntime {
                 stride: 0,
                 output_buf_size: 0,
                 provides_samples: false,
-                sample_index: 0,
+                sample_clock: VideoSampleClock::default(),
             };
             rt.configure_nv12_output()?;
 
@@ -363,6 +389,7 @@ impl MfRuntime {
     fn decode_access_unit(
         &mut self,
         annex_b: &[u8],
+        capture_timestamp_us: u64,
     ) -> Result<Option<DecodedBgraFrame>, VideoDecodeError> {
         // SAFETY: Feeds one H.264 Annex-B sample into the MFT and drains any ready NV12 frames.
         unsafe {
@@ -384,10 +411,9 @@ impl MfRuntime {
                 .AddBuffer(&buffer)
                 .map_err(|err| VideoDecodeError(format!("AddBuffer: {err}")))?;
 
-            let pts = self.sample_index.saturating_mul(333_333);
-            self.sample_index = self.sample_index.saturating_add(1);
-            let _ = sample.SetSampleTime(pts);
-            let _ = sample.SetSampleDuration(333_333);
+            let (sample_time, duration) = self.sample_clock.next(capture_timestamp_us);
+            let _ = sample.SetSampleTime(sample_time);
+            let _ = sample.SetSampleDuration(duration);
 
             if self.mft.ProcessInput(0, &sample, 0).is_err() {
                 let _ = self.drain_output()?;
@@ -744,6 +770,58 @@ fn nv12_to_bgra_fast(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run manually with `cargo test -p relay-windows profile_720p_decode -- --ignored --nocapture`
+    /// to separate host decode capacity from phone and Wi-Fi behavior.
+    #[test]
+    #[ignore]
+    fn profile_720p_decode() {
+        use openh264::{
+            encoder::Encoder,
+            formats::{RgbSliceU8, YUVBuffer},
+        };
+        use std::time::Instant;
+
+        let (width, height) = (1280usize, 720usize);
+        let rgb = vec![128u8; width * height * 3];
+        let yuv = YUVBuffer::from_rgb_source(RgbSliceU8::new(&rgb, (width, height)));
+        let annex_b = Encoder::new()
+            .expect("encoder")
+            .encode(&yuv)
+            .expect("keyframe")
+            .to_vec();
+        let mut decoder = MfH264Decoder::new().expect("Media Foundation decoder");
+        let started = Instant::now();
+        let mut decoded = 0;
+        for frame in 0..60 {
+            if decoder
+                .decode(&annex_b, frame * 16_667)
+                .expect("decode")
+                .is_some()
+            {
+                decoded += 1;
+            }
+        }
+        let elapsed = started.elapsed();
+        eprintln!(
+            "720p H.264: {decoded} output frames in {elapsed:?}, {:.1} fps",
+            decoded as f64 / elapsed.as_secs_f64()
+        );
+        assert!(decoded > 0);
+    }
+
+    #[test]
+    fn sample_clock_preserves_sixty_fps_cadence_and_recovers_from_clock_reset() {
+        let mut clock = VideoSampleClock::default();
+        let (first, _) = clock.next(1_000_000);
+        let (second, duration) = clock.next(1_016_667);
+        assert_eq!(second - first, 166_670);
+        assert_eq!(duration, 166_670);
+
+        let (after_reset, reset_duration) = clock.next(100);
+        assert_eq!(after_reset - second, 166_670);
+        assert_eq!(reset_duration, 166_670);
+    }
 
     #[test]
     fn mf_h264_decoder_probes_successfully_on_windows() {

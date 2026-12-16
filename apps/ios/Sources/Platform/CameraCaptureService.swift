@@ -50,6 +50,7 @@ final class CameraCaptureService: NSObject, AVCaptureVideoDataOutputSampleBuffer
     private var shouldEmitFrames = false
 
     var onPixelBuffer: ((CVPixelBuffer, CMTime) -> Void)?
+    var onFrameRateUnavailable: ((String, Int) -> Void)?
 
     override init() {
         super.init()
@@ -407,19 +408,37 @@ final class CameraCaptureService: NSObject, AVCaptureVideoDataOutputSampleBuffer
 
     private func applyFrameRateLocked(on device: AVCaptureDevice) {
         let targetFps = Double(desiredFps.rawValue)
-        let supportedRanges = device.activeFormat.videoSupportedFrameRateRanges
-        let maxSupported = supportedRanges.map(\.maxFrameRate).max() ?? 30.0
-        let clampedFps = min(targetFps, maxSupported)
-        guard clampedFps >= 15.0 else { return }
+        let dimensions = desiredResolution.dimensions
+        let matchingFormat = device.formats.first { format in
+            let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            return min(Int(size.width), Int(size.height)) == min(dimensions.width, dimensions.height)
+                && max(Int(size.width), Int(size.height)) == max(dimensions.width, dimensions.height)
+                && format.videoSupportedFrameRateRanges.contains { range in
+                    range.minFrameRate <= targetFps && range.maxFrameRate >= targetFps
+                }
+        }
 
-        let frameDuration = CMTime(value: 1, timescale: CMTimeScale(clampedFps.rounded()))
         do {
             try device.lockForConfiguration()
+            if let matchingFormat {
+                // A session preset may select a 30 fps format even when the camera can do 720p60.
+                // Setting activeFormat switches the session to inputPriority while configuring.
+                device.activeFormat = matchingFormat
+            }
+            let supportedRange = device.activeFormat.videoSupportedFrameRateRanges.first {
+                $0.minFrameRate <= targetFps && $0.maxFrameRate >= targetFps
+            }
+            guard supportedRange != nil else {
+                device.unlockForConfiguration()
+                onFrameRateUnavailable?(device.localizedName, desiredFps.rawValue)
+                return
+            }
+            let frameDuration = CMTime(value: 1, timescale: CMTimeScale(desiredFps.rawValue))
             device.activeVideoMinFrameDuration = frameDuration
             device.activeVideoMaxFrameDuration = frameDuration
             device.unlockForConfiguration()
         } catch {
-            // Keep default device frame rate if locked by system.
+            // Keep the device's supported default if exclusive configuration is unavailable.
         }
     }
 
