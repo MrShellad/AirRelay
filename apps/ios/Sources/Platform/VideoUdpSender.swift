@@ -47,6 +47,7 @@ final class VideoUdpSender {
         qos: .userInitiated
     )
     private let statsLock = NSLock()
+    private let pendingFrameSlots = DispatchSemaphore(value: 3)
 
     private var connection: NWConnection?
     private var tcpConnection: NWConnection?
@@ -168,7 +169,14 @@ final class VideoUdpSender {
     }
 
     func sendEncodedFrame(_ frame: EncodedVideoFrame) {
+        guard pendingFrameSlots.wait(timeout: .now()) == .success else {
+            statsLock.lock()
+            totalDroppedFrames &+= 1
+            statsLock.unlock()
+            return
+        }
         sendQueue.async { [weak self] in
+            defer { self?.pendingFrameSlots.signal() }
             guard let self, self.isRunning, let conn = self.connection else { return }
             let payload = frame.annexBData
             guard !payload.isEmpty else { return }
@@ -192,7 +200,7 @@ final class VideoUdpSender {
 
             // Prefer reliable TCP (`b"AVS1"`) when connected to eliminate Wi-Fi UDP chunk loss.
             if self.tcpReady, let tcp = self.tcpConnection {
-                if !frame.isKeyframe && self.inFlightTcpFrames >= 6 {
+                if !frame.isKeyframe && self.inFlightTcpFrames >= 3 {
                     self.statsLock.lock()
                     self.totalDroppedFrames &+= 1
                     self.statsLock.unlock()

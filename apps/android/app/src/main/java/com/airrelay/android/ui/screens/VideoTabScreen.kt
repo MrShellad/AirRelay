@@ -64,6 +64,7 @@ fun VideoTabScreen(
     onSelectResolution: (VideoResolutionPreset) -> Unit,
     onFlipCamera: () -> Unit,
     onRequestCameraPermission: () -> Unit,
+    onStartCameraStream: () -> Unit,
     onRequestScreenBroadcast: () -> Unit,
     onStopVideo: () -> Unit
 ) {
@@ -92,7 +93,7 @@ fun VideoTabScreen(
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         VideoSettingsCard(state = state, onSelectResolution = onSelectResolution)
-                        CameraStreamStatusCard(state = state)
+                        CameraStreamStatusCard(state = state, onStartCameraStream = onStartCameraStream, onStopVideo = onStopVideo)
                     }
                 }
             } else {
@@ -103,7 +104,7 @@ fun VideoTabScreen(
                     onRequestCameraPermission = onRequestCameraPermission
                 )
                 VideoSettingsCard(state = state, onSelectResolution = onSelectResolution)
-                CameraStreamStatusCard(state = state)
+                CameraStreamStatusCard(state = state, onStartCameraStream = onStartCameraStream, onStopVideo = onStopVideo)
             }
         } else {
             ScreenBroadcastCard(
@@ -203,10 +204,18 @@ private fun CameraPreviewCard(
                     )
                 }
             } else {
-                CameraXPreviewSurface(
-                    useFrontCamera = state.useFrontCamera,
-                    modifier = Modifier.fillMaxSize()
-                )
+                if (!state.videoEnabled) {
+                    CameraXPreviewSurface(
+                        useFrontCamera = state.useFrontCamera,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Text(
+                        text = "正在向电脑推送摄像头画面",
+                        color = AirRelayTokens.TextSecondary,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
 
                 // Top-left status overlay
                 Row(
@@ -267,7 +276,9 @@ private fun CameraXPreviewSurface(
     DisposableEffect(useFrontCamera, lifecycleOwner) {
         val future = ProcessCameraProvider.getInstance(context)
         val executor = ContextCompat.getMainExecutor(context)
+        var disposed = false
         val listener = Runnable {
+            if (disposed) return@Runnable
             runCatching {
                 val provider = future.get()
                 val preview = Preview.Builder().build().also {
@@ -284,7 +295,8 @@ private fun CameraXPreviewSurface(
         }
         future.addListener(listener, executor)
         onDispose {
-            runCatching { future.get().unbindAll() }
+            disposed = true
+            if (future.isDone) runCatching { future.get().unbindAll() }
         }
     }
 
@@ -319,7 +331,11 @@ private fun VideoSettingsCard(
 }
 
 @Composable
-private fun CameraStreamStatusCard(state: AirRelayUiState) {
+private fun CameraStreamStatusCard(
+    state: AirRelayUiState,
+    onStartCameraStream: () -> Unit,
+    onStopVideo: () -> Unit
+) {
     SurfaceCard {
         Text(
             text = "摄像头推流说明",
@@ -329,10 +345,22 @@ private fun CameraStreamStatusCard(state: AirRelayUiState) {
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "CameraX 本地取景与前后摄切换已就绪。如需立即将整机画面推送至 Windows 端，可切换到「屏幕共享」模式发起 MediaProjection 硬件 H.264 推流。",
+            text = if (state.videoTelemetry.active) {
+                "推送中 · ${state.videoTelemetry.resolutionLabel} · ${state.videoTelemetry.fps} fps"
+            } else {
+                "${state.videoResolution.label} · ${state.videoFps} fps · ${state.videoBitrateMbps} Mbps，硬件 H.264 编码后推送至电脑预览。"
+            },
             color = AirRelayTokens.TextSecondary,
             fontSize = 12.sp,
             lineHeight = 18.sp
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+        AirRelayButton(
+            text = if (state.videoEnabled) "停止摄像头推流" else "开始摄像头推流",
+            onClick = if (state.videoEnabled) onStopVideo else onStartCameraStream,
+            style = if (state.videoEnabled) AirRelayButtonStyle.Destructive else AirRelayButtonStyle.Primary,
+            size = AirRelayButtonSize.Standard,
+            modifier = Modifier.fillMaxWidth()
         )
     }
 }

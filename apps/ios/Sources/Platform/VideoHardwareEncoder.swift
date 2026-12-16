@@ -30,6 +30,8 @@ final class VideoHardwareEncoder {
         label: "com.airrelay.ios.video-encode",
         qos: .userInitiated
     )
+    // At most three camera buffers may wait for the encoder; old video must not build up.
+    private let pendingFrameSlots = DispatchSemaphore(value: 3)
     private var session: VTCompressionSession?
     private var callbackBox: EncoderCallbackBox?
     private var configuredWidth: Int = 0
@@ -64,9 +66,11 @@ final class VideoHardwareEncoder {
     }
 
     func encode(pixelBuffer: CVPixelBuffer, presentationTime: CMTime) {
+        guard pendingFrameSlots.wait(timeout: .now()) == .success else { return }
         let bufferWidth = CVPixelBufferGetWidth(pixelBuffer)
         let bufferHeight = CVPixelBufferGetHeight(pixelBuffer)
         encodeQueue.async { [weak self] in
+            defer { self?.pendingFrameSlots.signal() }
             guard let self else { return }
             if self.session == nil
                 || self.configuredWidth != bufferWidth

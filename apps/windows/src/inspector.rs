@@ -198,23 +198,33 @@ impl DesktopView {
                         theme,
                     ))
                     .child(virtual_device_card(
-                        "AirRelay Virtual Camera",
-                        if self.ui.vcam_enabled {
-                            lang.text(Message::VideoDriverWaiting).into()
-                        } else {
+                        "AirRelay Camera",
+                        if !self.ui.vcam_enabled {
                             lang.text(Message::VideoOutputPaused).into()
+                        } else if self.ui.vcam_status.state.is_active()
+                            && self.ui.vcam_status.active_width > 0
+                        {
+                            format!(
+                                "已激活 · {}×{}",
+                                self.ui.vcam_status.active_width, self.ui.vcam_status.active_height
+                            )
+                        } else if !self.ui.vcam_status.detail.is_empty() {
+                            self.ui.vcam_status.state.label().into()
+                        } else {
+                            lang.text(Message::VideoDriverWaiting).into()
                         },
                         self.ui.vcam_enabled,
                         theme.blue_tint_bg,
                         theme.blue_400,
                         Switch::new(
                             "toggle-vcam",
-                            "AirRelay Virtual Camera",
+                            "AirRelay Camera",
                             self.ui.vcam_enabled,
                         )
                         .active_color(theme.blue_600)
                         .on_toggle(cx.listener(|this, _, _, cx| {
                             this.ui.vcam_enabled = !this.ui.vcam_enabled;
+                            this.video.set_vcam_enabled(this.ui.vcam_enabled);
                             cx.notify();
                         }))
                         .render(theme),

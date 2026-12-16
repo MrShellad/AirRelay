@@ -327,7 +327,8 @@ impl DesktopView {
                     };
                     view.sync_peer_tally_states();
                     view.sync_video_subscription_and_pli();
-                    fast_video_tick = view.ui.video_telemetry.active && view.ui.vcam_enabled;
+                    fast_video_tick = view.ui.video_telemetry.active
+                        && (view.ui.vcam_enabled || view.ui.show_video_stage);
                     view.maybe_schedule_settings_save(cx);
                     let wave_animating = view.ui.active_sidebar_tab
                         == view_model::SidebarTab::AppSources
@@ -948,7 +949,12 @@ impl DesktopView {
         }
 
         // Automatic PLI on UDP packet/frame drops while actively viewing video.
-        let current_dropped = self.ui.video_telemetry.frames_dropped;
+        let current_dropped = self
+            .ui
+            .video_telemetry
+            .frames_dropped
+            .saturating_add(self.ui.video_telemetry.queue_dropped)
+            .saturating_add(self.ui.video_telemetry.decode_errors);
         if current_dropped < self.last_video_dropped_frames {
             self.last_video_dropped_frames = current_dropped;
         } else if stage_consuming

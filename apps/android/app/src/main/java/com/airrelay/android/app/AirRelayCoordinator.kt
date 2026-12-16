@@ -28,6 +28,7 @@ import com.airrelay.android.core.VideoStreamTelemetry
 import com.airrelay.android.platform.AudioCaptureService
 import com.airrelay.android.platform.AudioInterruptionMonitor
 import com.airrelay.android.platform.AudioPlaybackService
+import com.airrelay.android.platform.CameraVideoCapture
 import com.airrelay.android.platform.NetworkRecoveryMonitor
 import com.airrelay.android.platform.NsdDiscoveryService
 import com.airrelay.android.platform.VideoHardwareEncoder
@@ -88,7 +89,7 @@ data class AirRelayUiState(
     val videoSourceMode: VideoSourceMode = VideoSourceMode.CAMERA,
     val videoResolution: VideoResolutionPreset = VideoResolutionPreset.HD_720P,
     val videoFps: Int = 30,
-    val videoBitrateMbps: Int = 4,
+    val videoBitrateMbps: Int = 10,
     val useFrontCamera: Boolean = false,
     val torchEnabled: Boolean = false,
     val videoEnabled: Boolean = false,
@@ -218,6 +219,8 @@ class AirRelayCoordinator(context: Context) {
     )
 
     private val videoSender = VideoUdpSender()
+    private val cameraCapture = CameraVideoCapture(appContext)
+    private var cameraEncoder: VideoHardwareEncoder? = null
     private var screenEncoder: VideoHardwareEncoder? = null
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
@@ -905,11 +908,69 @@ class AirRelayCoordinator(context: Context) {
     }
 
     fun setVideoResolution(preset: VideoResolutionPreset) {
+        if (_uiState.value.videoEnabled) stopVideoPipeline()
         _uiState.update { it.copy(videoResolution = preset) }
     }
 
     fun flipCamera() {
+        if (_uiState.value.videoEnabled) stopVideoPipeline()
         _uiState.update { it.copy(useFrontCamera = !it.useFrontCamera, torchEnabled = false) }
+    }
+
+    fun startCameraStream() {
+        val state = _uiState.value
+        if (state.videoEnabled) return
+        if (!state.hasCameraPermission) {
+            _uiState.update { it.copy(bannerError = "请先授予相机权限") }
+            return
+        }
+        val target = state.selectedTargetDevice ?: run {
+            _uiState.update { it.copy(bannerError = "请先配对并选择目标电脑") }
+            return
+        }
+        val (host, servicePort) = parseHostPort(target.address) ?: run {
+            _uiState.update { it.copy(bannerError = "目标电脑地址无效：${target.address}") }
+            return
+        }
+        val localId = state.snapshot?.localDeviceId.orEmpty().ifBlank { "android-local" }
+        val res = state.videoResolution
+
+        videoSender.start(host, servicePort, localId, "摄像头")
+        val encoder = VideoHardwareEncoder(
+            width = res.width,
+            height = res.height,
+            fps = state.videoFps,
+            bitrateBps = state.videoBitrateMbps * 1_000_000,
+            isScreenBroadcast = false,
+            onEncodedAccessUnit = { annexB, w, h, ts, isKey, isScreen ->
+                videoSender.enqueueFrame(annexB, w, h, ts, isKey, isScreen)
+            }
+        )
+        encoder.start().onSuccess { surface ->
+            cameraEncoder = encoder
+            _uiState.update { it.copy(videoEnabled = true, bannerError = null) }
+            syncForegroundService()
+            // Releasing CameraX's local preview before opening Camera2 avoids camera-in-use failures.
+            scope.launch {
+                delay(200)
+                if (!_uiState.value.videoEnabled || _uiState.value.videoSourceMode != VideoSourceMode.CAMERA) return@launch
+                cameraCapture.start(
+                    frontCamera = state.useFrontCamera,
+                    encoderSurface = surface,
+                    fps = state.videoFps,
+                    onStarted = {},
+                    onError = { message ->
+                        scope.launch {
+                            stopVideoPipeline()
+                            _uiState.update { it.copy(bannerError = message) }
+                        }
+                    }
+                )
+            }
+        }.onFailure { error ->
+            videoSender.stop()
+            _uiState.update { it.copy(bannerError = error.message ?: "启动硬件 H.264 编码器失败") }
+        }
     }
 
     fun toggleTorch() {
@@ -983,6 +1044,9 @@ class AirRelayCoordinator(context: Context) {
     }
 
     fun stopVideoPipeline() {
+        cameraCapture.stop()
+        cameraEncoder?.stop()
+        cameraEncoder = null
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
         runCatching { mediaProjection?.stop() }

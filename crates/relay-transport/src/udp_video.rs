@@ -33,7 +33,9 @@ use socket2::{Domain, Protocol, Socket, Type};
 
 const UDP_RECV_BUF_BYTES: usize = 65_536;
 const UDP_SOCKET_RCVBUF_BYTES: usize = 4 * 1024 * 1024;
-const DECODER_QUEUE_CAPACITY: usize = 30;
+// At 30 fps, three queued frames bound decode-side waiting to about 100 ms.
+// A long FIFO would show old video even after the network catches up.
+const DECODER_QUEUE_CAPACITY: usize = 3;
 const UDP_POLL_TIMEOUT: Duration = Duration::from_millis(25);
 const DECODER_POLL_TIMEOUT: Duration = Duration::from_millis(80);
 const VIDEO_STALE_TIMEOUT: Duration = Duration::from_millis(2_500);
@@ -77,6 +79,7 @@ struct VideoRxCounters {
     bytes_total: AtomicU64,
     frames_assembled_total: AtomicU64,
     frames_dropped_total: AtomicU64,
+    decoder_gap_total: AtomicU64,
     queue_dropped_total: AtomicU64,
     last_rx_was_tcp: AtomicBool,
 }
@@ -554,10 +557,16 @@ fn run_video_decode_thread(
                     last_fed_peer = Some(assembled.device_id.clone());
                     last_fed_frame_id = None;
                     awaiting_keyframe = !assembled.is_keyframe;
+                    if awaiting_keyframe {
+                        counters.decoder_gap_total.fetch_add(1, Ordering::Relaxed);
+                    }
                 } else if let Some(prev_id) = last_fed_frame_id
                     && assembled.frame_id != prev_id.wrapping_add(1)
                     && !assembled.is_keyframe
                 {
+                    if !awaiting_keyframe {
+                        counters.decoder_gap_total.fetch_add(1, Ordering::Relaxed);
+                    }
                     awaiting_keyframe = true;
                 }
 
@@ -612,7 +621,10 @@ fn run_video_decode_thread(
         let cur_chunks = counters.chunks_total.load(Ordering::Relaxed);
         let cur_bytes = counters.bytes_total.load(Ordering::Relaxed);
         let cur_assembled = counters.frames_assembled_total.load(Ordering::Relaxed);
-        let cur_dropped = counters.frames_dropped_total.load(Ordering::Relaxed);
+        let cur_dropped = counters
+            .frames_dropped_total
+            .load(Ordering::Relaxed)
+            .saturating_add(counters.decoder_gap_total.load(Ordering::Relaxed));
         let cur_queue_dropped = counters.queue_dropped_total.load(Ordering::Relaxed);
 
         if elapsed >= Duration::from_millis(800) {

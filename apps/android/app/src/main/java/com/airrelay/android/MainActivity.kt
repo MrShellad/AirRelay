@@ -77,6 +77,7 @@ class MainActivity : ComponentActivity() {
                     onRequestCameraPermission = {
                         permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
                     },
+                    onStartCameraStream = coordinator::startCameraStream,
                     onRequestScreenBroadcast = ::launchScreenCaptureConsent,
                     onStopVideo = coordinator::stopVideoPipeline,
                     onBeginPairing = coordinator::beginPairing,

@@ -67,6 +67,9 @@ class VideoUdpSender {
             try {
                 val addr = InetAddress.getByName(targetHost)
                 socket = DatagramSocket()
+                val packetBuffer = ByteBuffer.allocate(VIDEO_HEADER_LEN + deviceIdBytes.size + MAX_CHUNK_PAYLOAD_BYTES)
+                    .order(ByteOrder.BIG_ENDIAN)
+                val datagram = DatagramPacket(packetBuffer.array(), 0, addr, videoPort)
                 var frameId = 0
                 var windowStartNs = System.nanoTime()
                 var windowBytes = 0L
@@ -90,8 +93,8 @@ class VideoUdpSender {
                         val end = minOf(start + MAX_CHUNK_PAYLOAD_BYTES, payload.size)
                         val chunkLen = end - start
 
-                        val packetLen = VIDEO_HEADER_LEN + deviceIdBytes.size + chunkLen
-                        val buf = ByteBuffer.allocate(packetLen).order(ByteOrder.BIG_ENDIAN)
+                        packetBuffer.clear()
+                        val buf = packetBuffer
                         buf.put('A'.code.toByte())
                         buf.put('V'.code.toByte())
                         buf.putShort(PROTOCOL_MAJOR.toShort())
@@ -108,9 +111,10 @@ class VideoUdpSender {
                         buf.put(deviceIdBytes)
                         buf.put(payload, start, chunkLen)
 
-                        val bytes = buf.array()
-                        socket.send(DatagramPacket(bytes, bytes.size, addr, videoPort))
-                        windowBytes += bytes.size
+                        val packetLen = buf.position()
+                        datagram.length = packetLen
+                        socket.send(datagram)
+                        windowBytes += packetLen
                     }
 
                     windowFrames += 1
@@ -159,10 +163,8 @@ class VideoUdpSender {
         if (!running.get()) return
         val item = QueuedFrame(annexB, width, height, timestampUs, isKeyframe, isScreenBroadcast)
         if (!frameQueue.offer(item)) {
-            if (isKeyframe) {
-                frameQueue.poll()
-                frameQueue.offer(item)
-            }
+            frameQueue.poll() // Keep the newest camera picture when the LAN sender falls behind.
+            frameQueue.offer(item)
             droppedFrames.incrementAndGet()
         }
     }
@@ -185,7 +187,7 @@ class VideoUdpSender {
         const val CODEC_H264_ANNEX_B = 1
         const val FLAG_KEYFRAME = 1 shl 0
         const val FLAG_SCREEN_BROADCAST = 1 shl 1
-        private const val MAX_QUEUED_FRAMES = 4
+        private const val MAX_QUEUED_FRAMES = 3
 
         fun videoPortFor(servicePort: Int): Int {
             return if (servicePort <= 65535 - VIDEO_PORT_OFFSET) {

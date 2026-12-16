@@ -62,9 +62,9 @@ final class AirRelayCoordinator: ObservableObject {
     @Published var outputRoutePreference: AudioOutputRoutePreference = .autoSpeaker
     @Published var videoEnabled: Bool = false
     @Published var videoSourceMode: VideoSourceMode = .camera
-    @Published var videoResolution: VideoResolutionPreset = .p1080
+    @Published var videoResolution: VideoResolutionPreset = .p720
     @Published var videoFps: VideoFpsPreset = .fps30
-    @Published var videoBitrate: VideoBitratePreset = .mbps6
+    @Published var videoBitrate: VideoBitratePreset = .mbps10
     @Published var selectedCameraLensId: String?
     @Published var cameraMirrored: Bool = true
     @Published var torchEnabled: Bool = false

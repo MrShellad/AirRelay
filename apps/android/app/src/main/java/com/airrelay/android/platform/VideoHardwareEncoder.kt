@@ -2,6 +2,7 @@ package com.airrelay.android.platform
 
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Bundle
 import android.view.Surface
@@ -38,12 +39,31 @@ class VideoHardwareEncoder(
             setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
             setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
         }
-        val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        val surface = encoder.createInputSurface()
-        encoder.start()
+        val codecInfo = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull { info ->
+            info.isEncoder && info.isHardwareAccelerated &&
+                info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) } &&
+                runCatching {
+                    val capabilities = info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                    capabilities.colorFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface) &&
+                        capabilities.videoCapabilities?.areSizeAndRateSupported(width, height, fps.toDouble()) == true
+                }.getOrDefault(false)
+        } ?: throw IllegalStateException("设备没有支持 ${width}×${height} ${fps}fps 的硬件 H.264 编码器")
+        val encoder = MediaCodec.createByCodecName(codecInfo.name)
+        var createdSurface: Surface? = null
+        val surface = try {
+            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            encoder.createInputSurface().also {
+                createdSurface = it
+                encoder.start()
+            }
+        } catch (error: Exception) {
+            runCatching { createdSurface?.release() }
+            runCatching { encoder.release() }
+            throw error
+        }
 
         codec = encoder
         inputSurface = surface

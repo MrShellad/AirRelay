@@ -709,6 +709,7 @@ pub struct MediaUiState {
     pub diagnostics_baseline: DiagnosticsCounters,
     pub pipeline_debug: AudioPipelineDebug,
     pub video_telemetry: VideoTelemetry,
+    pub vcam_status: relay_core::virtual_cam::VirtualCameraStatusSnapshot,
     pub video_listen_port: u16,
     pub video_decoder_adapter: String,
     pub available_video_adapters: Option<Vec<relay_core::video::VideoAdapterInfo>>,
@@ -818,6 +819,7 @@ impl Default for MediaUiState {
             diagnostics_baseline: DiagnosticsCounters::default(),
             pipeline_debug: AudioPipelineDebug::default(),
             video_telemetry: VideoTelemetry::default(),
+            vcam_status: relay_core::virtual_cam::VirtualCameraStatusSnapshot::default(),
             video_listen_port: relay_protocol::video::video_port_for(
                 relay_protocol::discovery::DEFAULT_SERVICE_PORT,
             ),

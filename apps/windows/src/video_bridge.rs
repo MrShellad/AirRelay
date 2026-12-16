@@ -6,17 +6,23 @@ use std::sync::Arc;
 
 use gpui::{RenderImage, Window};
 use image::{Frame, RgbaImage};
-use relay_core::video::{VideoDecoder, VideoTelemetry};
+use relay_core::{
+    video::{VideoDecoder, VideoTelemetry},
+    virtual_cam::VirtualCameraSink,
+};
 use relay_protocol::{discovery::DeviceId, video::video_port_for};
 use relay_transport::{DecodedVideoFrame, OpenH264Decoder, UdpVideoReceiver};
-use relay_windows::MfH264Decoder;
+use relay_windows::{MfH264Decoder, WindowsVirtualCameraSink};
 use smallvec::SmallVec;
 
 use crate::view_model::MediaUiState;
 
-/// Application-layer controller for receiving, transforming, and presenting mobile video streams.
+/// Application-layer controller for receiving, transforming, presenting, and publishing
+/// mobile video streams into the Windows 11 virtual camera (`MFCreateVirtualCamera`).
 pub struct VideoBridge {
     receiver: Option<UdpVideoReceiver>,
+    vcam_sink: WindowsVirtualCameraSink,
+    last_vcam_enabled: bool,
     service_port: u16,
     listen_port: u16,
     current_image: Option<Arc<RenderImage>>,
@@ -39,11 +45,25 @@ impl VideoBridge {
             .unwrap_or_else(|| video_port_for(service_port));
         Self {
             receiver,
+            vcam_sink: WindowsVirtualCameraSink::new(true),
+            last_vcam_enabled: true,
             service_port,
             listen_port,
             current_image: None,
             stale_images: Vec::new(),
         }
+    }
+
+    /// Updates virtual camera forwarding enablement (`MFCreateVirtualCamera` Start/Stop).
+    pub fn set_vcam_enabled(&mut self, enabled: bool) {
+        self.last_vcam_enabled = enabled;
+        self.vcam_sink.set_enabled(enabled);
+    }
+
+    /// Re-probes `AirRelayVirtualCam.dll` COM registration on the host.
+    #[allow(dead_code)]
+    pub fn reprobe_vcam(&mut self) {
+        self.vcam_sink.reprobe();
     }
 
     fn spawn_receiver(
@@ -101,14 +121,28 @@ impl VideoBridge {
     }
 
     /// Polls decoded video frames and telemetry without blocking UI.
-    /// Returns `true` when a new frame arrived or telemetry changed.
+    /// Always forwards decoded frames into the Windows virtual camera shared-memory IPC when
+    /// `ui.vcam_enabled` is true—even while the floating PiP preview overlay is hidden.
+    /// Returns `true` when a new frame arrived or telemetry/status changed.
     pub fn poll_and_project(&mut self, ui: &mut MediaUiState) -> bool {
         ui.video_listen_port = self.listen_port;
+        let mut changed = false;
+
+        if self.last_vcam_enabled != ui.vcam_enabled {
+            self.last_vcam_enabled = ui.vcam_enabled;
+            self.vcam_sink.set_enabled(ui.vcam_enabled);
+            changed = true;
+        }
+
         let Some(rx) = self.receiver.as_ref() else {
-            return false;
+            let status = self.vcam_sink.status();
+            if ui.vcam_status != status {
+                ui.vcam_status = status;
+                changed = true;
+            }
+            return changed;
         };
 
-        let mut changed = false;
         let next_telemetry = rx.telemetry();
         if ui.video_telemetry != next_telemetry {
             ui.video_telemetry = next_telemetry.clone();
@@ -116,30 +150,21 @@ impl VideoBridge {
         }
 
         if !next_telemetry.active {
+            self.vcam_sink.clear_to_standby();
             if let Some(prev) = self.current_image.take() {
                 self.stale_images.push(prev);
                 changed = true;
             }
-            return changed;
-        }
-
-        // When the temporary floating video preview overlay is hidden, do NOT build or upload
-        // any UI RenderImage textures (zero UI render cost & zero VRAM); still drain the latest
-        // decoded frame so the virtual camera driver forwarding path stays live and unblocked.
-        if !ui.show_video_stage {
-            if let Some(prev) = self.current_image.take() {
-                self.stale_images.push(prev);
+            let status = self.vcam_sink.status();
+            if ui.vcam_status != status {
+                ui.vcam_status = status;
                 changed = true;
             }
-            let _frame_for_virtual_camera = rx.take_latest_frame();
             return changed;
         }
 
         if let Some(decoded) = rx.take_latest_frame() {
-            if !ui.vcam_enabled {
-                return changed;
-            }
-            if let Some(render_img) = build_transformed_render_image(
+            if let Some((w, h, pixels)) = transform_bgra_frame(
                 decoded,
                 ui.rotation_deg,
                 ui.flip_h,
@@ -147,11 +172,45 @@ impl VideoBridge {
                 ui.brightness,
                 ui.contrast,
             ) {
-                if let Some(prev) = self.current_image.replace(render_img) {
-                    self.stale_images.push(prev);
+                if ui.vcam_enabled {
+                    let _ = self.vcam_sink.publish_bgra_frame(
+                        w,
+                        h,
+                        &pixels,
+                        next_telemetry.frames_received,
+                    );
+                } else {
+                    self.vcam_sink.clear_to_standby();
                 }
-                changed = true;
+
+                // Only build and upload a GPU RenderImage when the floating preview overlay is open.
+                if ui.show_video_stage {
+                    if let Some(rgba_buf) = RgbaImage::from_raw(w, h, pixels) {
+                        let render_img = Arc::new(RenderImage::new(SmallVec::from_elem(
+                            Frame::new(rgba_buf),
+                            1,
+                        )));
+                        if let Some(prev) = self.current_image.replace(render_img) {
+                            self.stale_images.push(prev);
+                        }
+                        changed = true;
+                    }
+                } else if let Some(prev) = self.current_image.take() {
+                    self.stale_images.push(prev);
+                    changed = true;
+                }
             }
+        } else if !ui.show_video_stage
+            && let Some(prev) = self.current_image.take()
+        {
+            self.stale_images.push(prev);
+            changed = true;
+        }
+
+        let status = self.vcam_sink.status();
+        if ui.vcam_status != status {
+            ui.vcam_status = status;
+            changed = true;
         }
 
         changed
@@ -166,14 +225,14 @@ impl Drop for VideoBridge {
     }
 }
 
-fn build_transformed_render_image(
+fn transform_bgra_frame(
     mut frame: DecodedVideoFrame,
     rotation_deg: u16,
     flip_h: bool,
     flip_v: bool,
     brightness: u16,
     contrast: u16,
-) -> Option<Arc<RenderImage>> {
+) -> Option<(u32, u32, Vec<u8>)> {
     let mut w = frame.width as usize;
     let mut h = frame.height as usize;
     if w == 0 || h == 0 || frame.bgra_pixels.len() != w * h * 4 {
@@ -223,9 +282,7 @@ fn build_transformed_render_image(
         dst
     };
 
-    let rgba_buf = RgbaImage::from_raw(w as u32, h as u32, pixels)?;
-    let render = RenderImage::new(SmallVec::from_elem(Frame::new(rgba_buf), 1));
-    Some(Arc::new(render))
+    Some((w as u32, h as u32, pixels))
 }
 
 #[allow(dead_code)]
