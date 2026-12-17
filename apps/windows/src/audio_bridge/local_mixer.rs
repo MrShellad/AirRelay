@@ -377,9 +377,11 @@ fn run_multi_app_mixer(
 
             // Sum one 5 ms frame from EVERY active remote peer's independent ring buffer.
             let mut mixed_remote_monitor = [0.0f32; FRAME_SAMPLES_INTERLEAVED];
+            let mut remote_peer_frames: Vec<(String, Vec<f32>)> = Vec::new();
             let (any_remote_master, any_remote_monitor) = remote_peer_mixer.mix_all_peers_into(
                 &mut mixed_vmic,
                 &mut mixed_remote_monitor,
+                &mut remote_peer_frames,
                 &mut remote_mix_states,
             );
             if any_remote_master {
@@ -428,7 +430,7 @@ fn run_multi_app_mixer(
                 };
             }
 
-            if any_vmic || any_phone {
+            if any_vmic || any_phone || !remote_peer_frames.is_empty() {
                 mixer_frames_out.fetch_add(1, Ordering::Relaxed);
                 let (
                     master_gain,
@@ -453,15 +455,35 @@ fn run_multi_app_mixer(
                     }
                 }
 
-                if any_phone && remote_enabled && !master_muted {
-                    let outbound_mode =
-                        DenoiseMode::from_u8(outbound_denoise_level.load(Ordering::Relaxed));
-                    outbound_denoiser.set_mode(outbound_mode);
-                    outbound_denoiser.process_interleaved(&mut mixed_phone);
-                    apply_master_bus_dsp(&mut mixed_phone, master_gain, false, limiter_enabled);
+                if (any_phone || !remote_peer_frames.is_empty()) && remote_enabled && !master_muted
+                {
+                    if any_phone {
+                        let outbound_mode =
+                            DenoiseMode::from_u8(outbound_denoise_level.load(Ordering::Relaxed));
+                        outbound_denoiser.set_mode(outbound_mode);
+                        outbound_denoiser.process_interleaved(&mut mixed_phone);
+                    }
                     if let Ok(guard) = quic_tx_slots.try_lock() {
-                        for (_, _, tx) in guard.iter() {
-                            let _ = tx.try_send(mixed_phone.clone());
+                        for (target_dev_id, _, tx) in guard.iter() {
+                            let mut out = if any_phone {
+                                mixed_phone.clone()
+                            } else {
+                                vec![0.0f32; FRAME_SAMPLES_INTERLEAVED]
+                            };
+                            let mut has_signal = any_phone;
+                            for (src_peer_id, frame) in &remote_peer_frames {
+                                if src_peer_id == target_dev_id {
+                                    continue; // Mix-minus: exclude target's own mic.
+                                }
+                                for (d, &s) in out.iter_mut().zip(frame.iter()) {
+                                    *d += s;
+                                }
+                                has_signal = true;
+                            }
+                            if has_signal {
+                                apply_master_bus_dsp(&mut out, master_gain, false, limiter_enabled);
+                                let _ = tx.try_send(out);
+                            }
                         }
                     }
                 }

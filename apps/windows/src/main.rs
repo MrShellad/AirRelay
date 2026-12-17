@@ -25,7 +25,7 @@ use std::{
 
 use audio_bridge::AudioBridge;
 use components::{
-    overlay::{at_priority, MODAL_PRIORITY, POPOVER_PRIORITY},
+    overlay::{MODAL_PRIORITY, POPOVER_PRIORITY, at_priority},
     resizable::{ResizableHandle, ResizableOrientation, ResizableState},
 };
 use device_sidebar::DeviceCardView;
@@ -81,18 +81,35 @@ pub(crate) enum FaderTarget {
     MasterBus,
 }
 
+/// Minimum vertical pointer movement (px) before a fader drag begins, preventing accidental clicks
+/// from jumping volume.
+const FADER_DRAG_THRESHOLD_PX: f32 = 3.0;
+
 #[derive(Clone, Debug)]
 pub(crate) struct ActiveFaderDrag {
     pub target: FaderTarget,
-    pub travel_top: f32,
     pub travel_height: f32,
+    pub start_y: f32,
+    pub start_gain: u8,
+    pub dragging: bool,
 }
 
 impl ActiveFaderDrag {
-    fn gain_at_y(&self, y: f32) -> u8 {
-        (((self.travel_top + self.travel_height - y) / self.travel_height) * 150.0)
-            .round()
-            .clamp(0.0, 150.0) as u8
+    /// Updates drag state from pointer `y` and returns `Some(next_gain)` only once the pointer
+    /// has moved past `FADER_DRAG_THRESHOLD_PX` (drag-only, no click-to-jump).
+    fn drag_gain_at_y(&mut self, y: f32) -> Option<u8> {
+        if !self.dragging {
+            if (y - self.start_y).abs() < FADER_DRAG_THRESHOLD_PX {
+                return None;
+            }
+            self.dragging = true;
+        }
+        let delta_gain = ((self.start_y - y) / self.travel_height.max(1.0)) * 150.0;
+        Some(
+            (f32::from(self.start_gain) + delta_gain)
+                .round()
+                .clamp(0.0, 150.0) as u8,
+        )
     }
 }
 
@@ -101,16 +118,21 @@ mod fader_drag_tests {
     use super::{ActiveFaderDrag, FaderTarget};
 
     #[test]
-    fn pointer_position_maps_to_thumb_center_across_track_heights() {
+    fn fader_ignores_click_and_adjusts_proportionally_on_drag() {
         for height in [76.0, 160.0, 520.0] {
-            let drag = ActiveFaderDrag {
+            let mut drag = ActiveFaderDrag {
                 target: FaderTarget::MasterBus,
-                travel_top: 100.0,
                 travel_height: height,
+                start_y: 200.0,
+                start_gain: 75,
+                dragging: false,
             };
-            assert_eq!(drag.gain_at_y(100.0), 150);
-            assert_eq!(drag.gain_at_y(100.0 + height / 2.0), 75);
-            assert_eq!(drag.gain_at_y(100.0 + height), 0);
+            // Click / sub-threshold micro-jitter must NOT change volume.
+            assert_eq!(drag.drag_gain_at_y(200.0), None);
+            assert_eq!(drag.drag_gain_at_y(202.0), None);
+            // Dragging up half the track adds +75 -> 150; dragging down half subtracts 75 -> 0.
+            assert_eq!(drag.drag_gain_at_y(200.0 - height / 2.0), Some(150));
+            assert_eq!(drag.drag_gain_at_y(200.0 + height / 2.0), Some(0));
         }
     }
 }
@@ -1080,28 +1102,31 @@ impl DesktopView {
     }
 
     fn update_fader_drag(&mut self, y: f32) -> bool {
-        if let Some(drag) = self.active_fader_drag.clone() {
-            let next_gain = drag.gain_at_y(y);
-            match drag.target {
-                FaderTarget::Track(source_id) => {
-                    if let Some(track) = self.ui.track_mut(&source_id) {
-                        track.gain = next_gain;
-                        if next_gain > 0 {
-                            track.muted = false;
-                        }
-                    }
-                }
-                FaderTarget::MasterBus => {
-                    self.ui.master_bus.gain = next_gain;
+        let Some(drag) = self.active_fader_drag.as_mut() else {
+            return false;
+        };
+        let Some(next_gain) = drag.drag_gain_at_y(y) else {
+            return false;
+        };
+        let target = drag.target.clone();
+        match target {
+            FaderTarget::Track(source_id) => {
+                if let Some(track) = self.ui.track_mut(&source_id) {
+                    track.gain = next_gain;
                     if next_gain > 0 {
-                        self.ui.master_bus.muted = false;
+                        track.muted = false;
                     }
-                    self.audio.sync_playback_controls(&self.ui);
                 }
             }
-            return true;
+            FaderTarget::MasterBus => {
+                self.ui.master_bus.gain = next_gain;
+                if next_gain > 0 {
+                    self.ui.master_bus.muted = false;
+                }
+                self.audio.sync_playback_controls(&self.ui);
+            }
         }
-        false
+        true
     }
 
     fn handle_mouse_move(&mut self, event: &MouseMoveEvent) -> bool {

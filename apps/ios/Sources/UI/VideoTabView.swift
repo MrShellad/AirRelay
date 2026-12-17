@@ -26,6 +26,13 @@ struct VideoTabView: View {
                     cameraSettingsCard
                     videoMasterToggleCard
                 }
+            } else if horizontalSizeClass == .regular {
+                HStack(alignment: .top, spacing: 18) {
+                    replayKitBroadcastCard
+                        .frame(maxWidth: .infinity)
+                    videoMasterToggleCard
+                        .frame(width: 360)
+                }
             } else {
                 replayKitBroadcastCard
                 videoMasterToggleCard

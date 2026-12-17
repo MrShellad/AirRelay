@@ -128,6 +128,7 @@ impl AudioBridge {
         });
         let master_sinks_slot: MasterSinkList = Arc::new(Mutex::new(Vec::new()));
         let native_vmic_sink: NativeVmicSlot = Arc::new(Mutex::new(None));
+        let quic_tx_slots: QuicOutboundList = Arc::new(Mutex::new(Vec::new()));
         let remote_peer_mixer = Arc::new(RemotePeerMixer::new());
         let mixer_active = Arc::new(AtomicBool::new(false));
         let remote_mixer_stop = Arc::new(AtomicBool::new(false));
@@ -136,6 +137,7 @@ impl AudioBridge {
             let monitor_for_thread = playback.clone();
             let master_for_thread = Arc::clone(&master_sinks_slot);
             let native_vmic_for_thread = Arc::clone(&native_vmic_sink);
+            let quic_tx_for_thread = Arc::clone(&quic_tx_slots);
             let active_for_thread = Arc::clone(&mixer_active);
             let stop_for_thread = Arc::clone(&remote_mixer_stop);
             thread::Builder::new()
@@ -146,6 +148,7 @@ impl AudioBridge {
                         monitor_for_thread,
                         master_for_thread,
                         native_vmic_for_thread,
+                        quic_tx_for_thread,
                         active_for_thread,
                         stop_for_thread,
                     );
@@ -173,7 +176,7 @@ impl AudioBridge {
             remote_mixer_worker,
             transport,
             active_mixer: None,
-            quic_tx_slots: Arc::new(Mutex::new(Vec::new())),
+            quic_tx_slots,
             master_sinks_slot,
             native_vmic_sink,
             mixer_active,
@@ -340,8 +343,8 @@ mod tests {
         let mixer = RemotePeerMixer::new();
         let entry_a = mixer.get_or_insert_peer("ios-phone-a").unwrap();
         let entry_b = mixer.get_or_insert_peer("win-laptop-b").unwrap();
-        entry_a.control.set(1.0, false, false, true, true);
-        entry_b.control.set(1.0, false, false, false, true);
+        entry_a.control.set(1.0, false, false, true, true, true);
+        entry_b.control.set(1.0, false, false, false, true, true);
 
         let frame_a = vec![0.25f32; FRAME_SAMPLES_INTERLEAVED];
         let frame_b = vec![0.35f32; FRAME_SAMPLES_INTERLEAVED];
@@ -354,11 +357,19 @@ mod tests {
         let mut states: HashMap<String, RemoteMixConsumerState> = HashMap::new();
         let mut master = vec![0.0f32; FRAME_SAMPLES_INTERLEAVED];
         let mut monitor = vec![0.0f32; FRAME_SAMPLES_INTERLEAVED];
+        let mut remote_peers: Vec<(String, Vec<f32>)> = Vec::new();
         let (any_master, any_monitor) =
-            mixer.mix_all_peers_into(&mut master, &mut monitor, &mut states);
+            mixer.mix_all_peers_into(&mut master, &mut monitor, &mut remote_peers, &mut states);
 
         assert!(any_master);
         assert!(any_monitor);
+        assert_eq!(remote_peers.len(), 2);
+        let peer_a_remote = remote_peers
+            .iter()
+            .find(|(id, _)| id == "ios-phone-a")
+            .map(|(_, f)| f[FRAME_SAMPLES_INTERLEAVED - 1])
+            .unwrap();
+        assert!((peer_a_remote - 0.25).abs() < 1e-3);
         // After 2 ms fade-in tail, master sums BOTH peers (0.25 + 0.35 = 0.60) while monitor gets only peer A (0.25).
         assert!(
             (master[FRAME_SAMPLES_INTERLEAVED - 1] - 0.60).abs() < 1e-3,

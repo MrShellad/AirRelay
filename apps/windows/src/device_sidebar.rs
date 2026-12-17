@@ -2402,12 +2402,13 @@ impl DesktopView {
         let (out_spec_label, out_spec_color) =
             format_audio_spec(self.ui.master_bus.stream_bitrate_kbps);
 
-        // Reuse real-time stream latency when audio is active; fall back to probe RTT when idle.
+        // Use isolated per-device stream telemetry so concurrent devices never clobber each other.
+        let peer_telemetry = self.ui.peer_stream_telemetry.get(&device.id);
         let probe_rtt_ms = device
             .latency_ms
             .or_else(|| self.ui.peer_probe_rtt_ms.get(&device.id).copied());
         let live_ms = if is_audio_active {
-            self.ui.live_latency_ms.or(probe_rtt_ms)
+            peer_telemetry.and_then(|t| t.latency_ms).or(probe_rtt_ms)
         } else {
             probe_rtt_ms
         };
@@ -2417,34 +2418,39 @@ impl DesktopView {
             Some(ms) => (format!("{ms} ms"), theme.rose_400),
             None => ("—".to_string(), theme.text_muted),
         };
-        let (avg_max_badge, max_scale_ms) =
-            if is_audio_active && let Some((avg, max)) = self.ui.latency_stats() {
-                (Some(format!("均 {avg} · 峰 {max} ms")), max.max(20))
-            } else {
-                (None, 20)
-            };
+        let (avg_max_badge, max_scale_ms) = if is_audio_active
+            && let Some((avg, max)) = peer_telemetry.and_then(|t| t.latency_stats())
+        {
+            (Some(format!("均 {avg} · 峰 {max} ms")), max.max(20))
+        } else {
+            (None, 20)
+        };
         let samples: Vec<u32> = if is_audio_active {
-            self.ui.latency_history_ms.iter().copied().collect()
+            peer_telemetry
+                .map(|t| t.latency_history_ms.iter().copied().collect())
+                .unwrap_or_default()
         } else {
             Vec::new()
         };
 
-        // Live micro-metrics
+        // Per-device live micro-metrics
         let bitrate_text = if is_audio_active {
-            self.ui.live_bitrate_text()
+            peer_telemetry
+                .map(|t| t.bitrate_text())
+                .unwrap_or_else(|| "—".to_string())
         } else {
             "—".to_string()
         };
         let jitter_text = if is_audio_active {
-            self.ui
-                .live_buffer_depth_ms
+            peer_telemetry
+                .and_then(|t| t.buffer_depth_ms)
                 .map(|ms| format!("{ms} ms"))
                 .unwrap_or_else(|| "0 ms".to_string())
         } else {
             "—".to_string()
         };
         let loss_count = if is_audio_active {
-            self.ui.live_packets_dropped + self.ui.pipeline_debug.plc_frames
+            peer_telemetry.map(|t| t.packets_dropped).unwrap_or(0)
         } else {
             0
         };
@@ -2454,7 +2460,12 @@ impl DesktopView {
             } else {
                 theme.emerald_400
             };
-            (self.ui.live_packet_loss_text(), color)
+            (
+                peer_telemetry
+                    .map(|t| t.packet_loss_text())
+                    .unwrap_or_else(|| "—".to_string()),
+                color,
+            )
         } else {
             ("—".to_string(), theme.text_muted)
         };

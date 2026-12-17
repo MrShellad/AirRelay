@@ -273,7 +273,37 @@ impl DesktopView {
                     diag.packets_sent, diag.packets_received, diag.packets_dropped
                 ),
                 theme,
-            ));
+            ))
+            .children({
+                let mut per_peer_rows: Vec<gpui::Div> = Vec::new();
+                if self.ui.peer_stream_telemetry.len() > 1 {
+                    let mut peers: Vec<_> = self.ui.peer_stream_telemetry.iter().collect();
+                    peers.sort_by_key(|(a, _)| *a);
+                    for (peer_id, pt) in peers {
+                        let name = self
+                            .devices
+                            .iter()
+                            .find(|d| d.id == *peer_id)
+                            .map(|d| d.name.clone())
+                            .unwrap_or_else(|| peer_id.clone());
+                        let lat = pt
+                            .latency_ms
+                            .map(|ms| format!("{ms}ms"))
+                            .unwrap_or_else(|| "—".into());
+                        per_peer_rows.push(diag_row(
+                            format!("  └ {name}"),
+                            format!(
+                                "{} · 丢包 {} · {}",
+                                lat,
+                                pt.packet_loss_text(),
+                                pt.bitrate_text()
+                            ),
+                            theme,
+                        ));
+                    }
+                }
+                per_peer_rows
+            });
 
         let audio_section = diag_section(lang.text(Message::AudioEngineBuffers), theme)
             .child(diag_row(
@@ -674,7 +704,8 @@ fn diag_section(title: &'static str, theme: Theme) -> gpui::Div {
         )
 }
 
-fn diag_row(label: &'static str, value: String, theme: Theme) -> gpui::Div {
+fn diag_row(label: impl Into<gpui::SharedString>, value: String, theme: Theme) -> gpui::Div {
+    let label = label.into();
     div()
         .w_full()
         .flex()

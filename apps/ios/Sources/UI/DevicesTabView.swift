@@ -28,6 +28,7 @@ private enum DevicesActiveSheet: Identifiable {
 /// Local streaming behaviors (start/stop session, mic, video, PC playback) live strictly in StreamTabView.
 struct DevicesTabView: View {
     @ObservedObject var coordinator: AirRelayCoordinator
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var showManualForm = false
     @State private var activeSheet: DevicesActiveSheet?
     @State private var manualHost = ""
@@ -46,9 +47,23 @@ struct DevicesTabView: View {
                 undoDeleteBanner(pending)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
-            pairedServicesSection(paired: paired)
-            discoveredListSection(unpaired: unpaired)
-            pairingToolsSection
+
+            if horizontalSizeClass == .regular {
+                HStack(alignment: .top, spacing: 18) {
+                    pairedServicesSection(paired: paired)
+                        .frame(maxWidth: .infinity)
+
+                    VStack(spacing: 18) {
+                        discoveredListSection(unpaired: unpaired)
+                        pairingToolsSection
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            } else {
+                pairedServicesSection(paired: paired)
+                discoveredListSection(unpaired: unpaired)
+                pairingToolsSection
+            }
         }
         .animation(.spring(response: 0.28, dampingFraction: 0.84), value: pendingUndoDelete)
         .onDisappear {

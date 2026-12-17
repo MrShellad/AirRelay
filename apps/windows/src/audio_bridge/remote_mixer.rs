@@ -65,6 +65,7 @@ struct RemotePeerTrackControl {
     mono_sum: AtomicBool,
     monitor_enabled: AtomicBool,
     route_to_master: AtomicBool,
+    route_to_remote: AtomicBool,
 }
 
 impl RemotePeerTrackControl {
@@ -75,6 +76,7 @@ impl RemotePeerTrackControl {
             mono_sum: AtomicBool::new(false),
             monitor_enabled: AtomicBool::new(false),
             route_to_master: AtomicBool::new(false),
+            route_to_remote: AtomicBool::new(false),
         }
     }
 
@@ -85,6 +87,7 @@ impl RemotePeerTrackControl {
         mono_sum: bool,
         monitor_enabled: bool,
         route_to_master: bool,
+        route_to_remote: bool,
     ) {
         self.gain_bits
             .store(gain.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
@@ -94,15 +97,18 @@ impl RemotePeerTrackControl {
             .store(monitor_enabled, Ordering::Relaxed);
         self.route_to_master
             .store(route_to_master, Ordering::Relaxed);
+        self.route_to_remote
+            .store(route_to_remote, Ordering::Relaxed);
     }
 
-    fn snapshot(&self) -> (f32, bool, bool, bool, bool) {
+    fn snapshot(&self) -> (f32, bool, bool, bool, bool, bool) {
         (
             f32::from_bits(self.gain_bits.load(Ordering::Relaxed)),
             self.muted.load(Ordering::Relaxed),
             self.mono_sum.load(Ordering::Relaxed),
             self.monitor_enabled.load(Ordering::Relaxed),
             self.route_to_master.load(Ordering::Relaxed),
+            self.route_to_remote.load(Ordering::Relaxed),
         )
     }
 }
@@ -113,6 +119,7 @@ struct RemoteMasterBusControl {
     master_muted: AtomicBool,
     master_limiter: AtomicBool,
     vmic_enabled: AtomicBool,
+    remote_enabled: AtomicBool,
 }
 
 impl RemoteMasterBusControl {
@@ -122,6 +129,7 @@ impl RemoteMasterBusControl {
             master_muted: AtomicBool::new(false),
             master_limiter: AtomicBool::new(true),
             vmic_enabled: AtomicBool::new(true),
+            remote_enabled: AtomicBool::new(true),
         }
     }
 
@@ -137,14 +145,17 @@ impl RemoteMasterBusControl {
             ui.vmic_enabled && ui.master_bus.local_enabled,
             Ordering::Relaxed,
         );
+        self.remote_enabled
+            .store(ui.master_bus.remote_enabled, Ordering::Relaxed);
     }
 
-    fn snapshot(&self) -> (f32, bool, bool, bool) {
+    fn snapshot(&self) -> (f32, bool, bool, bool, bool) {
         (
             f32::from_bits(self.master_gain_bits.load(Ordering::Relaxed)),
             self.master_muted.load(Ordering::Relaxed),
             self.master_limiter.load(Ordering::Relaxed),
             self.vmic_enabled.load(Ordering::Relaxed),
+            self.remote_enabled.load(Ordering::Relaxed),
         )
     }
 }
@@ -212,9 +223,10 @@ impl RemotePeerMixer {
                 let mono_sum = track.channel_mode == ChannelMode::MonoSum;
                 let monitor_on = track.monitoring && !eff_muted;
                 let master_on = track.route.feeds_virtual_mic() && !eff_muted;
+                let remote_on = track.route.feeds_phone_output() && !eff_muted;
                 entry
                     .control
-                    .set(gain, eff_muted, mono_sum, monitor_on, master_on);
+                    .set(gain, eff_muted, mono_sum, monitor_on, master_on, remote_on);
                 let local_denoise = if ui.force_controller_denoise {
                     track.denoise.as_u8()
                 } else {
@@ -227,7 +239,7 @@ impl RemotePeerMixer {
         if let Ok(read) = self.peers.read() {
             for (peer_id, entry) in read.iter() {
                 if !seen_peers.contains(peer_id) {
-                    entry.control.set(1.0, true, false, false, false);
+                    entry.control.set(1.0, true, false, false, false, false);
                     entry.channel.set_local_denoise_level(0);
                 }
             }
@@ -257,13 +269,16 @@ impl RemotePeerMixer {
     }
 
     /// Pulls one 5 ms frame from EVERY active remote peer and sums them simultaneously into
-    /// `dst_master` and `dst_monitor` according to each peer's independent fader/mute/routing.
+    /// `dst_master`, `dst_monitor`, and per-peer `dst_remote_peers` (for mix-minus forwarding
+    /// from Device A → Device B) according to each peer's independent fader/mute/routing.
     fn mix_all_peers_into(
         &self,
         dst_master: &mut [f32],
         dst_monitor: &mut [f32],
+        dst_remote_peers: &mut Vec<(String, Vec<f32>)>,
         states: &mut HashMap<String, RemoteMixConsumerState>,
     ) -> (bool, bool) {
+        dst_remote_peers.clear();
         let snapshot: Vec<(String, Arc<RemotePeerEntry>)> = match self.peers.read() {
             Ok(read) => read
                 .iter()
@@ -275,14 +290,14 @@ impl RemotePeerMixer {
             return (false, false);
         }
 
-        let (_, master_muted, _, vmic_enabled) = self.master.snapshot();
+        let (_, master_muted, _, vmic_enabled, remote_enabled) = self.master.snapshot();
         let mut any_master = false;
         let mut any_monitor = false;
         let mut peer_buf = [0.0f32; FRAME_SAMPLES_INTERLEAVED];
 
         for (peer_id, entry) in snapshot {
             peer_buf.fill(0.0);
-            let state = states.entry(peer_id).or_default();
+            let state = states.entry(peer_id.clone()).or_default();
             if !entry.channel.mix_next_frame(&mut peer_buf, state) {
                 continue;
             }
@@ -294,7 +309,8 @@ impl RemotePeerMixer {
             if master_muted {
                 continue;
             }
-            let (gain, muted, mono_sum, monitor_on, master_on) = entry.control.snapshot();
+            let (gain, muted, mono_sum, monitor_on, master_on, remote_on) =
+                entry.control.snapshot();
             if muted || gain <= 0.0 {
                 continue;
             }
@@ -305,6 +321,11 @@ impl RemotePeerMixer {
             if master_on && vmic_enabled {
                 accumulate_frame(dst_master, &peer_buf, gain, mono_sum);
                 any_master = true;
+            }
+            if remote_on && remote_enabled {
+                let mut scaled = vec![0.0f32; FRAME_SAMPLES_INTERLEAVED];
+                accumulate_frame(&mut scaled, &peer_buf, gain, mono_sum);
+                dst_remote_peers.push((peer_id, scaled));
             }
         }
 
@@ -552,12 +573,14 @@ impl AudioPlaybackSink for CompositeRemoteSink {
 }
 
 /// Standalone 5 ms multi-peer remote mixer clock used whenever local Windows app capture
-/// (`ActiveMultiAppMixer`) is idle, so multiple remote devices still sum simultaneously.
+/// (`ActiveMultiAppMixer`) is idle, so multiple remote devices still sum simultaneously
+/// to local outputs AND forward mix-minus audio to other paired output devices (Device A → B).
 fn run_standalone_remote_mixer(
     remote_peer_mixer: Arc<RemotePeerMixer>,
     monitor_sink: Option<Arc<WasapiAudioPlayback>>,
     master_sinks_slot: MasterSinkList,
     native_vmic_sink: NativeVmicSlot,
+    quic_tx_slots: QuicOutboundList,
     mixer_active: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
 ) {
@@ -566,6 +589,7 @@ fn run_standalone_remote_mixer(
     let mut states: HashMap<String, RemoteMixConsumerState> = HashMap::new();
     let mut mixed_master = vec![0.0f32; FRAME_SAMPLES_INTERLEAVED];
     let mut mixed_monitor = vec![0.0f32; FRAME_SAMPLES_INTERLEAVED];
+    let mut remote_peer_frames: Vec<(String, Vec<f32>)> = Vec::new();
 
     while !stop_flag.load(Ordering::Acquire) {
         if mixer_active.load(Ordering::Acquire) {
@@ -594,10 +618,11 @@ fn run_standalone_remote_mixer(
             let (any_master, any_monitor) = remote_peer_mixer.mix_all_peers_into(
                 &mut mixed_master,
                 &mut mixed_monitor,
+                &mut remote_peer_frames,
                 &mut states,
             );
 
-            let (master_gain, master_muted, limiter_enabled, vmic_enabled) =
+            let (master_gain, master_muted, limiter_enabled, vmic_enabled, remote_enabled) =
                 remote_peer_mixer.master.snapshot();
 
             if any_monitor
@@ -627,6 +652,29 @@ fn run_standalone_remote_mixer(
                         && let Some(native_sink) = guard.as_ref()
                     {
                         native_sink.push_interleaved_stereo(&mixed_master);
+                    }
+                }
+            }
+            if !remote_peer_frames.is_empty()
+                && remote_enabled
+                && !master_muted
+                && let Ok(guard) = quic_tx_slots.try_lock()
+            {
+                for (target_dev_id, _, tx) in guard.iter() {
+                    let mut out = vec![0.0f32; FRAME_SAMPLES_INTERLEAVED];
+                    let mut has_signal = false;
+                    for (src_peer_id, frame) in &remote_peer_frames {
+                        if src_peer_id == target_dev_id {
+                            continue; // Mix-minus: never echo a device's own mic back to itself.
+                        }
+                        for (d, &s) in out.iter_mut().zip(frame.iter()) {
+                            *d += s;
+                        }
+                        has_signal = true;
+                    }
+                    if has_signal {
+                        apply_master_bus_dsp(&mut out, master_gain, false, limiter_enabled);
+                        let _ = tx.try_send(out);
                     }
                 }
             }

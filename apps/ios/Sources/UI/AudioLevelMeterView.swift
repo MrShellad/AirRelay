@@ -76,8 +76,11 @@ struct AudioLevelMeterView: View {
             Text(Self.dbfsLabel(for: level))
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
-                .frame(width: 48, alignment: .trailing)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .frame(width: 60, alignment: .trailing)
         }
+        .frame(height: 16)
     }
 
     private func barColor(for ratio: CGFloat) -> Color {

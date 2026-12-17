@@ -109,6 +109,17 @@ impl AudioBridge {
         self.activate_remote_stream_for_internal(device_id, target_addr, ui, true)
     }
 
+    /// Returns `true` when at least one local application capture OR remote device Input Track
+    /// is present in the mixer, allowing Device A → PC Mixer → Device B forwarding without
+    /// requiring a local Windows app to be selected.
+    fn has_any_outbound_source(&self, ui: &MediaUiState) -> bool {
+        !self.selected_apps.is_empty()
+            || ui
+                .mixer_tracks
+                .iter()
+                .any(|t| t.kind == crate::view_model::AudioSourceKind::PhoneMicrophone)
+    }
+
     pub(super) fn activate_remote_stream_for_internal(
         &mut self,
         device_id: &str,
@@ -125,8 +136,8 @@ impl AudioBridge {
             self.deactivate_remote_stream_for_internal(device_id, ui, false);
         }
 
-        if self.selected_apps.is_empty() {
-            ui.audio_error = Some("请先点击「添加音源」选择要采集的应用".into());
+        if !self.has_any_outbound_source(ui) {
+            ui.audio_error = Some("请先添加应用音源或设备输入轨，再开启远端推流".into());
             ui.show_capture_source_popover = true;
             return false;
         }
@@ -136,7 +147,7 @@ impl AudioBridge {
             return false;
         }
 
-        if self.active_mixer.is_none() {
+        if !self.selected_apps.is_empty() && self.active_mixer.is_none() {
             self.rebuild_live_mixer(ui);
             if self.active_mixer.is_none() {
                 return false;
@@ -214,9 +225,9 @@ impl AudioBridge {
                 ui.audio_error = None;
                 return;
             }
-            if self.selected_apps.is_empty() {
+            if !self.has_any_outbound_source(ui) {
                 ui.master_bus.remote_enabled = false;
-                ui.audio_error = Some("请先点击「添加音源」选择要采集的应用".into());
+                ui.audio_error = Some("请先添加应用音源或设备输入轨，再开启远端推流".into());
                 ui.show_capture_source_popover = true;
                 return;
             }

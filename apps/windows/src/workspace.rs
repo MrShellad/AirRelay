@@ -15,7 +15,7 @@ use crate::{
     components::{
         button::{Button, ButtonSize, ButtonVariant},
         button_group::{ButtonGroup, ButtonGroupItem},
-        overlay::{at_priority, POPOVER_PRIORITY},
+        overlay::{POPOVER_PRIORITY, at_priority},
         popover::{Popover, PopoverPlacement},
         tooltip::{AnchoredTooltipExt, Tooltip, TooltipTone},
     },
@@ -76,71 +76,74 @@ impl DesktopView {
         let pip_pos = self.ui.video_pip_position;
         let pip_grid_popover = at_priority(
             div()
-            .id("pip-position-grid-popover")
-            .occlude()
-            .absolute()
-            .top(px(34.0))
-            .right_0()
-            .p_2()
-            .rounded(px(radius::XL))
-            .bg(theme.popover_bg)
-            .shadow(theme.shadow_floating())
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .px(px(2.0))
-                    .text_size(px(typography::MICRO))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.text_muted)
-                    .whitespace_nowrap()
-                    .child(format!(
-                        "{} · {}",
-                        lang.text(Message::PictureInPicture),
-                        lang.display_label(pip_pos.label())
-                    )),
-            )
-            .children(VideoPipPosition::GRID_3X3.into_iter().map(|row| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .children(row.into_iter().map(|pos| {
-                        let active = pos == pip_pos;
-                        div()
-                            .id(format!("pip-pos-{}", pos.as_str()))
-                            .role(Role::Button)
-                            .aria_label(lang.display_label(pos.label()))
-                            .w(px(30.0))
-                            .h(px(22.0))
-                            .rounded(px(radius::MD))
-                            .bg(if active {
-                                theme.blue_600
-                            } else {
-                                theme.surface_control
-                            })
-                            .hover(move |s| {
-                                if active {
-                                    s.bg(theme.blue_500)
+                .id("pip-position-grid-popover")
+                .occlude()
+                .absolute()
+                .top(px(34.0))
+                .right_0()
+                .p_2()
+                .rounded(px(radius::XL))
+                .bg(theme.popover_bg)
+                .shadow(theme.shadow_floating())
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .px(px(2.0))
+                        .text_size(px(typography::MICRO))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text_muted)
+                        .whitespace_nowrap()
+                        .child(format!(
+                            "{} · {}",
+                            lang.text(Message::PictureInPicture),
+                            lang.display_label(pip_pos.label())
+                        )),
+                )
+                .children(VideoPipPosition::GRID_3X3.into_iter().map(|row| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .children(row.into_iter().map(|pos| {
+                            let active = pos == pip_pos;
+                            div()
+                                .id(format!("pip-pos-{}", pos.as_str()))
+                                .role(Role::Button)
+                                .aria_label(lang.display_label(pos.label()))
+                                .w(px(30.0))
+                                .h(px(22.0))
+                                .rounded(px(radius::MD))
+                                .bg(if active {
+                                    theme.blue_600
                                 } else {
-                                    s.bg(theme.surface_hover)
-                                }
-                            })
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .anchored_tooltip(Tooltip::text(lang.display_label(pos.label())), theme)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.ui.video_pip_position = pos;
-                                this.ui.show_pip_position_picker = false;
-                                cx.notify();
-                            }))
-                            .child(pip_position_mini_glyph(pos, active, theme))
-                    }))
-            })),
+                                    theme.surface_control
+                                })
+                                .hover(move |s| {
+                                    if active {
+                                        s.bg(theme.blue_500)
+                                    } else {
+                                        s.bg(theme.surface_hover)
+                                    }
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .anchored_tooltip(
+                                    Tooltip::text(lang.display_label(pos.label())),
+                                    theme,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.ui.video_pip_position = pos;
+                                    this.ui.show_pip_position_picker = false;
+                                    cx.notify();
+                                }))
+                                .child(pip_position_mini_glyph(pos, active, theme))
+                        }))
+                })),
             POPOVER_PRIORITY,
         );
         let video_telemetry = &self.ui.video_telemetry;
@@ -2317,11 +2320,17 @@ impl DesktopView {
                                         return;
                                     }
                                     if let Some(bounds) = fader_bounds.get() {
+                                        let start_gain = this
+                                            .ui
+                                            .track(&id_gain_drag)
+                                            .map(|t| t.gain)
+                                            .unwrap_or(100);
                                         this.active_fader_drag = Some(fader_drag(
                                             FaderTarget::Track(id_gain_drag.clone()),
                                             bounds,
+                                            f32::from(event.position.y),
+                                            start_gain,
                                         ));
-                                        this.update_fader_drag(f32::from(event.position.y));
                                     }
                                     cx.notify();
                                 }),
@@ -2728,11 +2737,17 @@ impl DesktopView {
                                         return;
                                     }
                                     if let Some(bounds) = fader_bounds.get() {
+                                        let start_gain = this
+                                            .ui
+                                            .track(&id_gain_drag)
+                                            .map(|t| t.gain)
+                                            .unwrap_or(100);
                                         this.active_fader_drag = Some(fader_drag(
                                             FaderTarget::Track(id_gain_drag.clone()),
                                             bounds,
+                                            f32::from(event.position.y),
+                                            start_gain,
                                         ));
-                                        this.update_fader_drag(f32::from(event.position.y));
                                     }
                                     cx.notify();
                                 }),
@@ -3067,8 +3082,9 @@ impl DesktopView {
                                                 this.active_fader_drag = Some(fader_drag(
                                                     FaderTarget::MasterBus,
                                                     bounds,
+                                                    f32::from(event.position.y),
+                                                    this.ui.master_bus.gain,
                                                 ));
-                                                this.update_fader_drag(f32::from(event.position.y));
                                             }
                                             cx.notify();
                                         }),
@@ -3319,11 +3335,18 @@ fn fader_bounds_probe(bounds: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElem
     .inset_0()
 }
 
-fn fader_drag(target: FaderTarget, bounds: Bounds<Pixels>) -> ActiveFaderDrag {
+fn fader_drag(
+    target: FaderTarget,
+    bounds: Bounds<Pixels>,
+    start_y: f32,
+    start_gain: u8,
+) -> ActiveFaderDrag {
     ActiveFaderDrag {
         target,
-        travel_top: bounds.top().as_f32() + FADER_TRAVEL_INSET_PX,
         travel_height: (bounds.size.height.as_f32() - 2.0 * FADER_TRAVEL_INSET_PX).max(1.0),
+        start_y,
+        start_gain,
+        dragging: false,
     }
 }
 

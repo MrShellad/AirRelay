@@ -190,16 +190,38 @@ impl AudioBridge {
                 }
 
                 if matches!(update.status, AudioConnectionStatus::Connected { .. }) {
-                    ui.live_latency_ms = update.metrics.latency_ms;
-                    if let Some(ms) = update.metrics.latency_ms {
-                        ui.push_latency_sample(ms);
+                    let peer_key = if update.is_incoming {
+                        update.peer_device_id.clone()
+                    } else {
+                        self.sending_targets
+                            .iter()
+                            .find(|(_, addr)| **addr == update.peer_addr)
+                            .map(|(id, _)| id.clone())
+                            .or_else(|| update.peer_device_id.clone())
+                    };
+                    if let Some(peer_id) = peer_key {
+                        let entry = ui.peer_stream_telemetry.entry(peer_id).or_default();
+                        if let Some(ms) = update.metrics.latency_ms {
+                            entry.latency_ms = Some(ms);
+                            entry.push_latency_sample(ms);
+                        }
+                        if update.metrics.bitrate_bps.is_some() {
+                            entry.bitrate_bps = update.metrics.bitrate_bps;
+                        }
+                        if update.metrics.packet_loss_ratio.is_some() {
+                            entry.packet_loss_ratio = update.metrics.packet_loss_ratio;
+                        }
+                        if update.metrics.buffer_depth_ms.is_some() {
+                            entry.buffer_depth_ms = update.metrics.buffer_depth_ms;
+                        }
+                        if update.is_incoming {
+                            entry.packets_received = update.metrics.packets_received;
+                            entry.packets_dropped = update.metrics.packets_dropped;
+                        } else {
+                            entry.packets_sent = update.metrics.packets_sent;
+                        }
+                        entry.last_updated = Some(now);
                     }
-                    ui.live_bitrate_bps = update.metrics.bitrate_bps;
-                    ui.live_packet_loss_ratio = update.metrics.packet_loss_ratio;
-                    ui.live_buffer_depth_ms = update.metrics.buffer_depth_ms;
-                    ui.live_packets_sent = update.metrics.packets_sent;
-                    ui.live_packets_received = update.metrics.packets_received;
-                    ui.live_packets_dropped = update.metrics.packets_dropped;
 
                     if update.is_incoming
                         && let Some(peer_id) = update.peer_device_id.as_deref()
@@ -284,6 +306,61 @@ impl AudioBridge {
             self.sync_playback_controls(ui);
         }
 
+        // Prune per-device telemetry entries for peers no longer actively streaming, then
+        // recompute rock-steady aggregate totals across all active peers (no cross-peer flicker).
+        ui.peer_stream_telemetry.retain(|peer_id, _| {
+            self.incoming_peer_last_seen.contains_key(peer_id)
+                || self.outbound_peer_last_seen.contains_key(peer_id)
+        });
+        if !ui.peer_stream_telemetry.is_empty() {
+            let mut max_latency: Option<u32> = None;
+            let mut total_bitrate: u64 = 0;
+            let mut any_bitrate = false;
+            let mut max_buffer: Option<u32> = None;
+            let mut total_sent: u64 = 0;
+            let mut total_recv: u64 = 0;
+            let mut total_dropped: u64 = 0;
+            let mut ratio_sum: f32 = 0.0;
+            let mut ratio_count: u32 = 0;
+
+            for peer_t in ui.peer_stream_telemetry.values() {
+                if let Some(ms) = peer_t.latency_ms {
+                    max_latency = Some(max_latency.map_or(ms, |cur| cur.max(ms)));
+                }
+                if let Some(bps) = peer_t.bitrate_bps {
+                    total_bitrate = total_bitrate.saturating_add(bps);
+                    any_bitrate = true;
+                }
+                if let Some(buf) = peer_t.buffer_depth_ms {
+                    max_buffer = Some(max_buffer.map_or(buf, |cur| cur.max(buf)));
+                }
+                total_sent = total_sent.saturating_add(peer_t.packets_sent);
+                total_recv = total_recv.saturating_add(peer_t.packets_received);
+                total_dropped = total_dropped.saturating_add(peer_t.packets_dropped);
+                if let Some(r) = peer_t.packet_loss_ratio {
+                    ratio_sum += r;
+                    ratio_count += 1;
+                }
+            }
+
+            ui.live_latency_ms = max_latency;
+            if let Some(ms) = max_latency {
+                ui.push_latency_sample(ms);
+            }
+            ui.live_bitrate_bps = any_bitrate.then_some(total_bitrate);
+            ui.live_buffer_depth_ms = max_buffer;
+            ui.live_packets_sent = total_sent;
+            ui.live_packets_received = total_recv;
+            ui.live_packets_dropped = total_dropped;
+            ui.live_packet_loss_ratio = if total_recv + total_dropped > 0 {
+                Some(total_dropped as f32 / (total_recv + total_dropped) as f32)
+            } else if ratio_count > 0 {
+                Some(ratio_sum / ratio_count as f32)
+            } else {
+                None
+            };
+        }
+
         // Clear aggregate live telemetry only when ALL streams (incoming + outbound) go silent.
         if let Some(last) = self.last_telemetry_at
             && now.saturating_duration_since(last) >= TELEMETRY_STALE_TIMEOUT
@@ -291,6 +368,7 @@ impl AudioBridge {
             && self.outbound_peer_last_seen.is_empty()
         {
             self.last_telemetry_at = None;
+            ui.peer_stream_telemetry.clear();
             ui.live_latency_ms = None;
             ui.latency_history_ms.clear();
             ui.live_bitrate_bps = None;

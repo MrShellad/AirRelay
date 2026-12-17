@@ -7,6 +7,7 @@ import SwiftUI
 /// 4. Speaker card ("扬声器": PC audio receive output & volume)
 struct StreamTabView: View {
     @ObservedObject var coordinator: AirRelayCoordinator
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var showRemoteRoutingSheet = false
 
     var body: some View {
@@ -23,10 +24,27 @@ struct StreamTabView: View {
             if coordinator.isSessionCurrentlyIdle {
                 idleStandbyStrip
             }
-            heroStatusCard(streaming: streaming, receiving: receiving)
-            audioCaptureCard(streaming: streaming)
-            videoStreamCard
-            speakerCard(receiving: receiving)
+
+            if horizontalSizeClass == .regular {
+                HStack(alignment: .top, spacing: 18) {
+                    VStack(spacing: 14) {
+                        heroStatusCard(streaming: streaming, receiving: receiving)
+                        audioCaptureCard(streaming: streaming)
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    VStack(spacing: 14) {
+                        videoStreamCard
+                        speakerCard(receiving: receiving)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            } else {
+                heroStatusCard(streaming: streaming, receiving: receiving)
+                audioCaptureCard(streaming: streaming)
+                videoStreamCard
+                speakerCard(receiving: receiving)
+            }
         }
         .sheet(isPresented: $showRemoteRoutingSheet) {
             RemoteRoutingSheetView(coordinator: coordinator)
@@ -433,6 +451,8 @@ struct StreamTabView: View {
                                     Text("\(Int(coordinator.micGainPercent))% (\(coordinator.micGainDbText))")
                                         .font(.caption.monospacedDigit().weight(.semibold))
                                         .foregroundStyle(Color.accentColor)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
                                 }
 
                                 HStack(spacing: 10) {
@@ -698,6 +718,8 @@ struct StreamTabView: View {
                                 Text("\(Int(coordinator.playbackGainPercent))% (\(coordinator.playbackGainDbText))")
                                     .font(.caption.monospacedDigit().weight(.semibold))
                                     .foregroundStyle(coordinator.playbackMuted ? Color.orange : Color.accentColor)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
 
                             HStack(spacing: 10) {
@@ -752,7 +774,10 @@ struct StreamTabView: View {
             Text(AudioLevelMeterView.dbfsLabel(for: level))
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
-                .frame(width: 46, alignment: .trailing)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .frame(width: 60, alignment: .trailing)
         }
+        .frame(height: 16)
     }
 }

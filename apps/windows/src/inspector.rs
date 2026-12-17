@@ -1045,7 +1045,12 @@ impl DesktopView {
         // 2.5 Real-time Link Telemetry & Latency Waveform Chart
         let is_this_peer_streaming =
             self.ui.is_receiving_audio_from(&dev_id) || self.ui.is_streaming_to(&dev_id);
-        panel = panel.child(self.render_remote_telemetry_card(is_this_peer_streaming, theme, cx));
+        panel = panel.child(self.render_remote_telemetry_card(
+            &dev_id,
+            is_this_peer_streaming,
+            theme,
+            cx,
+        ));
 
         let is_mobile_peer = matches!(
             dev_kind,
@@ -2003,18 +2008,20 @@ impl DesktopView {
     /// jitter/playback buffer depth, packet loss count, and live bitrate.
     fn render_remote_telemetry_card(
         &self,
+        peer_id: &str,
         active: bool,
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let lang = self.ui.language;
+        let peer_t = self.ui.peer_stream_telemetry.get(peer_id);
         let current_ms = if active {
-            self.ui.live_latency_ms
+            peer_t.and_then(|t| t.latency_ms)
         } else {
             None
         };
         let (avg_text, max_text, max_scale_ms) =
-            if active && let Some((avg, max)) = self.ui.latency_stats() {
+            if active && let Some((avg, max)) = peer_t.and_then(|t| t.latency_stats()) {
                 (format!("{avg} ms"), format!("{max} ms"), max.max(20))
             } else {
                 ("—".into(), "—".into(), 20)
@@ -2030,8 +2037,8 @@ impl DesktopView {
         };
 
         let jitter_buf_text = if active {
-            self.ui
-                .live_buffer_depth_ms
+            peer_t
+                .and_then(|t| t.buffer_depth_ms)
                 .map(|ms| format!("{ms} ms"))
                 .unwrap_or_else(|| "0 ms".into())
         } else {
@@ -2043,12 +2050,17 @@ impl DesktopView {
             "—".into()
         };
         let loss_count = if active {
-            self.ui.live_packets_dropped + self.ui.pipeline_debug.plc_frames
+            peer_t.map(|t| t.packets_dropped).unwrap_or(0)
         } else {
             0
         };
         let loss_text = if active {
-            format!("{loss_count} ({})", self.ui.live_packet_loss_text())
+            format!(
+                "{loss_count} ({})",
+                peer_t
+                    .map(|t| t.packet_loss_text())
+                    .unwrap_or_else(|| "—".into())
+            )
         } else {
             "—".into()
         };
@@ -2060,13 +2072,17 @@ impl DesktopView {
             theme.text_dim
         };
         let bitrate_text = if active {
-            self.ui.live_bitrate_text()
+            peer_t
+                .map(|t| t.bitrate_text())
+                .unwrap_or_else(|| "—".into())
         } else {
             "—".into()
         };
 
         let samples: Vec<u32> = if active {
-            self.ui.latency_history_ms.iter().copied().collect()
+            peer_t
+                .map(|t| t.latency_history_ms.iter().copied().collect())
+                .unwrap_or_default()
         } else {
             Vec::new()
         };

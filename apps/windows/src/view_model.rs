@@ -88,6 +88,7 @@ pub struct AudioRouteTarget {
 }
 
 impl AudioRouteTarget {
+    #[allow(dead_code)]
     pub const VIRTUAL_MIC: Self = Self {
         virtual_mic: true,
         phone_output: false,
@@ -196,7 +197,7 @@ pub struct MixerTrack {
 impl MixerTrack {
     pub fn from_source(source: &AudioSourceEntry) -> Self {
         let default_route = match source.kind {
-            AudioSourceKind::PhoneMicrophone => AudioRouteTarget::VIRTUAL_MIC,
+            AudioSourceKind::PhoneMicrophone => AudioRouteTarget::BOTH,
             AudioSourceKind::DesktopLoopback => AudioRouteTarget::BOTH,
         };
         let default_denoise = match source.kind {
@@ -641,6 +642,57 @@ impl DiagnosticsCounters {
 }
 
 /// Local interactive UI state for the multi-device hub & mixer workspace.
+/// Isolated real-time network & audio telemetry for a single paired device so concurrent
+/// multi-device streams never overwrite or flicker each other's metrics.
+#[derive(Clone, Debug, Default)]
+pub struct PeerStreamTelemetry {
+    pub latency_ms: Option<u32>,
+    pub latency_history_ms: VecDeque<u32>,
+    pub bitrate_bps: Option<u64>,
+    pub packet_loss_ratio: Option<f32>,
+    pub buffer_depth_ms: Option<u32>,
+    pub packets_sent: u64,
+    pub packets_received: u64,
+    pub packets_dropped: u64,
+    pub last_updated: Option<Instant>,
+}
+
+impl PeerStreamTelemetry {
+    pub fn push_latency_sample(&mut self, ms: u32) {
+        const MAX_SAMPLES: usize = 36;
+        if self.latency_history_ms.len() >= MAX_SAMPLES {
+            self.latency_history_ms.pop_front();
+        }
+        self.latency_history_ms.push_back(ms);
+    }
+
+    #[allow(dead_code)]
+    pub fn latency_stats(&self) -> Option<(u32, u32)> {
+        if self.latency_history_ms.is_empty() {
+            return None;
+        }
+        let sum: u64 = self.latency_history_ms.iter().map(|&v| u64::from(v)).sum();
+        let avg = (sum / self.latency_history_ms.len() as u64) as u32;
+        let max = self.latency_history_ms.iter().copied().max().unwrap_or(0);
+        Some((avg, max))
+    }
+
+    pub fn bitrate_text(&self) -> String {
+        match self.bitrate_bps {
+            Some(bps) if bps >= 1_000_000 => format!("{:.2} Mbps", bps as f64 / 1_000_000.0),
+            Some(bps) if bps > 0 => format!("{} kbps", bps / 1_000),
+            _ => "—".into(),
+        }
+    }
+
+    pub fn packet_loss_text(&self) -> String {
+        match self.packet_loss_ratio {
+            Some(ratio) => format!("{:.1}%", ratio * 100.0),
+            None => "—".into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct MediaUiState {
     pub vcam_enabled: bool,
@@ -716,6 +768,8 @@ pub struct MediaUiState {
     pub live_packets_sent: u64,
     pub live_packets_received: u64,
     pub live_packets_dropped: u64,
+    /// Per-device isolated stream telemetry keyed by `device_id`.
+    pub peer_stream_telemetry: HashMap<String, PeerStreamTelemetry>,
     pub show_video_stage: bool,
     pub video_pip_position: VideoPipPosition,
     pub show_pip_position_picker: bool,
@@ -832,6 +886,7 @@ impl Default for MediaUiState {
             live_packets_sent: 0,
             live_packets_received: 0,
             live_packets_dropped: 0,
+            peer_stream_telemetry: HashMap::new(),
             show_video_stage: true,
             show_diagnostics_popover: false,
             show_settings_modal: false,
@@ -1269,6 +1324,7 @@ impl MediaUiState {
     }
 
     /// Returns `(avg_ms, max_ms)` over the rolling latency history window.
+    #[allow(dead_code)]
     pub fn latency_stats(&self) -> Option<(u32, u32)> {
         if self.latency_history_ms.is_empty() {
             return None;

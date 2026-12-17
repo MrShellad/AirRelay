@@ -144,7 +144,7 @@ struct ContentView: View {
         let streaming = coordinator.snapshot?.streaming ?? .empty
         let receiving = coordinator.snapshot?.receiving ?? .empty
         let maxContentWidth: CGFloat = (horizontalSizeClass == .regular)
-            ? (tab == .video ? 1120 : 760)
+            ? 1120
             : .infinity
 
         NavigationStack {

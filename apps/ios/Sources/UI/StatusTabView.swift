@@ -3,6 +3,7 @@ import SwiftUI
 /// Standalone Diagnostics Detail View (accessed from Settings or the top-right status pill).
 struct DiagnosticsView: View {
     @ObservedObject var coordinator: AirRelayCoordinator
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
         let streaming = coordinator.snapshot?.streaming ?? .empty
@@ -10,13 +11,33 @@ struct DiagnosticsView: View {
         let cap = coordinator.captureDiagnostics
 
         ScrollView(.vertical, showsIndicators: false) {
-            VStack(spacing: 18) {
-                telemetryOverviewCard(streaming: streaming, receiving: receiving)
-                captureDiagnosticsSection(streaming: streaming, receiving: receiving, cap: cap)
-                permissionChecklistSection
-                eventLogSection
+            Group {
+                if horizontalSizeClass == .regular {
+                    HStack(alignment: .top, spacing: 18) {
+                        VStack(spacing: 18) {
+                            telemetryOverviewCard(streaming: streaming, receiving: receiving)
+                            captureDiagnosticsSection(streaming: streaming, receiving: receiving, cap: cap)
+                        }
+                        .frame(maxWidth: .infinity)
+
+                        VStack(spacing: 18) {
+                            permissionChecklistSection
+                            eventLogSection
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                } else {
+                    VStack(spacing: 18) {
+                        telemetryOverviewCard(streaming: streaming, receiving: receiving)
+                        captureDiagnosticsSection(streaming: streaming, receiving: receiving, cap: cap)
+                        permissionChecklistSection
+                        eventLogSection
+                    }
+                }
             }
-            .padding(.horizontal, 16)
+            .frame(maxWidth: horizontalSizeClass == .regular ? 1120 : .infinity)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, horizontalSizeClass == .regular ? 24 : 16)
             .padding(.top, 12)
             .padding(.bottom, 28)
         }

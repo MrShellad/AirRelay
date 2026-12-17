@@ -5,16 +5,37 @@ import SwiftUI
 /// 4. Appearance & Haptics  5. Diagnostics & Telemetry  6. About
 struct SettingsTabView: View {
     @ObservedObject var coordinator: AirRelayCoordinator
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var showRenameLocalSheet = false
 
     var body: some View {
-        VStack(spacing: 18) {
-            startupAutomationSection
-            audioTransportSection
-            powerProtectionSection
-            experienceSection
-            diagnosticsSection
-            aboutSection
+        Group {
+            if horizontalSizeClass == .regular {
+                HStack(alignment: .top, spacing: 18) {
+                    VStack(spacing: 18) {
+                        startupAutomationSection
+                        audioTransportSection
+                        powerProtectionSection
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    VStack(spacing: 18) {
+                        experienceSection
+                        diagnosticsSection
+                        aboutSection
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            } else {
+                VStack(spacing: 18) {
+                    startupAutomationSection
+                    audioTransportSection
+                    powerProtectionSection
+                    experienceSection
+                    diagnosticsSection
+                    aboutSection
+                }
+            }
         }
         .sheet(isPresented: $showRenameLocalSheet) {
             RenamePromptSheet(
