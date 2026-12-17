@@ -65,6 +65,8 @@ impl std::error::Error for UdpVideoError {}
 pub struct DecodedVideoFrame {
     pub device_id: String,
     pub frame_id: u32,
+    /// Capture time on the sender's monotonic media clock, in microseconds.
+    pub capture_timestamp_us: u64,
     pub width: u32,
     pub height: u32,
     pub is_screen_broadcast: bool,
@@ -603,6 +605,7 @@ fn run_video_decode_thread(
                             *slot = Some(DecodedVideoFrame {
                                 device_id: assembled.device_id,
                                 frame_id: assembled.frame_id,
+                                capture_timestamp_us: assembled.timestamp_us,
                                 width: decoded.width,
                                 height: decoded.height,
                                 is_screen_broadcast: assembled.is_screen_broadcast,
@@ -805,6 +808,7 @@ mod tests {
 
         let frame = decoded.expect("should decode paired H.264 frame over UDP");
         assert_eq!(frame.device_id, "ios-paired");
+        assert_eq!(frame.capture_timestamp_us, 33_333);
         assert_eq!(frame.width, w as u32);
         assert_eq!(frame.height, h as u32);
         assert!(frame.is_screen_broadcast);

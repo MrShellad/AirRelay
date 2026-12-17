@@ -502,6 +502,36 @@ pub enum InspectorTarget {
     MasterBus,
 }
 
+/// NDI-style real-time On Air / Preview status of the current desktop device,
+/// reflecting actual local mixing, outbound streaming, virtual camera video, and remote tally.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct LocalOnAirStatus {
+    /// Actively mixing live audio into enabled local output(s) or virtual microphone.
+    pub mixing: bool,
+    /// Actively streaming audio outbound to connected remote peer(s) (or confirmed by remote tally).
+    pub streaming: bool,
+    /// Actively outputting live incoming video to the Virtual Camera.
+    pub video: bool,
+    /// Local monitor-only audio or non-VCam video preview when not ON AIR.
+    pub local_preview: bool,
+    /// Remote receiver/mixer reported PREVIEW tally for this PC's stream when not ON AIR.
+    pub remote_preview: bool,
+}
+
+impl LocalOnAirStatus {
+    pub const fn is_on_air(self) -> bool {
+        self.mixing || self.streaming || self.video
+    }
+
+    pub const fn is_preview(self) -> bool {
+        !self.is_on_air() && (self.local_preview || self.remote_preview)
+    }
+
+    pub const fn is_active(self) -> bool {
+        self.is_on_air() || self.is_preview()
+    }
+}
+
 pub const LENS_OPTIONS: [&str; 4] = [
     "后置主摄 (24mm f/1.78)",
     "后置超广角 (13mm f/2.2)",
@@ -645,6 +675,8 @@ pub struct MediaUiState {
     pub device_icon_overrides: HashMap<String, DeviceIconKind>,
     /// Paired devices currently receiving outbound audio from this PC (supports multi-device fan-out).
     pub audio_streaming_target_ids: Vec<String>,
+    /// Paired devices with confirmed live outbound audio connectivity (RTT/pong verified per peer).
+    pub connected_outbound_audio_peers: Vec<String>,
     pub incoming_audio_peers: Vec<String>,
     pub allow_remote_control: bool,
     pub encrypted_transport: bool,
@@ -766,6 +798,7 @@ impl Default for MediaUiState {
             pending_rename_device: None,
             device_icon_overrides: HashMap::new(),
             audio_streaming_target_ids: Vec::new(),
+            connected_outbound_audio_peers: Vec::new(),
             incoming_audio_peers: Vec::new(),
             allow_remote_control: true,
             encrypted_transport: false,
@@ -1004,6 +1037,86 @@ impl MediaUiState {
         self.audio_streaming_target_ids
             .iter()
             .any(|id| id == device_id)
+    }
+
+    pub fn is_outbound_audio_connected_to(&self, device_id: &str) -> bool {
+        self.connected_outbound_audio_peers
+            .iter()
+            .any(|id| id == device_id)
+    }
+
+    /// Computes this desktop device's real-time NDI-style On Air / Preview status
+    /// strictly from live media activity, active routing, master bus gates, and remote tally.
+    pub fn local_on_air_status(&self) -> LocalOnAirStatus {
+        let any_solo = self.any_solo();
+        let master_unmuted = !self.master_bus.muted;
+
+        let track_has_live_source = |track: &MixerTrack| match track.kind {
+            AudioSourceKind::PhoneMicrophone => {
+                let peer_id = track
+                    .source_id
+                    .strip_suffix("-mic")
+                    .unwrap_or(&track.source_id);
+                self.is_receiving_audio_from(peer_id)
+            }
+            AudioSourceKind::DesktopLoopback => {
+                self.selected_capture_apps
+                    .iter()
+                    .any(|target| match target {
+                        AudioCaptureTarget::Application { pid, .. } => {
+                            track.source_id == format!("app-{pid}")
+                        }
+                        AudioCaptureTarget::SystemExcludingSelf => track.source_id == "system",
+                    })
+            }
+        };
+        let track_is_unmuted =
+            |track: &MixerTrack| !track.muted && track.gain > 0 && (!any_solo || track.solo);
+
+        let has_local_sink = !self.enabled_local_output_device_ids.is_empty()
+            || (self.virtual_mic_status.active_backend
+                == relay_core::virtual_mic::VirtualMicBackendKind::NativeDriver
+                && self.virtual_mic_status.state.is_ready());
+        let has_active_local_source = self.test_tone_active
+            || self.mixer_tracks.iter().any(|t| {
+                track_has_live_source(t) && track_is_unmuted(t) && t.route.feeds_virtual_mic()
+            });
+        let mixing = self.vmic_enabled
+            && self.master_bus.local_enabled
+            && master_unmuted
+            && has_local_sink
+            && has_active_local_source;
+
+        let has_active_remote_source = self.test_tone_active
+            || self.mixer_tracks.iter().any(|t| {
+                t.kind == AudioSourceKind::DesktopLoopback
+                    && track_has_live_source(t)
+                    && track_is_unmuted(t)
+                    && t.route.feeds_phone_output()
+            });
+        let streaming = (self.master_bus.remote_enabled
+            && master_unmuted
+            && !self.connected_outbound_audio_peers.is_empty()
+            && has_active_remote_source)
+            || self.inbound_tally.on_program;
+
+        let video = self.video_telemetry.active && self.vcam_enabled && self.show_video_stage;
+
+        let monitoring_audio = master_unmuted
+            && self
+                .mixer_tracks
+                .iter()
+                .any(|t| track_has_live_source(t) && !t.muted && t.gain > 0 && t.monitoring);
+        let previewing_video =
+            self.video_telemetry.active && self.show_video_stage && !self.vcam_enabled;
+
+        LocalOnAirStatus {
+            mixing,
+            streaming,
+            video,
+            local_preview: monitoring_audio || previewing_video,
+            remote_preview: self.inbound_tally.on_preview,
+        }
     }
 
     pub fn any_solo(&self) -> bool {
@@ -1440,5 +1553,81 @@ mod tests {
         // If a stream restarts and raw counters reset below the baseline, show raw directly.
         state.live_packets_received = 12;
         assert_eq!(state.effective_diagnostics_counters().packets_received, 12);
+    }
+
+    #[test]
+    fn local_on_air_status_reflects_real_mixing_streaming_and_combined_states() {
+        use relay_core::audio::AudioCaptureTarget;
+
+        use crate::localization::Language;
+
+        let mut state = MediaUiState::default();
+        assert!(!state.local_on_air_status().is_active());
+        assert_eq!(
+            Language::SimplifiedChinese.format_on_air_badge(state.local_on_air_status()),
+            None
+        );
+
+        // Idle track in mixer (not actually receiving audio) must NOT trigger ON AIR.
+        state
+            .audio_sources
+            .push(sample_source("phone-1-mic", "iPhone"));
+        state.add_audio_source_by_id("phone-1-mic");
+        state
+            .enabled_local_output_device_ids
+            .insert("vb-cable-in".into());
+        assert!(!state.local_on_air_status().is_active());
+
+        // Live incoming audio routed to enabled local output -> ON AIR · 混音中
+        state.incoming_audio_peers.push("phone-1".into());
+        let mixing_only = state.local_on_air_status();
+        assert!(mixing_only.mixing && !mixing_only.streaming);
+        assert_eq!(
+            Language::SimplifiedChinese.format_on_air_badge(mixing_only),
+            Some("ON AIR · 混音中".into())
+        );
+
+        // Add captured app + live outbound streaming -> ON AIR · 混音+推流中
+        state
+            .selected_capture_apps
+            .push(AudioCaptureTarget::Application {
+                pid: 42,
+                app_name: "Spotify".into(),
+            });
+        state.audio_sources.push(AudioSourceEntry {
+            source_id: "app-42".into(),
+            device_name: "Spotify".into(),
+            source_label: "应用音源".into(),
+            kind: AudioSourceKind::DesktopLoopback,
+            base_level_l: 0.0,
+            base_level_r: 0.0,
+        });
+        state.add_audio_source_by_id("app-42");
+        state.master_bus.remote_enabled = true;
+        state.connected_outbound_audio_peers.push("home-pc".into());
+
+        let combined = state.local_on_air_status();
+        assert!(combined.mixing && combined.streaming);
+        assert_eq!(
+            Language::SimplifiedChinese.format_on_air_badge(combined),
+            Some("ON AIR · 混音+推流中".into())
+        );
+        assert_eq!(
+            Language::English.format_on_air_badge(combined),
+            Some("ON AIR · Mixing + Streaming".into())
+        );
+
+        // Disable local master gate -> only streaming remains: ON AIR · 推流中
+        state.master_bus.local_enabled = false;
+        let streaming_only = state.local_on_air_status();
+        assert!(!streaming_only.mixing && streaming_only.streaming);
+        assert_eq!(
+            Language::SimplifiedChinese.format_on_air_badge(streaming_only),
+            Some("ON AIR · 推流中".into())
+        );
+
+        // Master mute silences both mixing & streaming.
+        state.master_bus.muted = true;
+        assert!(!state.local_on_air_status().is_active());
     }
 }

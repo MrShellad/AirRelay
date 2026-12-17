@@ -15,6 +15,7 @@ use crate::{
     components::{
         button::{Button, ButtonSize, ButtonVariant},
         button_group::{ButtonGroup, ButtonGroupItem},
+        overlay::{at_priority, POPOVER_PRIORITY},
         popover::{Popover, PopoverPlacement},
         tooltip::{AnchoredTooltipExt, Tooltip, TooltipTone},
     },
@@ -73,7 +74,8 @@ impl DesktopView {
     ) -> gpui::Stateful<gpui::Div> {
         let lang = self.ui.language;
         let pip_pos = self.ui.video_pip_position;
-        let pip_grid_popover = div()
+        let pip_grid_popover = at_priority(
+            div()
             .id("pip-position-grid-popover")
             .occlude()
             .absolute()
@@ -138,7 +140,9 @@ impl DesktopView {
                             }))
                             .child(pip_position_mini_glyph(pos, active, theme))
                     }))
-            }));
+            })),
+            POPOVER_PRIORITY,
+        );
         let video_telemetry = &self.ui.video_telemetry;
         let live_video_frame = if self.ui.vcam_enabled {
             self.video.current_image()

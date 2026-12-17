@@ -54,10 +54,10 @@ impl DesktopView {
             .items_center()
             .gap_2()
             .window_control_area(WindowControlArea::Drag)
-            .child(img(app_logo_image()).size(px(22.0)))
+            .child(img(app_logo_image()).size(px(18.0)))
             .child(
                 div()
-                    .text_size(px(typography::SM))
+                    .text_size(px(13.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.text_white)
                     .child("AirRelay"),
@@ -67,63 +67,64 @@ impl DesktopView {
             .id("top-toolbar")
             .relative()
             .h(px(layout::TOOLBAR_HEIGHT))
-            .pl_4()
+            .pl_3()
             .pr_2()
             .bg(theme.chrome)
             .flex()
             .items_center()
-            .gap_2p5()
+            .gap_2()
             // Left: Brand signature (sidebar collapse/expand lives at bottom of left sidebar / rail)
             .child(brand_cluster)
-            // NDI-style inbound Tally badge when a remote mixer/receiver is actively using this PC
-            .when(self.ui.inbound_tally.is_active(), |bar| {
-                let is_program = self.ui.inbound_tally.on_program;
-                let dot_color = if is_program {
-                    theme.rose_500
-                } else {
-                    theme.emerald_400
-                };
-                let bg = if is_program {
-                    theme.rose_tint_bg
-                } else {
-                    theme.emerald_tint_bg
-                };
-                let fg = if is_program {
-                    theme.rose_400
-                } else {
-                    theme.emerald_400
-                };
-                let text = if is_program {
-                    lang.text(Message::TallyOn)
-                } else {
-                    lang.text(Message::TallyPreview)
-                };
-                bar.child(
-                    div()
-                        .flex_shrink_0()
-                        .px(px(9.0))
-                        .py(px(4.0))
-                        .rounded(px(radius::FULL))
-                        .bg(bg)
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .size(px(7.0))
-                                .rounded(px(radius::FULL))
-                                .bg(dot_color)
-                                .shadow(theme.glow(dot_color, 8.0, 0.65)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(typography::MICRO))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(fg)
-                                .child(text),
-                        ),
-                )
-            })
+            // NDI-style real-time On Air / Preview badge reflecting this device's active states
+            .when_some(
+                {
+                    let status = self.ui.local_on_air_status();
+                    lang.format_on_air_badge(status)
+                        .map(|text| (status.is_on_air(), text))
+                },
+                |bar, (is_program, text)| {
+                    let dot_color = if is_program {
+                        theme.rose_500
+                    } else {
+                        theme.emerald_400
+                    };
+                    let bg = if is_program {
+                        theme.rose_tint_bg
+                    } else {
+                        theme.emerald_tint_bg
+                    };
+                    let fg = if is_program {
+                        theme.rose_400
+                    } else {
+                        theme.emerald_400
+                    };
+                    bar.child(
+                        div()
+                            .flex_shrink_0()
+                            .px(px(8.0))
+                            .py(px(2.5))
+                            .rounded(px(radius::FULL))
+                            .bg(bg)
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(
+                                div()
+                                    .size(px(6.0))
+                                    .rounded(px(radius::FULL))
+                                    .bg(dot_color)
+                                    .shadow(theme.glow(dot_color, 7.0, 0.65)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(typography::MICRO))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(fg)
+                                    .child(text),
+                            ),
+                    )
+                },
+            )
             // Flexible drag spacer between left brand and right toolbar actions
             .child(
                 div()
@@ -138,16 +139,21 @@ impl DesktopView {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_1p5()
                     .child(
                         div()
                             .relative()
                             .child(
                                 Button::icon_only(
                                     "add-device-button",
-                                    Icon::PlugsConnected,
+                                    if self.ui.show_add_device_popover {
+                                        Icon::QrCodeFill
+                                    } else {
+                                        Icon::QrCode
+                                    },
                                     lang.text(Message::AddConnectDevices),
                                 )
+                                .size(ButtonSize::IconSm)
                                 .variant(if self.ui.show_add_device_popover {
                                     ButtonVariant::Selected
                                 } else {
@@ -206,6 +212,7 @@ impl DesktopView {
                                 lang.text(Message::PinWindow)
                             },
                         )
+                        .size(ButtonSize::IconSm)
                         .variant(if self.ui.is_pinned {
                             ButtonVariant::Selected
                         } else {
@@ -245,7 +252,7 @@ impl DesktopView {
                             } else {
                                 ButtonVariant::Secondary
                             })
-                            .size(ButtonSize::Sm)
+                            .size(ButtonSize::Xs)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let next = !this.effective_inspector_visible();
                                 this.inspector_override = Some(next);
@@ -263,6 +270,7 @@ impl DesktopView {
                             Icon::Gear,
                             lang.text(Message::OpenSettings),
                         )
+                        .size(ButtonSize::IconSm)
                         .variant(if self.ui.show_settings_modal {
                             ButtonVariant::Selected
                         } else {
@@ -304,8 +312,8 @@ impl DesktopView {
                                 lang.text(Message::MinimizeWindow),
                                 Icon::Minimize,
                                 Icon::MinimizeBold,
-                                14.0,
-                                15.0,
+                                12.5,
+                                13.5,
                                 hovered_ctrl == Some("minimize-window"),
                                 WindowControlArea::Min,
                                 theme.text_white,
@@ -330,8 +338,8 @@ impl DesktopView {
                                 } else {
                                     Icon::MaximizeBold
                                 },
-                                if is_maximized { 14.0 } else { 13.0 },
-                                if is_maximized { 15.0 } else { 14.5 },
+                                if is_maximized { 12.5 } else { 11.5 },
+                                if is_maximized { 13.5 } else { 13.0 },
                                 hovered_ctrl == Some("maximize-window"),
                                 WindowControlArea::Max,
                                 theme.blue_400,
@@ -344,8 +352,8 @@ impl DesktopView {
                                 lang.text(Message::CloseWindow),
                                 Icon::Close,
                                 Icon::CloseBold,
+                                12.5,
                                 14.0,
-                                15.5,
                                 hovered_ctrl == Some("close-window"),
                                 WindowControlArea::Close,
                                 theme.rose_500,
@@ -404,8 +412,8 @@ fn window_control_button(
         .aria_label(label)
         .focusable()
         .tab_stop(true)
-        .size(px(layout::ICON_BUTTON_SIZE))
-        .rounded(px(radius::LG))
+        .size(px(layout::TITLEBAR_BUTTON_SIZE))
+        .rounded(px(radius::MD))
         .bg(bg)
         .focus_visible(move |style| style.bg(theme.focus_surface))
         .window_control_area(control_area)

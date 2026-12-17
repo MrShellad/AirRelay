@@ -48,15 +48,12 @@ impl DesktopView {
                 div()
                     .flex()
                     .items_center()
-                    .gap_6()
+                    .gap_4()
                     .child(telemetry_item(
-                        Icon::DeviceMobile,
+                        Icon::SlidersHorizontal,
                         theme.emerald_400,
                         lang.text(Message::MixBus),
-                        format!(
-                            "{active_mix}/{total_mix} {}",
-                            lang.text(Message::ActiveTracks)
-                        ),
+                        format!("{active_mix}/{total_mix}"),
                         theme.emerald_400,
                     ))
                     .child(telemetry_item(
@@ -67,7 +64,7 @@ impl DesktopView {
                         theme.text_primary,
                     ))
                     .child(telemetry_item(
-                        Icon::Refresh,
+                        Icon::Broadcast,
                         theme.blue_400,
                         lang.text(Message::LiveBitrateColon),
                         self.ui.live_bitrate_text(),
@@ -235,6 +232,183 @@ impl DesktopView {
             }
         };
 
+        let diag = self.ui.effective_diagnostics_counters();
+        let network_section = diag_section(lang.text(Message::NetworkTransport), theme)
+            .child(diag_row(
+                lang.text(Message::LinkStatus),
+                status_label,
+                theme,
+            ))
+            .child(diag_row(
+                lang.text(Message::LocalAddressPaired),
+                format!(
+                    "{} · {}{}",
+                    self.ui
+                        .local_address_text()
+                        .unwrap_or_else(|| lang.text(Message::NotAvailable).into()),
+                    self.ui.paired_device_ids.len(),
+                    lang.text(Message::DeviceCountSuffix)
+                ),
+                theme,
+            ))
+            .child(diag_row(
+                lang.text(Message::OneWayLatency),
+                self.ui.live_latency_text(),
+                theme,
+            ))
+            .child(diag_row(
+                lang.text(Message::LiveBitrate),
+                self.ui.live_bitrate_text(),
+                theme,
+            ))
+            .child(diag_row(
+                lang.text(Message::PacketLossBuffer),
+                format!("{} / {buffer_text}", self.ui.live_packet_loss_text()),
+                theme,
+            ))
+            .child(diag_row(
+                lang.text(Message::PacketCounters),
+                format!(
+                    "{} / {} / {}",
+                    diag.packets_sent, diag.packets_received, diag.packets_dropped
+                ),
+                theme,
+            ));
+
+        let audio_section = diag_section(lang.text(Message::AudioEngineBuffers), theme)
+            .child(diag_row(
+                lang.text(Message::MasterOutputDevice),
+                output_name,
+                theme,
+            ))
+            .child(diag_row(
+                lang.text(Message::CaptureCounters),
+                format!(
+                    "{} / {} / {}",
+                    diag.capture_frames, diag.capture_discontinuities, diag.capture_dropped
+                ),
+                theme,
+            ))
+            .child(diag_row(
+                lang.text(Message::MixerOutputFrames),
+                diag.mixer_frames_out.to_string(),
+                theme,
+            ))
+            .child(diag_row(
+                lang.text(Message::RemoteMixCounters),
+                format!(
+                    "{} ms / {} / {}",
+                    self.ui.pipeline_debug.remote_mix_fill_ms,
+                    diag.remote_mix_underruns,
+                    diag.remote_mix_trims
+                ),
+                theme,
+            ))
+            .child(diag_row(
+                lang.text(Message::PlaybackCounters),
+                format!(
+                    "{} ms / {} / {}",
+                    self.ui.pipeline_debug.playback_ring_fill_ms,
+                    diag.playback_rebuffer_count,
+                    diag.playback_overflow_count
+                ),
+                theme,
+            ))
+            .child(diag_row(
+                lang.text(Message::PlaybackUnderrun),
+                diag.playback_underrun_samples.to_string(),
+                theme,
+            ));
+
+        let quality_section = diag_section(lang.text(Message::QualityLatency), theme)
+            .child(diag_row(
+                lang.text(Message::ClippedSamples),
+                format!("{} / {}", diag.tx_clipped_samples, diag.rx_clipped_samples),
+                theme,
+            ))
+            .child(diag_row(
+                lang.text(Message::DecodeCounters),
+                format!(
+                    "{} / {} / {}",
+                    diag.decode_errors, diag.plc_frames, diag.out_of_order_drops
+                ),
+                theme,
+            ))
+            .child(diag_row(
+                lang.text(Message::AcousticLatency),
+                match &self.ui.latency_ping_status {
+                    crate::view_model::LatencyPingStatus::Idle => {
+                        lang.text(Message::Uncalibrated).into()
+                    }
+                    crate::view_model::LatencyPingStatus::Running => {
+                        lang.text(Message::CalibrationRunning).into()
+                    }
+                    crate::view_model::LatencyPingStatus::Measured {
+                        latency_ms,
+                        confidence,
+                    } => format!(
+                        "{latency_ms:.1} ms{}{:.0}%)",
+                        lang.text(Message::ConfidencePrefix),
+                        confidence * 100.0
+                    ),
+                    crate::view_model::LatencyPingStatus::Failed(msg) => lang.notice(msg),
+                },
+                theme,
+            ));
+
+        let video_section = {
+            let vt = &self.ui.video_telemetry;
+            let video_src = if vt.active {
+                format!(
+                    "{}×{} · {}",
+                    vt.width,
+                    vt.height,
+                    crate::video_bridge::format_video_bitrate(vt.bitrate_bps)
+                )
+            } else {
+                format!(
+                    "{} · UDP {}",
+                    lang.text(Message::Standby),
+                    self.ui.video_listen_port
+                )
+            };
+            let backend_label = if vt.decoder_backend.is_empty() {
+                lang.text(Message::Uninitialized).to_string()
+            } else if vt.transport_mode.is_empty() {
+                vt.decoder_backend.clone()
+            } else {
+                format!("{} · {}", vt.transport_mode, vt.decoder_backend)
+            };
+            diag_section(lang.text(Message::VideoDiagnostics), theme)
+                .child(diag_row(
+                    lang.text(Message::DecoderSource),
+                    format!("{backend_label} · {video_src}"),
+                    theme,
+                ))
+                .child(diag_row(
+                    lang.text(Message::ChunksDecode),
+                    format!(
+                        "{}{} · {} → {} FPS",
+                        vt.chunks_per_sec,
+                        lang.text(Message::ChunksPerSecond),
+                        vt.assembled_fps,
+                        vt.fps
+                    ),
+                    theme,
+                ))
+                .child(diag_row(
+                    lang.text(Message::VideoDropCounters),
+                    format!(
+                        "{} / {} / {} · {} ms",
+                        diag.video_frames_dropped,
+                        diag.video_queue_dropped,
+                        diag.video_decode_errors,
+                        vt.avg_decode_ms
+                    ),
+                    theme,
+                ))
+        };
+
         div()
             .id("diagnostics-popover")
             .role(Role::Dialog)
@@ -243,8 +417,8 @@ impl DesktopView {
             .absolute()
             .right(px(12.0))
             .bottom(px(layout::STATUS_HEIGHT + 8.0))
-            .w(px(396.0))
-            .p_4()
+            .w(px(620.0))
+            .p_3()
             .rounded(px(radius::XL))
             .bg(theme.popover_bg)
             .shadow(theme.shadow_floating())
@@ -265,7 +439,7 @@ impl DesktopView {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(icons::render(Icon::WifiHigh, 14.0, theme.cyan_400))
+                            .child(icons::render(Icon::Broadcast, 14.0, theme.cyan_400))
                             .child(
                                 div()
                                     .text_size(px(typography::XS))
@@ -275,184 +449,56 @@ impl DesktopView {
                             ),
                     )
                     .child(
-                        Button::icon_only("close-diagnostics-btn", Icon::Close, lang.text(Message::CloseDiagnostics))
-                            .variant(ButtonVariant::Secondary)
-                            .size(ButtonSize::Xs)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.ui.show_diagnostics_popover = false;
-                                this.ui.diagnostics_export_notice = None;
-                                cx.notify();
-                            }))
-                            .render(theme),
+                        Button::icon_only(
+                            "close-diagnostics-btn",
+                            Icon::Close,
+                            lang.text(Message::CloseDiagnostics),
+                        )
+                        .variant(ButtonVariant::Secondary)
+                        .size(ButtonSize::Xs)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.ui.show_diagnostics_popover = false;
+                            this.ui.diagnostics_export_notice = None;
+                            cx.notify();
+                        }))
+                        .render(theme),
                     ),
             )
-            // 1. Network & Transport
-            .child({
-                let diag = self.ui.effective_diagnostics_counters();
-                diag_section(lang.text(Message::NetworkTransport), theme)
-                    .child(diag_row(lang.text(Message::LinkStatus), status_label, theme))
-                    .child(diag_row(
-                        lang.text(Message::LocalAddressPaired),
-                        format!(
-                            "{} · {}{}",
-                            self.ui
-                                .local_address_text()
-                                .unwrap_or_else(|| lang.text(Message::NotAvailable).into()),
-                            self.ui.paired_device_ids.len(),
-                            lang.text(Message::DeviceCountSuffix)
-                        ),
-                        theme,
-                    ))
-                    .child(diag_row(
-                        lang.text(Message::OneWayLatency),
-                        self.ui.live_latency_text(),
-                        theme,
-                    ))
-                    .child(diag_row(
-                        lang.text(Message::LiveBitrate),
-                        self.ui.live_bitrate_text(),
-                        theme,
-                    ))
-                    .child(diag_row(
-                        lang.text(Message::PacketLossBuffer),
-                        format!("{} / {buffer_text}", self.ui.live_packet_loss_text()),
-                        theme,
-                    ))
-                    .child(diag_row(
-                        lang.text(Message::PacketCounters),
-                        format!(
-                            "{} / {} / {}",
-                            diag.packets_sent, diag.packets_received, diag.packets_dropped
-                        ),
-                        theme,
-                    ))
-            })
-            // 2. Audio Engine & Buffers
-            .child({
-                let diag = self.ui.effective_diagnostics_counters();
-                diag_section(lang.text(Message::AudioEngineBuffers), theme)
-                    .child(diag_row(lang.text(Message::MasterOutputDevice), output_name, theme))
-                    .child(diag_row(
-                        lang.text(Message::CaptureCounters),
-                        format!(
-                            "{} / {} / {}",
-                            diag.capture_frames,
-                            diag.capture_discontinuities,
-                            diag.capture_dropped
-                        ),
-                        theme,
-                    ))
-                    .child(diag_row(
-                        lang.text(Message::MixerOutputFrames),
-                        diag.mixer_frames_out.to_string(),
-                        theme,
-                    ))
-                    .child(diag_row(
-                        lang.text(Message::RemoteMixCounters),
-                        format!(
-                            "{} ms / {} / {}",
-                            self.ui.pipeline_debug.remote_mix_fill_ms,
-                            diag.remote_mix_underruns,
-                            diag.remote_mix_trims
-                        ),
-                        theme,
-                    ))
-                    .child(diag_row(
-                        lang.text(Message::PlaybackCounters),
-                        format!(
-                            "{} ms / {} / {}",
-                            self.ui.pipeline_debug.playback_ring_fill_ms,
-                            diag.playback_rebuffer_count,
-                            diag.playback_overflow_count
-                        ),
-                        theme,
-                    ))
-                    .child(diag_row(
-                        lang.text(Message::PlaybackUnderrun),
-                        diag.playback_underrun_samples.to_string(),
-                        theme,
-                    ))
-            })
-            // 3. Quality & Acoustic Calibration
-            .child({
-                let diag = self.ui.effective_diagnostics_counters();
-                diag_section(lang.text(Message::QualityLatency), theme)
-                    .child(diag_row(
-                        lang.text(Message::ClippedSamples),
-                        format!("{} / {}", diag.tx_clipped_samples, diag.rx_clipped_samples),
-                        theme,
-                    ))
-                    .child(diag_row(
-                        lang.text(Message::DecodeCounters),
-                        format!(
-                            "{} / {} / {}",
-                            diag.decode_errors, diag.plc_frames, diag.out_of_order_drops
-                        ),
-                        theme,
-                    ))
-                    .child(diag_row(
-                        lang.text(Message::AcousticLatency),
-                        match &self.ui.latency_ping_status {
-                            crate::view_model::LatencyPingStatus::Idle => lang.text(Message::Uncalibrated).into(),
-                            crate::view_model::LatencyPingStatus::Running => {
-                                lang.text(Message::CalibrationRunning).into()
-                            }
-                            crate::view_model::LatencyPingStatus::Measured {
-                                latency_ms,
-                                confidence,
-                            } => format!("{latency_ms:.1} ms{}{:.0}%)", lang.text(Message::ConfidencePrefix), confidence * 100.0),
-                            crate::view_model::LatencyPingStatus::Failed(msg) => lang.notice(msg),
-                        },
-                        theme,
-                    ))
-            })
-            // 4. Video Pipeline Debug Telemetry
-            .child({
-                let diag = self.ui.effective_diagnostics_counters();
-                let vt = &self.ui.video_telemetry;
-                let video_src = if vt.active {
-                    format!(
-                        "{}×{} · {}",
-                        vt.width,
-                        vt.height,
-                        crate::video_bridge::format_video_bitrate(vt.bitrate_bps)
-                    )
-                } else {
-                    format!("{} · UDP {}", lang.text(Message::Standby), self.ui.video_listen_port)
-                };
-                let backend_label = if vt.decoder_backend.is_empty() {
-                    lang.text(Message::Uninitialized).to_string()
-                } else if vt.transport_mode.is_empty() {
-                    vt.decoder_backend.clone()
-                } else {
-                    format!("{} · {}", vt.transport_mode, vt.decoder_backend)
-                };
-                diag_section(lang.text(Message::VideoDiagnostics), theme)
-                    .child(diag_row(
-                        lang.text(Message::DecoderSource),
-                        format!("{backend_label} · {video_src}"),
-                        theme,
-                    ))
-                    .child(diag_row(
-                        lang.text(Message::ChunksDecode),
-                        format!(
-                            "{}{} · {} → {} FPS",
-                            vt.chunks_per_sec, lang.text(Message::ChunksPerSecond), vt.assembled_fps, vt.fps
-                        ),
-                        theme,
-                    ))
-                    .child(diag_row(
-                        lang.text(Message::VideoDropCounters),
-                        format!(
-                            "{} / {} / {} · {} ms",
-                            diag.video_frames_dropped,
-                            diag.video_queue_dropped,
-                            diag.video_decode_errors,
-                            vt.avg_decode_ms
-                        ),
-                        theme,
-                    ))
-            })
+            // Balanced 2-column grid keeps total popover height compact and prevents top clipping.
+            .child(
+                div()
+                    .id("diagnostics-popover-body")
+                    .w_full()
+                    .max_h(px(440.0))
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_start()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(network_section)
+                                    .child(quality_section),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(audio_section)
+                                    .child(video_section),
+                            ),
+                    ),
+            )
             .when_some(self.ui.diagnostics_export_notice.clone(), |col, notice| {
                 col.child(
                     div()
@@ -613,12 +659,12 @@ fn diag_section(title: &'static str, theme: Theme) -> gpui::Div {
     div()
         .w_full()
         .px_3()
-        .py_2p5()
+        .py_2()
         .rounded(px(radius::concentric(radius::XL, 6.0)))
         .bg(theme.surface_base)
         .flex()
         .flex_col()
-        .gap(px(5.0))
+        .gap(px(4.0))
         .child(
             div()
                 .text_size(px(typography::MICRO))

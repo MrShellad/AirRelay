@@ -40,6 +40,8 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use crate::view_model::{AudioSourceKind, ChannelMode, LatencyPingStatus, MediaUiState};
 
 const TELEMETRY_STALE_TIMEOUT: Duration = Duration::from_millis(350);
+const OUTBOUND_LIVENESS_TIMEOUT: Duration = Duration::from_millis(1000);
+const INPUT_DISABLE_GRACE_TIMEOUT: Duration = Duration::from_millis(1500);
 const MIXED_FRAME_QUEUE_CAPACITY: usize = 32;
 /// Maximum buffered 5 ms frames per capture channel (8 * 5 ms = 40 ms ceiling) so
 /// Windows 15.6 ms timer bursts are mixed chronologically without dropping frames.
@@ -103,7 +105,9 @@ pub struct AudioBridge {
     pending_control: Vec<RemoteControlInbound>,
     last_telemetry_at: Option<Instant>,
     incoming_peer_last_seen: HashMap<String, Instant>,
+    outbound_peer_last_seen: HashMap<String, Instant>,
     auto_added_incoming_peers: HashSet<String>,
+    input_disable_grace: HashMap<String, Instant>,
     /// Tracks outbound static-IP unicast probe timestamps keyed by peer IP for RTT measurement.
     probe_sent_at: HashMap<std::net::IpAddr, Instant>,
     /// Shared edge-triggered arbiter for inbound remote audio direction requests (`ApplyRole`).
@@ -187,7 +191,9 @@ impl AudioBridge {
             pending_control: Vec::with_capacity(8),
             last_telemetry_at: None,
             incoming_peer_last_seen: HashMap::new(),
+            outbound_peer_last_seen: HashMap::new(),
             auto_added_incoming_peers: HashSet::new(),
+            input_disable_grace: HashMap::new(),
             probe_sent_at: HashMap::new(),
             direction_arbiter: RemoteDirectionArbiter::new(),
         }
@@ -215,6 +221,8 @@ impl AudioBridge {
             .collect();
         for id in stale {
             self.stop_sending_to(&id, ui);
+            self.auto_added_incoming_peers.remove(&id);
+            self.input_disable_grace.remove(&id);
             self.direction_arbiter.forget_peer(&id);
         }
     }
@@ -539,5 +547,215 @@ mod tests {
             !super::AudioBridge::should_peer_keep_sending(&ui, peer_id),
             "explicitly disabled remote mic must never be re-opened by Output Route toggles"
         );
+    }
+
+    #[test]
+    fn disable_device_input_track_not_readded_by_inflight_telemetry() {
+        use std::{
+            net::{IpAddr, Ipv4Addr, SocketAddr},
+            time::{Duration, Instant},
+        };
+
+        use relay_core::audio::{AudioConnectionStatus, AudioMetrics, AudioTelemetryUpdate};
+        use relay_protocol::{discovery::DeviceId, media::AudioCodec};
+
+        use super::{
+            AudioBridge, INPUT_DISABLE_GRACE_TIMEOUT, MediaUiState, TELEMETRY_STALE_TIMEOUT,
+        };
+        use crate::view_model::{AudioSourceEntry, AudioSourceKind};
+
+        let mut bridge = AudioBridge::start(
+            0,
+            DeviceId::new("pc-local").unwrap(),
+            vec![DeviceId::new("peer-phone").unwrap()],
+        );
+        let mut ui = MediaUiState::default();
+        let peer_id = "peer-phone";
+        let source_id = format!("{peer_id}-mic");
+        let peer_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 18899);
+        ui.paired_device_ids.push(peer_id.into());
+        ui.audio_sources.push(AudioSourceEntry {
+            source_id: source_id.clone(),
+            device_name: "Phone".into(),
+            source_label: "输入轨".into(),
+            kind: AudioSourceKind::PhoneMicrophone,
+            base_level_l: 0.0,
+            base_level_r: 0.0,
+        });
+
+        let make_incoming = || AudioTelemetryUpdate {
+            peer_addr,
+            peer_device_id: Some(peer_id.into()),
+            is_incoming: true,
+            status: AudioConnectionStatus::Connected {
+                codec: AudioCodec::Opus,
+            },
+            level_l: 0.2,
+            level_r: 0.2,
+            metrics: AudioMetrics::default(),
+        };
+
+        let t0 = Instant::now();
+        // 1. Incoming audio auto-adds the track once.
+        bridge.apply_telemetry_updates(vec![make_incoming()], t0, &mut ui);
+        assert!(ui.has_track(&source_id));
+
+        // 2. User clicks Input Track once to remove it; in-flight packets arrive 20 ms later.
+        bridge.disable_device_input_track(peer_id, Some(peer_addr), &mut ui);
+        assert!(!ui.has_track(&source_id));
+
+        bridge.apply_telemetry_updates(
+            vec![make_incoming()],
+            t0 + Duration::from_millis(20),
+            &mut ui,
+        );
+        assert!(
+            !ui.has_track(&source_id),
+            "in-flight incoming telemetry must not re-add a just-removed input track"
+        );
+
+        // 3. After the incoming stream actually stops and the disable grace window expires,
+        // a brand-new incoming stream from the same peer can auto-add again.
+        let t_after_stop = t0
+            + Duration::from_millis(20)
+            + TELEMETRY_STALE_TIMEOUT
+            + INPUT_DISABLE_GRACE_TIMEOUT
+            + Duration::from_millis(50);
+        bridge.apply_telemetry_updates(Vec::new(), t_after_stop, &mut ui);
+        bridge.apply_telemetry_updates(
+            vec![make_incoming()],
+            t_after_stop + Duration::from_millis(20),
+            &mut ui,
+        );
+        assert!(
+            ui.has_track(&source_id),
+            "a brand-new incoming stream after peer stops should auto-add cleanly"
+        );
+    }
+
+    #[test]
+    fn outbound_liveness_is_tracked_per_peer_and_requires_verified_rtt() {
+        use std::{
+            net::{IpAddr, Ipv4Addr, SocketAddr},
+            time::{Duration, Instant},
+        };
+
+        use relay_core::audio::{AudioConnectionStatus, AudioMetrics, AudioTelemetryUpdate};
+        use relay_protocol::{discovery::DeviceId, media::AudioCodec};
+
+        use super::{AudioBridge, MediaUiState, OUTBOUND_LIVENESS_TIMEOUT};
+
+        let mut bridge = AudioBridge::start(
+            0,
+            DeviceId::new("pc-local").unwrap(),
+            vec![
+                DeviceId::new("home-pc").unwrap(),
+                DeviceId::new("offline-ipad").unwrap(),
+            ],
+        );
+        let mut ui = MediaUiState::default();
+        ui.paired_device_ids.push("home-pc".into());
+        ui.paired_device_ids.push("offline-ipad".into());
+
+        let home_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 100, 210)), 8899);
+        let ipad_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 100, 8)), 8899);
+
+        // Both devices are selected in Output Routes; only home-pc is actively sending.
+        bridge.start_sending_to("home-pc", home_addr, &mut ui);
+        bridge.start_sending_to("offline-ipad", ipad_addr, &mut ui);
+        bridge.sending_targets.insert("home-pc".into(), home_addr);
+        bridge
+            .sending_targets
+            .insert("offline-ipad".into(), ipad_addr);
+
+        let t0 = Instant::now();
+        // Unverified Connected status (latency_ms = None, e.g. plain UDP before first pong)
+        // must NOT mark either peer as online.
+        bridge.apply_telemetry_updates(
+            vec![AudioTelemetryUpdate {
+                peer_addr: ipad_addr,
+                peer_device_id: None,
+                is_incoming: false,
+                status: AudioConnectionStatus::Connected {
+                    codec: AudioCodec::Opus,
+                },
+                level_l: 0.0,
+                level_r: 0.0,
+                metrics: AudioMetrics::default(),
+            }],
+            t0,
+            &mut ui,
+        );
+        assert!(!ui.is_outbound_audio_connected_to("offline-ipad"));
+        assert!(!ui.is_outbound_audio_connected_to("home-pc"));
+
+        // Verified Connected telemetry (with measured RTT) for home-pc marks ONLY home-pc.
+        bridge.apply_telemetry_updates(
+            vec![AudioTelemetryUpdate {
+                peer_addr: home_addr,
+                peer_device_id: None,
+                is_incoming: false,
+                status: AudioConnectionStatus::Connected {
+                    codec: AudioCodec::Opus,
+                },
+                level_l: 0.1,
+                level_r: 0.1,
+                metrics: AudioMetrics {
+                    latency_ms: Some(3),
+                    ..AudioMetrics::default()
+                },
+            }],
+            t0 + Duration::from_millis(50),
+            &mut ui,
+        );
+        assert!(ui.is_outbound_audio_connected_to("home-pc"));
+        assert!(
+            !ui.is_outbound_audio_connected_to("offline-ipad"),
+            "another peer's live outbound stream must never mark an offline peer online"
+        );
+
+        // Reconnecting clears home-pc immediately, and staleness also expires it.
+        bridge.apply_telemetry_updates(
+            vec![AudioTelemetryUpdate {
+                peer_addr: home_addr,
+                peer_device_id: None,
+                is_incoming: false,
+                status: AudioConnectionStatus::Reconnecting { attempt: 1 },
+                level_l: 0.0,
+                level_r: 0.0,
+                metrics: AudioMetrics::default(),
+            }],
+            t0 + Duration::from_millis(100),
+            &mut ui,
+        );
+        assert!(!ui.is_outbound_audio_connected_to("home-pc"));
+
+        // Re-confirm then expire after OUTBOUND_LIVENESS_TIMEOUT.
+        let t1 = t0 + Duration::from_millis(200);
+        bridge.apply_telemetry_updates(
+            vec![AudioTelemetryUpdate {
+                peer_addr: home_addr,
+                peer_device_id: None,
+                is_incoming: false,
+                status: AudioConnectionStatus::Connected {
+                    codec: AudioCodec::Opus,
+                },
+                level_l: 0.1,
+                level_r: 0.1,
+                metrics: AudioMetrics {
+                    latency_ms: Some(2),
+                    ..AudioMetrics::default()
+                },
+            }],
+            t1,
+            &mut ui,
+        );
+        assert!(ui.is_outbound_audio_connected_to("home-pc"));
+        bridge.apply_telemetry_updates(
+            Vec::new(),
+            t1 + OUTBOUND_LIVENESS_TIMEOUT + Duration::from_millis(10),
+            &mut ui,
+        );
+        assert!(!ui.is_outbound_audio_connected_to("home-pc"));
     }
 }

@@ -116,10 +116,6 @@ impl DesktopView {
     /// active inbound video stream, live remote-control snapshot, and manual-connect devices.
     pub(crate) fn sync_device_online_states(&mut self) -> bool {
         let mut changed = false;
-        let audio_connected = matches!(
-            self.ui.audio_connection_status,
-            relay_core::audio::AudioConnectionStatus::Connected { .. }
-        );
         for device in &mut self.devices {
             let live_mdns = self
                 .discovery
@@ -128,7 +124,7 @@ impl DesktopView {
                 .find(|p| p.device_id.as_str() == device.id)
                 .cloned();
             let receiving_audio = self.ui.is_receiving_audio_from(&device.id);
-            let sending_audio = audio_connected && self.ui.is_streaming_to(&device.id);
+            let sending_audio = self.ui.is_outbound_audio_connected_to(&device.id);
             let receiving_video = self.ui.video_telemetry.active
                 && self.ui.video_telemetry.peer_device_id.as_deref() == Some(device.id.as_str());
             let probe_alive = self
@@ -1306,6 +1302,7 @@ impl DesktopView {
                             ))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if this.audio.is_sending_to(&output_device_id)
+                                    || this.ui.is_streaming_to(&output_device_id)
                                     || this.ui.is_remote_output_enabled(&output_device_id)
                                 {
                                     this.audio.stop_sending_to(&output_device_id, &mut this.ui);

@@ -167,45 +167,26 @@ struct ContentView: View {
                 .padding(.bottom, 24)
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if tab == .stream {
-                    StreamPrimaryActionButton(coordinator: coordinator)
-                        .frame(maxWidth: maxContentWidth)
-                        .frame(maxWidth: .infinity)
-                        .padding(.horizontal, horizontalSizeClass == .regular ? 24 : 16)
-                        .padding(.top, 10)
-                        .padding(.bottom, 10)
-                        .background(
-                            LinearGradient(
-                                colors: [
-                                    Color(.systemGroupedBackground).opacity(0),
-                                    Color(.systemGroupedBackground).opacity(0.92),
-                                    Color(.systemGroupedBackground)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                }
-            }
             .refreshable {
                 coordinator.refreshDiscovery()
                 coordinator.refreshInputDevices(configureSessionIfNeeded: false)
             }
             .navigationTitle(localizedTabTitle(tab))
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(tab == .stream ? .large : .inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        coordinator.showDiagnosticsSheet = true
-                    } label: {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(statusDotColor(streaming: streaming, receiving: receiving))
-                                .frame(width: 8, height: 8)
-            Text(topStatusPillText(streaming: streaming, receiving: receiving))
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                                .lineLimit(1)
+                if tab != .stream {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            coordinator.showDiagnosticsSheet = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(statusDotColor(streaming: streaming, receiving: receiving))
+                                    .frame(width: 8, height: 8)
+                                Text(topStatusPillText(streaming: streaming, receiving: receiving))
+                                    .font(.caption.weight(.semibold).monospacedDigit())
+                                    .lineLimit(1)
+                            }
                         }
                     }
                 }

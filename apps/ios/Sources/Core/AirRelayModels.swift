@@ -588,22 +588,52 @@ enum AudioOutputRoutePreference: String, CaseIterable, Identifiable {
     }
 }
 
+enum AudioCaptureMode: String, CaseIterable, Identifiable {
+    case microphone
+    case systemAudio
+    case mixed
+
+    var id: String { rawValue }
+
+    var usesMicrophone: Bool {
+        self == .microphone || self == .mixed
+    }
+
+    var usesSystemAudio: Bool {
+        self == .systemAudio || self == .mixed
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .microphone: return "麦克风"
+        case .systemAudio: return "系统音"
+        case .mixed: return "混合"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .microphone: return "麦克风"
+        case .systemAudio: return "系统内录"
+        case .mixed: return "麦克风 + 系统音"
+        }
+    }
+}
+
 enum VideoSourceMode: String, CaseIterable, Identifiable {
     case camera
     case screenBroadcast
-    case systemAudioOnly
 
     var id: String { rawValue }
 
     var usesReplayKitBroadcast: Bool {
-        self == .screenBroadcast || self == .systemAudioOnly
+        self == .screenBroadcast
     }
 
     var title: String {
         switch self {
         case .camera: return "摄像头采集"
         case .screenBroadcast: return "屏幕录制"
-        case .systemAudioOnly: return "仅系统声音"
         }
     }
 
@@ -611,7 +641,6 @@ enum VideoSourceMode: String, CaseIterable, Identifiable {
         switch self {
         case .camera: return "摄像头"
         case .screenBroadcast: return "录屏"
-        case .systemAudioOnly: return "仅系统音"
         }
     }
 
@@ -619,7 +648,6 @@ enum VideoSourceMode: String, CaseIterable, Identifiable {
         switch self {
         case .camera: return "camera.fill"
         case .screenBroadcast: return "record.circle"
-        case .systemAudioOnly: return "hifispeaker.fill"
         }
     }
 }

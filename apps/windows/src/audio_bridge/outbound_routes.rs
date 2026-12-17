@@ -179,6 +179,9 @@ impl AudioBridge {
         if let Ok(mut guard) = self.quic_tx_slots.lock() {
             guard.retain(|(id, _, _)| id != device_id);
         }
+        self.outbound_peer_last_seen.remove(device_id);
+        ui.connected_outbound_audio_peers
+            .retain(|id| id != device_id);
         if let Some(addr) = self.sending_targets.remove(device_id) {
             if let Some(transport) = self.transport.as_ref() {
                 transport.stop_sending_to(addr);
@@ -188,8 +191,11 @@ impl AudioBridge {
                 self.sync_remote_track_directions(addr, want_peer_send, false);
             }
         }
-        if self.sending_targets.is_empty() && ui.incoming_audio_peers.is_empty() {
-            ui.audio_connection_status = AudioConnectionStatus::Idle;
+        if self.sending_targets.is_empty() {
+            ui.inbound_tally = relay_protocol::control::TallyState::default();
+            if ui.incoming_audio_peers.is_empty() {
+                ui.audio_connection_status = AudioConnectionStatus::Idle;
+            }
         }
     }
 
@@ -226,11 +232,14 @@ impl AudioBridge {
             if let Some(transport) = self.transport.as_ref() {
                 transport.stop_sending();
             }
+            self.outbound_peer_last_seen.clear();
+            ui.connected_outbound_audio_peers.clear();
             let stopped_targets: Vec<(String, SocketAddr)> = self.sending_targets.drain().collect();
             for (dev_id, addr) in stopped_targets {
                 let want_peer_send = Self::should_peer_keep_sending(ui, &dev_id);
                 self.sync_remote_track_directions(addr, want_peer_send, false);
             }
+            ui.inbound_tally = relay_protocol::control::TallyState::default();
             if ui.incoming_audio_peers.is_empty() {
                 ui.audio_connection_status = AudioConnectionStatus::Idle;
             }
@@ -265,11 +274,14 @@ impl AudioBridge {
         if let Some(transport) = self.transport.as_ref() {
             transport.stop_sending();
         }
+        self.outbound_peer_last_seen.clear();
+        ui.connected_outbound_audio_peers.clear();
         let stopped_targets: Vec<(String, SocketAddr)> = self.sending_targets.drain().collect();
         for (dev_id, addr) in stopped_targets {
             let want_peer_send = Self::should_peer_keep_sending(ui, &dev_id);
             self.sync_remote_track_directions(addr, want_peer_send, false);
         }
+        ui.inbound_tally = relay_protocol::control::TallyState::default();
         if ui.incoming_audio_peers.is_empty() {
             ui.audio_connection_status = AudioConnectionStatus::Idle;
         }

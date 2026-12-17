@@ -6,7 +6,10 @@ use relay_core::audio::{AudioConnectionStatus, AudioPlaybackSink, AudioTelemetry
 
 use crate::view_model::{AudioPipelineDebug, AudioSourceKind, MediaUiState};
 
-use super::{ActiveMultiAppMixer, AudioBridge, METER_SILENCE_FLOOR, TELEMETRY_STALE_TIMEOUT};
+use super::{
+    ActiveMultiAppMixer, AudioBridge, METER_SILENCE_FLOOR, OUTBOUND_LIVENESS_TIMEOUT,
+    TELEMETRY_STALE_TIMEOUT,
+};
 
 impl AudioBridge {
     /// Applies UI master/monitoring, solo, mono-sum, streaming bitrate, and per-app gain/mute controls atomically.
@@ -128,8 +131,21 @@ impl AudioBridge {
         transport.poll_telemetry(&mut self.pending_telemetry);
 
         let now = Instant::now();
-        let mut need_sync_controls = false;
         let updates: Vec<AudioTelemetryUpdate> = self.pending_telemetry.drain(..).collect();
+        if self.apply_telemetry_updates(updates, now, ui) {
+            changed = true;
+        }
+        changed
+    }
+
+    pub(super) fn apply_telemetry_updates(
+        &mut self,
+        updates: Vec<AudioTelemetryUpdate>,
+        now: Instant,
+        ui: &mut MediaUiState,
+    ) -> bool {
+        let mut changed = false;
+        let mut need_sync_controls = false;
 
         if !updates.is_empty() {
             self.last_telemetry_at = Some(now);
@@ -146,6 +162,30 @@ impl AudioBridge {
                         .map(|(id, _)| id.clone());
                     if let Some(id) = rejected_id {
                         self.stop_sending_to(&id, ui);
+                    }
+                }
+
+                if !update.is_incoming {
+                    let target_id = self
+                        .sending_targets
+                        .iter()
+                        .find(|(_, addr)| **addr == update.peer_addr)
+                        .map(|(id, _)| id.clone());
+                    if let Some(peer_id) = target_id {
+                        match update.status {
+                            AudioConnectionStatus::Connected { .. }
+                                if update.metrics.latency_ms.is_some() =>
+                            {
+                                self.outbound_peer_last_seen.insert(peer_id, now);
+                            }
+                            AudioConnectionStatus::Reconnecting { .. }
+                            | AudioConnectionStatus::Connecting
+                            | AudioConnectionStatus::RejectedUnpaired
+                            | AudioConnectionStatus::Idle => {
+                                self.outbound_peer_last_seen.remove(&peer_id);
+                            }
+                            _ => {}
+                        }
                     }
                 }
 
@@ -166,6 +206,13 @@ impl AudioBridge {
                     {
                         self.incoming_peer_last_seen
                             .insert(peer_id.to_string(), now);
+                        let in_disable_grace = self
+                            .input_disable_grace
+                            .get(peer_id)
+                            .is_some_and(|deadline| now < *deadline);
+                        if in_disable_grace {
+                            self.auto_added_incoming_peers.insert(peer_id.to_string());
+                        }
                         let source_id = format!("{peer_id}-mic");
                         if !ui.has_track(&source_id)
                             && self.auto_added_incoming_peers.insert(peer_id.to_string())
@@ -198,6 +245,7 @@ impl AudioBridge {
         });
         if !expired_peers.is_empty() {
             for peer_id in &expired_peers {
+                self.auto_added_incoming_peers.remove(peer_id);
                 let source_id = format!("{peer_id}-mic");
                 for track in &mut ui.mixer_tracks {
                     if track.kind == AudioSourceKind::PhoneMicrophone
@@ -210,11 +258,25 @@ impl AudioBridge {
             }
             changed = true;
         }
+        self.input_disable_grace
+            .retain(|_, deadline| now < *deadline);
 
         let mut active_peers: Vec<String> = self.incoming_peer_last_seen.keys().cloned().collect();
         active_peers.sort();
         if ui.incoming_audio_peers != active_peers {
             ui.incoming_audio_peers = active_peers;
+            changed = true;
+        }
+
+        self.outbound_peer_last_seen.retain(|peer_id, last_seen| {
+            self.sending_targets.contains_key(peer_id)
+                && now.saturating_duration_since(*last_seen) < OUTBOUND_LIVENESS_TIMEOUT
+        });
+        let mut active_outbound: Vec<String> =
+            self.outbound_peer_last_seen.keys().cloned().collect();
+        active_outbound.sort();
+        if ui.connected_outbound_audio_peers != active_outbound {
+            ui.connected_outbound_audio_peers = active_outbound;
             changed = true;
         }
 
@@ -226,6 +288,7 @@ impl AudioBridge {
         if let Some(last) = self.last_telemetry_at
             && now.saturating_duration_since(last) >= TELEMETRY_STALE_TIMEOUT
             && self.incoming_peer_last_seen.is_empty()
+            && self.outbound_peer_last_seen.is_empty()
         {
             self.last_telemetry_at = None;
             ui.live_latency_ms = None;

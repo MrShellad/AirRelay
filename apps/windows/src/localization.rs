@@ -301,6 +301,59 @@ impl Language {
         }
     }
 
+    pub(crate) fn format_on_air_badge(
+        self,
+        status: crate::view_model::LocalOnAirStatus,
+    ) -> Option<String> {
+        if !status.is_active() {
+            return None;
+        }
+        if status.is_on_air() {
+            let mut parts: Vec<&'static str> = Vec::with_capacity(3);
+            match self {
+                Language::SimplifiedChinese => {
+                    if status.mixing {
+                        parts.push("混音");
+                    }
+                    if status.streaming {
+                        parts.push("推流");
+                    }
+                    if status.video {
+                        parts.push("视频");
+                    }
+                    return Some(format!("ON AIR · {}中", parts.join("+")));
+                }
+                Language::English => {
+                    if status.mixing {
+                        parts.push("Mixing");
+                    }
+                    if status.streaming {
+                        parts.push("Streaming");
+                    }
+                    if status.video {
+                        parts.push("Video");
+                    }
+                    return Some(format!("ON AIR · {}", parts.join(" + ")));
+                }
+            }
+        }
+        if status.is_preview() {
+            return Some(
+                match (self, status.local_preview, status.remote_preview) {
+                    (Language::SimplifiedChinese, true, true) => "PREVIEW · 本地+远端预览中",
+                    (Language::SimplifiedChinese, true, false) => "PREVIEW · 监听预览中",
+                    (Language::SimplifiedChinese, false, true) => "PREVIEW · 远端预览中",
+                    (Language::English, true, true) => "PREVIEW · Local + Remote preview",
+                    (Language::English, true, false) => "PREVIEW · Monitoring preview",
+                    (Language::English, false, true) => "PREVIEW · Remote preview",
+                    _ => return None,
+                }
+                .to_string(),
+            );
+        }
+        None
+    }
+
     pub(crate) const fn text(self, message: Message) -> &'static str {
         let (zh, en) = match message {
             Message::Settings => ("本机设置", "Settings"),
@@ -496,8 +549,6 @@ impl Language {
             Message::ThemeDark => ("深邃暗黑", "Obsidian Dark"),
             Message::ThemeMidnight => ("午夜深蓝", "Midnight Slate"),
             Message::ThemeLight => ("纯净浅色", "Studio Light"),
-            Message::TallyOn => ("ON AIR · 远端混音中", "ON AIR · Remote mixing"),
-            Message::TallyPreview => ("PREVIEW · 远端预览中", "PREVIEW · Remote preview"),
             Message::AddConnectDevices => ("添加与连接设备", "Add and connect devices"),
             Message::Scanning => ("扫描中", "Scanning"),
             Message::DiscoverScanManual => ("发现 / 扫码 / 手动", "Discover / Scan / Manual"),
@@ -515,11 +566,10 @@ impl Language {
             Message::RestoreWindow => ("还原窗口", "Restore window"),
             Message::MaximizeWindow => ("最大化窗口", "Maximize window"),
             Message::CloseWindow => ("关闭窗口", "Close window"),
-            Message::MixBus => ("混音总线:", "Mix bus:"),
-            Message::ActiveTracks => ("轨活跃", "tracks active"),
-            Message::EndToEndLatency => ("端到端延迟:", "End-to-end latency:"),
-            Message::LiveBitrateColon => ("实时码率:", "Bitrate:"),
-            Message::PacketLossColon => ("丢包率:", "Packet loss:"),
+            Message::MixBus => ("混音", "Mix"),
+            Message::EndToEndLatency => ("延迟", "Latency"),
+            Message::LiveBitrateColon => ("码率", "Bitrate"),
+            Message::PacketLossColon => ("丢包", "Loss"),
             Message::Diagnostics => ("诊断", "Diagnostics"),
             Message::DiagnosticsDialog => {
                 ("网络与音频实时诊断", "Live network and audio diagnostics")
@@ -1125,8 +1175,6 @@ pub(crate) enum Message {
     ThemeDark,
     ThemeMidnight,
     ThemeLight,
-    TallyOn,
-    TallyPreview,
     AddConnectDevices,
     Scanning,
     DiscoverScanManual,
@@ -1145,7 +1193,6 @@ pub(crate) enum Message {
     MaximizeWindow,
     CloseWindow,
     MixBus,
-    ActiveTracks,
     EndToEndLatency,
     LiveBitrateColon,
     PacketLossColon,

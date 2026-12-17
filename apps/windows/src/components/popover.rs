@@ -4,11 +4,12 @@
 //! positioning with optional title header and close button.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Deferred, FontWeight, IntoElement, MouseButton, Role,
-    SharedString, Window, deferred, div, prelude::*,
+    AnyElement, App, ClickEvent, Deferred, FontWeight, IntoElement, MouseButton, Role, SharedString,
+    Window, div, prelude::*,
 };
 
 use crate::{
+    components::overlay::{at_priority, POPOVER_PRIORITY},
     icons::{self, Icon},
     localization::{Language, Message},
     theme::{Theme, radius, sp as px, typography},
@@ -157,6 +158,6 @@ impl Popover {
             panel = panel.child(content);
         }
 
-        deferred(panel).with_priority(1)
+        at_priority(panel, POPOVER_PRIORITY)
     }
 }

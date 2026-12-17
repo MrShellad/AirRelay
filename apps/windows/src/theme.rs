@@ -461,7 +461,7 @@ pub mod typography {
 }
 
 pub mod layout {
-    pub const TOOLBAR_HEIGHT: f32 = 48.0;
+    pub const TOOLBAR_HEIGHT: f32 = 38.0;
     pub const STATUS_HEIGHT: f32 = 34.0;
     pub const SIDEBAR_MIN_WIDTH: f32 = 296.0;
     pub const SIDEBAR_WIDTH: f32 = 312.0;
@@ -473,7 +473,7 @@ pub mod layout {
     pub const WINDOW_MIN_HEIGHT: f32 = 640.0;
     pub const WINDOW_DEFAULT_WIDTH: f32 = 1440.0;
     pub const WINDOW_DEFAULT_HEIGHT: f32 = 860.0;
-    pub const ICON_BUTTON_SIZE: f32 = 32.0;
+    pub const TITLEBAR_BUTTON_SIZE: f32 = 26.0;
 
     pub const BREAKPOINT_COMPACT: f32 = 1240.0;
     pub const BREAKPOINT_WIDE: f32 = 1580.0;

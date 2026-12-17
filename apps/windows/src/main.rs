@@ -24,7 +24,10 @@ use std::{
 };
 
 use audio_bridge::AudioBridge;
-use components::resizable::{ResizableHandle, ResizableOrientation, ResizableState};
+use components::{
+    overlay::{at_priority, MODAL_PRIORITY, POPOVER_PRIORITY},
+    resizable::{ResizableHandle, ResizableOrientation, ResizableState},
+};
 use device_sidebar::DeviceCardView;
 use discovery_bridge::DiscoveryBridge;
 use gpui::{
@@ -1400,33 +1403,57 @@ impl Render for DesktopView {
                         )
                     })
                     .when_some(self.ui.device_context_menu.clone(), |view, menu| {
-                        view.child(self.render_device_context_menu(&menu, theme, cx))
+                        view.child(at_priority(
+                            self.render_device_context_menu(&menu, theme, cx),
+                            POPOVER_PRIORITY,
+                        ))
                     })
                     .when_some(
                         self.ui.active_device_properties_id.clone(),
                         |view, dev_id| {
-                            view.child(self.render_device_properties_modal(&dev_id, theme, cx))
+                            view.child(at_priority(
+                                self.render_device_properties_modal(&dev_id, theme, cx),
+                                MODAL_PRIORITY,
+                            ))
                         },
                     )
                     .when_some(self.ui.pending_remove_device.clone(), |view, pending| {
-                        view.child(self.render_remove_device_modal(&pending, theme, cx))
+                        view.child(at_priority(
+                            self.render_remove_device_modal(&pending, theme, cx),
+                            MODAL_PRIORITY,
+                        ))
                     })
                     .when_some(self.ui.pending_rename_device.clone(), |view, pending| {
-                        view.child(self.render_rename_device_modal(&pending, theme, cx))
+                        view.child(at_priority(
+                            self.render_rename_device_modal(&pending, theme, cx),
+                            MODAL_PRIORITY,
+                        ))
                     })
                     .when_some(self.ui.active_pairing.clone(), |view, active_pairing| {
-                        view.child(self.render_pairing_modal(&active_pairing, theme, cx))
+                        view.child(at_priority(
+                            self.render_pairing_modal(&active_pairing, theme, cx),
+                            MODAL_PRIORITY,
+                        ))
                     })
                     .when(self.ui.show_vbcable_guide_modal, |view| {
-                        view.child(self.render_vbcable_guide_modal(theme, cx))
+                        view.child(at_priority(
+                            self.render_vbcable_guide_modal(theme, cx),
+                            MODAL_PRIORITY,
+                        ))
                     })
                     .when(self.ui.show_settings_modal, |view| {
-                        view.child(self.render_settings_modal(theme, cx))
+                        view.child(at_priority(
+                            self.render_settings_modal(theme, cx),
+                            MODAL_PRIORITY,
+                        ))
                     }),
             )
             .child(self.render_status_bar(theme, cx))
             .when(self.ui.show_diagnostics_popover, |root| {
-                root.child(self.render_diagnostics_popover(theme, cx))
+                root.child(at_priority(
+                    self.render_diagnostics_popover(theme, cx),
+                    POPOVER_PRIORITY,
+                ))
             })
     }
 }

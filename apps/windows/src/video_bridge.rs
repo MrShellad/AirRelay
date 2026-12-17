@@ -2,7 +2,14 @@
 //! (H.264 Annex-B LAN UDP `b"AV"`, `service_port + 2000`) into GPUI `RenderImage` frames
 //! and `MediaUiState` real-time video telemetry.
 
-use std::sync::Arc;
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
 
 use gpui::{RenderImage, Window};
 use image::{Frame, RgbaImage};
@@ -20,13 +27,34 @@ use crate::view_model::MediaUiState;
 /// Application-layer controller for receiving, transforming, presenting, and publishing
 /// mobile video streams into the Windows 11 virtual camera (`MFCreateVirtualCamera`).
 pub struct VideoBridge {
-    receiver: Option<UdpVideoReceiver>,
-    vcam_sink: WindowsVirtualCameraSink,
+    receiver: Option<Arc<UdpVideoReceiver>>,
+    vcam_sink: Arc<Mutex<WindowsVirtualCameraSink>>,
+    pipeline_settings: Arc<Mutex<VideoPipelineSettings>>,
+    latest_preview: Arc<Mutex<Option<ProcessedVideoFrame>>>,
+    worker_stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
     last_vcam_enabled: bool,
     service_port: u16,
     listen_port: u16,
     current_image: Option<Arc<RenderImage>>,
     stale_images: Vec<Arc<RenderImage>>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct VideoPipelineSettings {
+    vcam_enabled: bool,
+    show_preview: bool,
+    rotation_deg: u16,
+    flip_h: bool,
+    flip_v: bool,
+    brightness: u16,
+    contrast: u16,
+}
+
+struct ProcessedVideoFrame {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
 }
 
 impl VideoBridge {
@@ -43,34 +71,52 @@ impl VideoBridge {
             .as_ref()
             .map(|r| r.local_addr().port())
             .unwrap_or_else(|| video_port_for(service_port));
-        Self {
+        let mut bridge = Self {
             receiver,
-            vcam_sink: WindowsVirtualCameraSink::new(true),
+            vcam_sink: Arc::new(Mutex::new(WindowsVirtualCameraSink::new(true))),
+            pipeline_settings: Arc::new(Mutex::new(VideoPipelineSettings {
+                vcam_enabled: true,
+                brightness: 100,
+                contrast: 100,
+                ..VideoPipelineSettings::default()
+            })),
+            latest_preview: Arc::new(Mutex::new(None)),
+            worker_stop: Arc::new(AtomicBool::new(false)),
+            worker: None,
             last_vcam_enabled: true,
             service_port,
             listen_port,
             current_image: None,
             stale_images: Vec::new(),
-        }
+        };
+        bridge.start_worker();
+        bridge
     }
 
     /// Updates virtual camera forwarding enablement (`MFCreateVirtualCamera` Start/Stop).
     pub fn set_vcam_enabled(&mut self, enabled: bool) {
         self.last_vcam_enabled = enabled;
-        self.vcam_sink.set_enabled(enabled);
+        if let Ok(mut sink) = self.vcam_sink.lock() {
+            sink.set_enabled(enabled);
+        }
+        if let Ok(mut settings) = self.pipeline_settings.lock() {
+            settings.vcam_enabled = enabled;
+        }
     }
 
     /// Re-probes `AirRelayVirtualCam.dll` COM registration on the host.
     #[allow(dead_code)]
     pub fn reprobe_vcam(&mut self) {
-        self.vcam_sink.reprobe();
+        if let Ok(mut sink) = self.vcam_sink.lock() {
+            sink.reprobe();
+        }
     }
 
     fn spawn_receiver(
         service_port: u16,
         peers: Vec<String>,
         adapter_pref: &str,
-    ) -> Option<UdpVideoReceiver> {
+    ) -> Option<Arc<UdpVideoReceiver>> {
         let decoder: Option<Box<dyn VideoDecoder>> =
             match MfH264Decoder::new_with_adapter(adapter_pref) {
                 Ok(mf) => Some(Box::new(mf)),
@@ -78,11 +124,83 @@ impl VideoBridge {
                     .ok()
                     .map(|sw| Box::new(sw) as Box<dyn VideoDecoder>),
             };
-        decoder.and_then(|dec| UdpVideoReceiver::start_with_decoder(service_port, peers, dec).ok())
+        decoder.and_then(|dec| {
+            UdpVideoReceiver::start_with_decoder(service_port, peers, dec)
+                .ok()
+                .map(Arc::new)
+        })
+    }
+
+    fn start_worker(&mut self) {
+        let Some(receiver) = self.receiver.as_ref().cloned() else {
+            return;
+        };
+        self.worker_stop.store(false, Ordering::Release);
+        let stop = Arc::clone(&self.worker_stop);
+        let settings = Arc::clone(&self.pipeline_settings);
+        let preview = Arc::clone(&self.latest_preview);
+        let sink = Arc::clone(&self.vcam_sink);
+        self.worker = thread::Builder::new()
+            .name("airrelay-video-output".into())
+            .spawn(move || {
+                while !stop.load(Ordering::Acquire) {
+                    if let Some(frame) = receiver.take_latest_frame() {
+                        let config = settings.lock().map(|guard| *guard).unwrap_or_default();
+                        if !config.vcam_enabled && !config.show_preview {
+                            continue;
+                        }
+                        let capture_timestamp_us = frame.capture_timestamp_us;
+                        if let Some((width, height, pixels)) = transform_bgra_frame(
+                            frame,
+                            config.rotation_deg,
+                            config.flip_h,
+                            config.flip_v,
+                            config.brightness,
+                            config.contrast,
+                        ) {
+                            // The output worker owns effects and virtual-device delivery.
+                            // The UI only consumes the latest processed preview snapshot.
+                            if config.vcam_enabled
+                                && let Ok(sink) = sink.lock()
+                            {
+                                let _ = sink.publish_bgra_frame(
+                                    width,
+                                    height,
+                                    &pixels,
+                                    capture_timestamp_us,
+                                );
+                            }
+                            if config.show_preview
+                                && let Ok(mut slot) = preview.lock()
+                            {
+                                *slot = Some(ProcessedVideoFrame {
+                                    width,
+                                    height,
+                                    pixels,
+                                });
+                            }
+                        }
+                    } else {
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                }
+            })
+            .ok();
+    }
+
+    fn stop_worker(&mut self) {
+        self.worker_stop.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        if let Ok(mut preview) = self.latest_preview.lock() {
+            *preview = None;
+        }
     }
 
     /// Hot-restarts the video receiver with a newly selected GPU/software decoder adapter.
     pub fn restart_with_adapter(&mut self, adapter_pref: &str, paired_ids: &[String]) {
+        self.stop_worker();
         if let Some(prev) = self.receiver.take() {
             prev.stop();
         }
@@ -95,6 +213,7 @@ impl VideoBridge {
             .as_ref()
             .map(|r| r.local_addr().port())
             .unwrap_or_else(|| video_port_for(self.service_port));
+        self.start_worker();
     }
 
     pub fn listen_port(&self) -> u16 {
@@ -120,9 +239,8 @@ impl VideoBridge {
         }
     }
 
-    /// Polls decoded video frames and telemetry without blocking UI.
-    /// Always forwards decoded frames into the Windows virtual camera shared-memory IPC when
-    /// `ui.vcam_enabled` is true—even while the floating PiP preview overlay is hidden.
+    /// Polls telemetry and projects the output worker's latest preview without decoding on UI.
+    /// The output worker forwards frames to the virtual camera even when preview is hidden.
     /// Returns `true` when a new frame arrived or telemetry/status changed.
     pub fn poll_and_project(&mut self, ui: &mut MediaUiState) -> bool {
         ui.video_listen_port = self.listen_port;
@@ -130,12 +248,29 @@ impl VideoBridge {
 
         if self.last_vcam_enabled != ui.vcam_enabled {
             self.last_vcam_enabled = ui.vcam_enabled;
-            self.vcam_sink.set_enabled(ui.vcam_enabled);
+            if let Ok(mut sink) = self.vcam_sink.lock() {
+                sink.set_enabled(ui.vcam_enabled);
+            }
             changed = true;
         }
 
+        if let Ok(mut settings) = self.pipeline_settings.try_lock() {
+            *settings = VideoPipelineSettings {
+                vcam_enabled: ui.vcam_enabled,
+                show_preview: ui.show_video_stage,
+                rotation_deg: ui.rotation_deg,
+                flip_h: ui.flip_h,
+                flip_v: ui.flip_v,
+                brightness: ui.brightness,
+                contrast: ui.contrast,
+            };
+        }
+
         let Some(rx) = self.receiver.as_ref() else {
-            let status = self.vcam_sink.status();
+            let status = self.vcam_sink.try_lock().ok().map(|sink| sink.status());
+            let Some(status) = status else {
+                return changed;
+            };
             if ui.vcam_status != status {
                 ui.vcam_status = status;
                 changed = true;
@@ -150,12 +285,17 @@ impl VideoBridge {
         }
 
         if !next_telemetry.active {
-            self.vcam_sink.clear_to_standby();
+            if let Ok(sink) = self.vcam_sink.try_lock() {
+                sink.clear_to_standby();
+            }
             if let Some(prev) = self.current_image.take() {
                 self.stale_images.push(prev);
                 changed = true;
             }
-            let status = self.vcam_sink.status();
+            let status = self.vcam_sink.try_lock().ok().map(|sink| sink.status());
+            let Some(status) = status else {
+                return changed;
+            };
             if ui.vcam_status != status {
                 ui.vcam_status = status;
                 changed = true;
@@ -163,51 +303,36 @@ impl VideoBridge {
             return changed;
         }
 
-        if let Some(decoded) = rx.take_latest_frame() {
-            if let Some((w, h, pixels)) = transform_bgra_frame(
-                decoded,
-                ui.rotation_deg,
-                ui.flip_h,
-                ui.flip_v,
-                ui.brightness,
-                ui.contrast,
-            ) {
-                if ui.vcam_enabled {
-                    let _ = self.vcam_sink.publish_bgra_frame(
-                        w,
-                        h,
-                        &pixels,
-                        next_telemetry.frames_received,
-                    );
-                } else {
-                    self.vcam_sink.clear_to_standby();
-                }
-
-                // Only build and upload a GPU RenderImage when the floating preview overlay is open.
-                if ui.show_video_stage {
-                    if let Some(rgba_buf) = RgbaImage::from_raw(w, h, pixels) {
-                        let render_img = Arc::new(RenderImage::new(SmallVec::from_elem(
-                            Frame::new(rgba_buf),
-                            1,
-                        )));
-                        if let Some(prev) = self.current_image.replace(render_img) {
-                            self.stale_images.push(prev);
-                        }
-                        changed = true;
-                    }
-                } else if let Some(prev) = self.current_image.take() {
+        if ui.show_video_stage {
+            if let Some(processed) = self
+                .latest_preview
+                .lock()
+                .ok()
+                .and_then(|mut slot| slot.take())
+                && let Some(rgba_buf) =
+                    RgbaImage::from_raw(processed.width, processed.height, processed.pixels)
+            {
+                let render_img = Arc::new(RenderImage::new(SmallVec::from_elem(
+                    Frame::new(rgba_buf),
+                    1,
+                )));
+                if let Some(prev) = self.current_image.replace(render_img) {
                     self.stale_images.push(prev);
-                    changed = true;
                 }
+                changed = true;
             }
-        } else if !ui.show_video_stage
-            && let Some(prev) = self.current_image.take()
-        {
+        } else if let Some(prev) = self.current_image.take() {
             self.stale_images.push(prev);
             changed = true;
+            if let Ok(mut preview) = self.latest_preview.try_lock() {
+                *preview = None;
+            }
         }
 
-        let status = self.vcam_sink.status();
+        let status = self.vcam_sink.try_lock().ok().map(|sink| sink.status());
+        let Some(status) = status else {
+            return changed;
+        };
         if ui.vcam_status != status {
             ui.vcam_status = status;
             changed = true;
@@ -219,6 +344,7 @@ impl VideoBridge {
 
 impl Drop for VideoBridge {
     fn drop(&mut self) {
+        self.stop_worker();
         if let Some(rx) = self.receiver.as_ref() {
             rx.stop();
         }

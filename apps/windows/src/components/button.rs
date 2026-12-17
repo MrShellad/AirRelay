@@ -30,6 +30,7 @@ pub enum ButtonSize {
     Sm,
     Md,
     Icon,
+    IconSm,
 }
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -161,6 +162,7 @@ impl Button {
             ButtonSize::Sm => (28.0, 10.0, typography::XXS, 13.0, radius::LG),
             ButtonSize::Md => (34.0, 12.0, typography::XS, 14.0, radius::LG),
             ButtonSize::Icon => (32.0, 0.0, typography::XS, 15.0, radius::LG),
+            ButtonSize::IconSm => (26.0, 0.0, typography::XXS, 13.5, radius::MD),
         };
 
         let display_icon = if self.loading {
@@ -185,7 +187,7 @@ impl Button {
             .justify_center()
             .gap(px(6.0));
 
-        if self.size == ButtonSize::Icon {
+        if matches!(self.size, ButtonSize::Icon | ButtonSize::IconSm) {
             el = el.w(px(height));
         } else {
             el = el.px(px(px_pad));

@@ -2,6 +2,123 @@ import CoreFoundation
 import Foundation
 import Network
 
+/// Lock-light pre-allocated ring buffer for mixing ReplayKit `.audioApp` system audio
+/// into the real-time `RemoteIO` microphone callback without heap allocation or blocking.
+final class SystemAudioMixBuffer {
+    private static let capacitySamples = 480 * 12 // 60 ms stereo @ 48 kHz
+    private let lock = NSLock()
+    private var ring = [Float](repeating: 0, count: capacitySamples)
+    private var readIndex = 0
+    private var writeIndex = 0
+    private var count = 0
+    private var mixedModeEnabled = false
+    private var rtScratch = [Float](repeating: 0, count: 4_096)
+
+    func setMixedMode(_ enabled: Bool) {
+        lock.lock()
+        mixedModeEnabled = enabled
+        if !enabled {
+            readIndex = 0
+            writeIndex = 0
+            count = 0
+        }
+        lock.unlock()
+    }
+
+    func clear() {
+        lock.lock()
+        readIndex = 0
+        writeIndex = 0
+        count = 0
+        lock.unlock()
+    }
+
+    /// Called on `LocalBroadcastBridge`'s background UDP queue when `.audioApp` PCM arrives.
+    /// In mixed mode, enqueues into the ring buffer for lock-free mixing on the mic render thread;
+    /// in system-audio-only mode, forwards directly to `directDeliver`.
+    func routeSystemAudio(
+        samples: UnsafePointer<Float>,
+        sampleCount: Int,
+        directDeliver: (UnsafePointer<Float>, Int) -> Void
+    ) {
+        guard sampleCount > 0 else { return }
+        lock.lock()
+        let isMixed = mixedModeEnabled
+        if isMixed {
+            let cap = Self.capacitySamples
+            if sampleCount >= cap {
+                let startOffset = sampleCount - cap
+                for i in 0..<cap {
+                    ring[i] = samples[startOffset + i]
+                }
+                readIndex = 0
+                writeIndex = 0
+                count = cap
+            } else {
+                let overflow = (count + sampleCount) - cap
+                if overflow > 0 {
+                    let drop = (overflow + 1) & ~1
+                    readIndex = (readIndex + min(drop, count)) % cap
+                    count = max(0, count - min(drop, count))
+                }
+                for i in 0..<sampleCount {
+                    ring[writeIndex] = samples[i]
+                    writeIndex = (writeIndex + 1) % cap
+                }
+                count += sampleCount
+            }
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+        directDeliver(samples, sampleCount)
+    }
+
+    /// Called on the real-time `RemoteIO` capture thread. Never blocks and never allocates.
+    func mixWithMicIfNeeded(
+        micSamples: UnsafePointer<Float>,
+        sampleCount: Int,
+        deliver: (UnsafePointer<Float>, Int) -> Void
+    ) {
+        guard sampleCount > 0, sampleCount <= rtScratch.count else {
+            deliver(micSamples, sampleCount)
+            return
+        }
+        guard lock.try() else {
+            deliver(micSamples, sampleCount)
+            return
+        }
+        if !mixedModeEnabled || count == 0 {
+            lock.unlock()
+            deliver(micSamples, sampleCount)
+            return
+        }
+
+        let cap = Self.capacitySamples
+        let available = min(sampleCount, count)
+        for i in 0..<available {
+            let sys = ring[readIndex]
+            readIndex = (readIndex + 1) % cap
+            let summed = micSamples[i] + sys
+            rtScratch[i] = max(-1.0, min(1.0, summed))
+        }
+        count -= available
+        lock.unlock()
+
+        if available < sampleCount {
+            for i in available..<sampleCount {
+                rtScratch[i] = micSamples[i]
+            }
+        }
+
+        rtScratch.withUnsafeBufferPointer { buf in
+            if let base = buf.baseAddress {
+                deliver(base, sampleCount)
+            }
+        }
+    }
+}
+
 /// Localhost UDP IPC bridge receiving pre-encoded H.264 screen frames (`b"BV"`),
 /// 48 kHz stereo `.audioApp` PCM packets (`b"BA"`), and heartbeats (`b"BH"`) from the
 /// `AirRelayBroadcast` ReplayKit Extension.

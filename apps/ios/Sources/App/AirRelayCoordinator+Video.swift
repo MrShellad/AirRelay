@@ -180,7 +180,9 @@ extension AirRelayCoordinator {
 
         switch videoSourceMode {
         case .camera:
-            broadcastBridge.stop(stopRemoteBroadcast: true)
+            if !needsReplayKitBroadcast {
+                broadcastBridge.stop(stopRemoteBroadcast: true)
+            }
             Task {
                 let granted = await ensureCameraPermission()
                 guard isSessionActive && !isPausedByInterruption && videoEnabled && videoSourceMode == .camera else {
@@ -243,40 +245,30 @@ extension AirRelayCoordinator {
             }
             let vPort = VideoUdpSender.videoPort(forServicePort: servicePort)
             appendLog("已弹出系统录屏权限并启动录屏中继 → \(host):\(vPort)")
-
-        case .systemAudioOnly:
-            cameraCapture.setStreamingFrames(false)
-            if !isVideoTabVisible {
-                cameraCapture.stopPreview()
-            }
-            videoEncoder.stop()
-            videoSender.stop()
-            broadcastBridge.start()
-            isVideoStreaming = true
-            syncOutboundAudioTransportIfNeeded(targetId: deviceId)
-            syncBroadcastAudioForwardingFlag()
-            if let bridge, !audioPlayback.isRunning {
-                syncPlaybackEngineAsync(wantEnabled: true, bridge: bridge)
-            }
-            if !isBroadcastReceiving {
-                triggerSystemBroadcastSheet()
-            }
-            appendLog("已弹出系统录屏权限以仅采集系统声音（已跳过视频编码并启动后台保活）")
         }
     }
 
     func stopVideoChannelOnly() {
-        let shouldStopBroadcast = isVideoStreaming || isBroadcastReceiving
+        let keepBroadcastForSystemAudio = isSessionActive
+            && !isPausedByInterruption
+            && micEnabled
+            && audioCaptureMode.usesSystemAudio
+        let shouldStopBroadcast = !keepBroadcastForSystemAudio && (isVideoStreaming || isBroadcastReceiving)
         isVideoStreaming = false
-        broadcastBridge.setCaptureModes(
-            forwardVideo: false,
-            forwardSystemAudio: false,
-            audioOnlyExtension: false
-        )
         cameraCapture.setStreamingFrames(false)
         videoEncoder.stop()
         videoSender.stop()
-        broadcastBridge.stop(stopRemoteBroadcast: shouldStopBroadcast)
+        if shouldStopBroadcast {
+            broadcastBridge.setCaptureModes(
+                forwardVideo: false,
+                forwardSystemAudio: false,
+                audioOnlyExtension: false
+            )
+            broadcastBridge.stop(stopRemoteBroadcast: true)
+            isBroadcastReceiving = false
+        } else {
+            syncBroadcastAudioForwardingFlag()
+        }
         if !isVideoTabVisible {
             cameraCapture.stopPreview()
         }
@@ -285,7 +277,6 @@ extension AirRelayCoordinator {
             syncPlaybackEngineAsync(wantEnabled: false, bridge: bridge)
         }
         videoTelemetry = .idle
-        isBroadcastReceiving = false
     }
 
     private static func parseHostAndPort(_ address: String) -> (String, UInt16)? {

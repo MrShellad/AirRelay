@@ -1,7 +1,10 @@
 import SwiftUI
 
-/// Tab 1: Stream ("串流") — target summary, wireless mic (with hardware input selector),
-/// PC-to-iPhone receive playback card, and master stream switch.
+/// Tab 1: Stream ("串流") — unified Apple HIG layout:
+/// 1. Hero status & target card (device summary, status pill, and master Start/Stop button)
+/// 2. Audio Capture card ("音频采集": Microphone | System Audio | Mixed)
+/// 3. Video Stream card ("视频流": Camera | Screen Broadcast with preview thumbnail)
+/// 4. Speaker card ("扬声器": PC audio receive output & volume)
 struct StreamTabView: View {
     @ObservedObject var coordinator: AirRelayCoordinator
     @State private var showRemoteRoutingSheet = false
@@ -10,7 +13,7 @@ struct StreamTabView: View {
         let streaming = coordinator.snapshot?.streaming ?? .empty
         let receiving = coordinator.snapshot?.receiving ?? .empty
 
-        VStack(spacing: 16) {
+        VStack(spacing: 14) {
             if coordinator.isPausedByInterruption {
                 interruptionBanner
             }
@@ -20,47 +23,43 @@ struct StreamTabView: View {
             if coordinator.isSessionCurrentlyIdle {
                 idleStandbyStrip
             }
-            targetSummaryCard
-            microphoneCard(streaming: streaming)
-            videoCaptureCard
-            pcAudioReceiveCard(receiving: receiving)
+            heroStatusCard(streaming: streaming, receiving: receiving)
+            audioCaptureCard(streaming: streaming)
+            videoStreamCard
+            speakerCard(receiving: receiving)
         }
         .sheet(isPresented: $showRemoteRoutingSheet) {
             RemoteRoutingSheetView(coordinator: coordinator)
         }
     }
 
+    // MARK: - Banners
+
     private func powerSavingBanner(message: String) -> some View {
         HIGCard(padding: 14) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .top, spacing: 10) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.green.opacity(0.18))
-                        Image(systemName: "leaf.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.green)
-                    }
-                    .frame(width: 28, height: 28)
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "leaf.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.green)
+                    .padding(.top, 2)
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("已进入省电状态")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.green)
-                        Text(message)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineSpacing(3)
-                    }
-
-                    Spacer()
-
-                    Button("忽略") {
-                        coordinator.dismissPowerSavingNotice()
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("已进入省电状态")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.green)
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineSpacing(3)
                 }
+
+                Spacer()
+
+                Button("忽略") {
+                    coordinator.dismissPowerSavingNotice()
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
             }
         }
     }
@@ -70,7 +69,7 @@ struct StreamTabView: View {
             HStack(spacing: 10) {
                 Image(systemName: "moon.zzz.fill")
                     .font(.subheadline)
-                    .foregroundStyle(.cyan)
+                    .foregroundStyle(Color.accentColor)
                 Text("串流待命中")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
@@ -79,8 +78,8 @@ struct StreamTabView: View {
                 if let countdown = coordinator.formattedIdleCountdown {
                     HIGBadgePill(
                         text: localizedUIFormat("%@ 后省电", countdown),
-                        foreground: .cyan,
-                        background: Color.cyan.opacity(0.15)
+                        foreground: Color.accentColor,
+                        background: Color.accentColor.opacity(0.14)
                     )
                 }
             }
@@ -89,15 +88,10 @@ struct StreamTabView: View {
 
     private var interruptionBanner: some View {
         HIGCard(padding: 14) {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.orange.opacity(0.18))
-                    Image(systemName: "phone.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.orange)
-                }
-                .frame(width: 28, height: 28)
+            HStack(spacing: 10) {
+                Image(systemName: "phone.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.orange)
 
                 Text(
                     coordinator.autoResumeAfterInterruption
@@ -112,107 +106,213 @@ struct StreamTabView: View {
         }
     }
 
-    private var targetSummaryCard: some View {
+    // MARK: - 1. Hero Status & Target Card
+
+    private func heroStatusCard(
+        streaming: IosStreamingStatus,
+        receiving: IosReceivingStatus
+    ) -> some View {
         let sendTargets = coordinator.sendTargetDevices
         let receiveSources = coordinator.receiveSourceDevices
         let hasAnyRoute = !sendTargets.isEmpty || !receiveSources.isEmpty
 
-        return Button {
-            showRemoteRoutingSheet = true
-        } label: {
-            HIGCard(padding: 16) {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 10) {
-                        DeviceKindIconView(
-                            kind: coordinator.selectedTargetDevice?.resolvedDeviceKind ?? .unknown,
-                            boxSize: 24,
-                            iconSize: 13,
-                            cornerRadius: 7,
-                            foreground: Color.accentColor,
-                            background: Color.accentColor.opacity(0.16)
-                        )
-
-                        Text("输入轨与输出轨")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-
-                        Spacer()
-
-                        HStack(spacing: 4) {
-                            Text(hasAnyRoute ? "选择" : "去选择")
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 10, weight: .bold))
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color(.tertiarySystemFill), in: Capsule())
-                    }
-
-                    if let target = coordinator.selectedTargetDevice, hasAnyRoute {
-                        let targetName = coordinator.displayName(for: target)
-                        HStack(spacing: 8) {
-                            Circle()
-                                .fill(target.online ? Color.green : Color.secondary.opacity(0.5))
-                                .frame(width: 7, height: 7)
-                            Text(
-                                coordinator.enabledRemoteServices.count > 1
-                                    ? localizedUIFormat("%@ 等 %d 台", targetName, coordinator.enabledRemoteServices.count)
-                                    : "\(targetName) · \(target.address)"
+        return HIGCard(padding: 16) {
+            VStack(spacing: 14) {
+                HStack(alignment: .top, spacing: 12) {
+                    Button {
+                        showRemoteRoutingSheet = true
+                    } label: {
+                        HStack(alignment: .center, spacing: 12) {
+                            DeviceKindIconView(
+                                kind: coordinator.selectedTargetDevice?.resolvedDeviceKind ?? .unknown,
+                                boxSize: 40,
+                                iconSize: 20,
+                                cornerRadius: 10,
+                                foreground: .primary,
+                                background: Color(.tertiarySystemFill)
                             )
-                            .font(.subheadline.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
+
+                            VStack(alignment: .leading, spacing: 5) {
+                                if let target = coordinator.selectedTargetDevice, hasAnyRoute {
+                                    let targetName = coordinator.displayName(for: target)
+                                    Text(
+                                        coordinator.enabledRemoteServices.count > 1
+                                            ? localizedUIFormat("%@ 等 %d 台", targetName, coordinator.enabledRemoteServices.count)
+                                            : targetName
+                                    )
+                                    .font(.headline)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+
+                                    HStack(spacing: 6) {
+                                        Text(heroAddressSubtitle(target: target))
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+
+                                        if !sendTargets.isEmpty {
+                                            routingTag(localizedUIFormat("输入 %d", sendTargets.count))
+                                        }
+                                        if !receiveSources.isEmpty {
+                                            routingTag(localizedUIFormat("输出 %d", receiveSources.count))
+                                        }
+                                    }
+                                } else {
+                                    Text("未选择目标设备")
+                                        .font(.headline)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Text("点击选择输入或输出设备")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
 
                             Spacer(minLength: 4)
-
-                            if !sendTargets.isEmpty {
-                                HIGBadgePill(
-                                    text: localizedUIFormat("输入 %d", sendTargets.count),
-                                    foreground: Color.accentColor,
-                                    background: Color.accentColor.opacity(0.15)
-                                )
-                            }
-                            if !receiveSources.isEmpty {
-                                HIGBadgePill(
-                                    text: localizedUIFormat("输出 %d", receiveSources.count),
-                                    foreground: Color.cyan,
-                                    background: Color.cyan.opacity(0.15)
-                                )
-                            }
                         }
-                        .padding(.leading, 34)
-                    } else {
-                        Text("点击选择作为输入轨或输出轨的已配对设备")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineSpacing(3)
-                            .padding(.leading, 34)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        coordinator.showDiagnosticsSheet = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(heroStatusDotColor(streaming: streaming, receiving: receiving))
+                                .frame(width: 7, height: 7)
+                            Text(heroStatusText(streaming: streaming, receiving: receiving))
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color(.tertiarySystemFill), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
+
+                Button {
+                    coordinator.toggleMainStreaming()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: coordinator.isSessionActive ? "stop.fill" : "play.fill")
+                            .font(.subheadline.weight(.bold))
+                        Text(coordinator.isSessionActive ? "停止串流" : "开始串流")
+                            .font(.body.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(
+                        coordinator.isSessionActive ? Color.red : Color.accentColor,
+                        in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    )
+                }
+                .buttonStyle(.plain)
             }
         }
-        .buttonStyle(.plain)
     }
 
-    private func microphoneCard(streaming: IosStreamingStatus) -> some View {
-        HIGCard {
-            VStack(alignment: .leading, spacing: 16) {
+    private func heroAddressSubtitle(target: IosPairedDevice) -> String {
+        let hostOnly = target.address.split(separator: ":").first.map(String.init) ?? target.address
+        if coordinator.isSessionActive, let ms = coordinator.effectiveLatencyMs {
+            return "\(hostOnly) · \(ms) ms"
+        }
+        return hostOnly
+    }
+
+    private func routingTag(_ text: String) -> some View {
+        Text(text)
+            .font(.caption2.weight(.semibold).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Color(.tertiarySystemFill), in: Capsule())
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func heroStatusDotColor(
+        streaming: IosStreamingStatus,
+        receiving: IosReceivingStatus
+    ) -> Color {
+        guard coordinator.isSessionActive else {
+            return Color.secondary.opacity(0.65)
+        }
+        if coordinator.isPausedByInterruption {
+            return .orange
+        }
+        if streaming.active {
+            switch streaming.status {
+            case "connecting", "reconnecting":
+                return .orange
+            case "rejected_unpaired":
+                return .red
+            default:
+                return .green
+            }
+        }
+        if receiving.active || coordinator.videoTelemetry.active || coordinator.isBroadcastReceiving {
+            return .green
+        }
+        return .green
+    }
+
+    private func heroStatusText(
+        streaming: IosStreamingStatus,
+        receiving: IosReceivingStatus
+    ) -> String {
+        guard coordinator.isSessionActive else {
+            return localizedUIString("待机中")
+        }
+        if coordinator.isPausedByInterruption {
+            return localizedUIString("避让中")
+        }
+        if streaming.active {
+            switch streaming.status {
+            case "connecting": return localizedUIString("连接中")
+            case "reconnecting": return localizedUIString("重连中")
+            case "rejected_unpaired": return localizedUIString("未配对")
+            default: return localizedUIString("串流中")
+            }
+        }
+        if receiving.active || coordinator.videoTelemetry.active || coordinator.isBroadcastReceiving {
+            return localizedUIString("串流中")
+        }
+        return localizedUIString("待命中")
+    }
+
+    // MARK: - 2. Audio Capture Card ("音频采集": Mic | System Audio | Mixed)
+
+    private func audioCaptureCard(streaming: IosStreamingStatus) -> some View {
+        let mode = coordinator.audioCaptureMode
+        let isAudioActive = coordinator.isSessionActive && coordinator.micEnabled
+            && (streaming.active || (mode.usesSystemAudio && coordinator.isBroadcastReceiving))
+
+        return HIGCard(padding: 16) {
+            VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 10) {
-                    Image(systemName: coordinator.micEnabled ? "mic.fill" : "mic.slash")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(coordinator.micEnabled ? Color.accentColor : Color.secondary)
-                    Text("麦克风")
+                    Image(systemName: coordinator.micEnabled ? "mic.fill" : "mic.slash.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(coordinator.micEnabled ? Color.primary : Color.secondary)
+                        .frame(width: 22)
+
+                    Text("音频采集")
                         .font(.headline)
+
                     HIGBadgePill(
                         text: coordinator.selectedBitrate.isHiRes24Bit
                             ? "Hi-Res 24-bit"
                             : coordinator.selectedBitrate.shortLabel,
                         foreground: coordinator.selectedBitrate.isHiRes24Bit ? Color.orange : Color.accentColor,
-                        background: (coordinator.selectedBitrate.isHiRes24Bit ? Color.orange : Color.accentColor).opacity(0.15)
+                        background: (coordinator.selectedBitrate.isHiRes24Bit ? Color.orange : Color.accentColor).opacity(0.14)
                     )
+
                     Spacer()
+
                     Toggle("", isOn: Binding(
                         get: { coordinator.micEnabled },
                         set: { enabled in
@@ -226,81 +326,133 @@ struct StreamTabView: View {
                 }
 
                 if coordinator.micEnabled {
-                    VStack(alignment: .leading, spacing: 16) {
-                        // Hardware Microphone Input Selector (Built-in capsules / AirPods / USB-C mics)
-                        HStack(spacing: 10) {
-                            Image(systemName: "mic.badge.plus")
-                                .font(.subheadline)
-                                .foregroundStyle(Color.accentColor)
-                            Text("输入麦克风")
-                                .font(.subheadline.weight(.medium))
-                            Spacer()
+                    VStack(alignment: .leading, spacing: 14) {
+                        Picker("音频采集源", selection: Binding(
+                            get: { coordinator.audioCaptureMode },
+                            set: { newMode in
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    coordinator.updateAudioCaptureMode(newMode)
+                                }
+                            }
+                        )) {
+                            ForEach(AudioCaptureMode.allCases) { option in
+                                Text(localizedUIString(option.shortTitle)).tag(option)
+                            }
+                        }
+                        .pickerStyle(.segmented)
 
-                            Menu {
-                                if coordinator.availableInputDevices.isEmpty {
-                                    Text("未检测到可选麦克风")
-                                } else {
-                                    ForEach(coordinator.availableInputDevices) { option in
-                                        Button {
-                                            coordinator.selectInputDevice(option)
-                                        } label: {
-                                            Label(
-                                                option.name,
-                                                systemImage: coordinator.selectedInputDeviceId == option.id
-                                                    ? "checkmark"
-                                                    : option.symbolName
-                                            )
+                        if mode.usesMicrophone {
+                            HStack(spacing: 10) {
+                                Text("输入设备")
+                                    .font(.subheadline.weight(.medium))
+                                Spacer()
+
+                                Menu {
+                                    if coordinator.availableInputDevices.isEmpty {
+                                        Text("未检测到可选麦克风")
+                                    } else {
+                                        ForEach(coordinator.availableInputDevices) { option in
+                                            Button {
+                                                coordinator.selectInputDevice(option)
+                                            } label: {
+                                                Label(
+                                                    option.name,
+                                                    systemImage: coordinator.selectedInputDeviceId == option.id
+                                                        ? "checkmark"
+                                                        : option.symbolName
+                                                )
+                                            }
                                         }
                                     }
-                                }
-                                Divider()
-                                Button {
-                                    coordinator.refreshInputDevices()
+                                    Divider()
+                                    Button {
+                                        coordinator.refreshInputDevices()
+                                    } label: {
+                                        Label("刷新麦克风列表", systemImage: "arrow.clockwise")
+                                    }
                                 } label: {
-                                    Label("刷新麦克风列表", systemImage: "arrow.clockwise")
+                                    HStack(spacing: 4) {
+                                        Text(coordinator.selectedInputDeviceName)
+                                            .font(.caption.weight(.semibold))
+                                            .lineLimit(1)
+                                        Image(systemName: "chevron.up.chevron.down")
+                                            .font(.system(size: 10, weight: .semibold))
+                                    }
+                                    .foregroundStyle(.primary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(coordinator.selectedInputDeviceName)
-                                        .font(.caption.weight(.semibold))
-                                        .lineLimit(1)
-                                    Image(systemName: "chevron.up.chevron.down")
-                                        .font(.system(size: 10, weight: .semibold))
-                                }
-                                .foregroundStyle(Color.accentColor)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             }
                         }
 
-                        AudioLevelMeterView(
-                            history: coordinator.waveformHistory,
-                            levelL: streaming.levelL,
-                            levelR: streaming.levelR,
-                            isActive: coordinator.isSessionActive && streaming.active && coordinator.micEnabled
-                        )
+                        if mode.usesSystemAudio {
+                            HStack(spacing: 10) {
+                                Text(coordinator.isBroadcastReceiving ? "系统内录运行中 · 48kHz" : "系统内录（ReplayKit）")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(coordinator.isBroadcastReceiving ? Color.green : Color.secondary)
+                                    .lineLimit(1)
 
-                        VStack(spacing: 10) {
-                            HStack {
-                                Text("输入增益调节")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
                                 Spacer()
-                                Text("\(Int(coordinator.micGainPercent))% (\(coordinator.micGainDbText))")
-                                    .font(.caption.monospacedDigit().weight(.semibold))
-                                    .foregroundStyle(Color.accentColor)
-                            }
 
-                            Slider(
-                                value: Binding(
-                                    get: { coordinator.micGainPercent },
-                                    set: { coordinator.updateMicGainPercent($0) }
-                                ),
-                                in: 0...150,
-                                step: 5
+                                if coordinator.isSessionActive && !coordinator.isBroadcastReceiving {
+                                    Button("授权内录") {
+                                        coordinator.triggerSystemBroadcastSheet()
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Color.accentColor, in: Capsule())
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+
+                        // Compact dual-bar L/R level meter (minimal vertical footprint in standby)
+                        VStack(spacing: 6) {
+                            compactLevelRow(
+                                label: "L",
+                                level: isAudioActive ? streaming.levelL : 0,
+                                activeColor: .green
                             )
-                            .tint(Color.accentColor)
+                            compactLevelRow(
+                                label: "R",
+                                level: isAudioActive ? streaming.levelR : 0,
+                                activeColor: .green
+                            )
+                        }
+
+                        if mode.usesMicrophone {
+                            VStack(spacing: 6) {
+                                HStack {
+                                    Text("输入增益调节")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text("\(Int(coordinator.micGainPercent))% (\(coordinator.micGainDbText))")
+                                        .font(.caption.monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                }
+
+                                HStack(spacing: 10) {
+                                    Image(systemName: "mic.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .frame(width: 18)
+
+                                    Slider(
+                                        value: Binding(
+                                            get: { coordinator.micGainPercent },
+                                            set: { coordinator.updateMicGainPercent($0) }
+                                        ),
+                                        in: 0...150,
+                                        step: 5
+                                    )
+                                    .tint(Color.accentColor)
+                                    .padding(.vertical, 2)
+                                }
+                            }
                         }
                     }
                 }
@@ -308,25 +460,33 @@ struct StreamTabView: View {
         }
     }
 
-    private var videoCaptureCard: some View {
+    // MARK: - 3. Video Stream Card ("视频流": Camera | Screen Broadcast)
+
+    private var videoStreamCard: some View {
         let tel = coordinator.videoTelemetry
-        let isAudioOnly = coordinator.videoSourceMode == .systemAudioOnly
-        return HIGCard {
-            VStack(alignment: .leading, spacing: 16) {
+        let isLive = coordinator.videoEnabled && (tel.active || (coordinator.videoSourceMode == .screenBroadcast && coordinator.isBroadcastReceiving))
+
+        return HIGCard(padding: 16) {
+            VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 10) {
-                    Image(systemName: coordinator.videoEnabled ? coordinator.videoSourceMode.symbolName : "video.slash")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(coordinator.videoEnabled ? Color.accentColor : Color.secondary)
+                    Image(systemName: coordinator.videoEnabled ? "video.fill" : "video.slash.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(coordinator.videoEnabled ? Color.primary : Color.secondary)
+                        .frame(width: 22)
+
                     Text("视频流")
                         .font(.headline)
-                    if coordinator.videoEnabled && (tel.active || (isAudioOnly && coordinator.isBroadcastReceiving)) {
+
+                    if isLive {
                         HIGBadgePill(
-                            text: isAudioOnly ? "系统音" : (tel.fps > 0 ? "\(tel.fps) fps" : "H.264"),
+                            text: tel.fps > 0 ? "\(tel.fps) fps" : "H.264",
                             foreground: .green,
                             background: Color.green.opacity(0.15)
                         )
                     }
+
                     Spacer()
+
                     Toggle("", isOn: Binding(
                         get: { coordinator.videoEnabled },
                         set: { enabled in
@@ -339,67 +499,62 @@ struct StreamTabView: View {
                     .tint(.green)
                 }
 
+                Picker("采集源", selection: Binding(
+                    get: { coordinator.videoSourceMode },
+                    set: { coordinator.updateVideoSourceMode($0) }
+                )) {
+                    ForEach(VideoSourceMode.allCases) { mode in
+                        Text(localizedUIString(mode.shortTitle)).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+
                 if coordinator.videoEnabled {
-                    VStack(alignment: .leading, spacing: 14) {
-                        Picker("采集源", selection: Binding(
-                            get: { coordinator.videoSourceMode },
-                            set: { coordinator.updateVideoSourceMode($0) }
-                        )) {
-                            ForEach(VideoSourceMode.allCases) { mode in
-                                Text(mode.shortTitle).tag(mode)
-                            }
+                    HStack(spacing: 12) {
+                        videoPreviewThumbnail
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(videoCardPrimaryDetail)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+
+                            Text(videoCardSecondaryDetail(telemetry: tel))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
-                        .pickerStyle(.segmented)
 
-                        HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(videoCardPrimaryDetail)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
+                        Spacer(minLength: 4)
 
-                                if let secondary = videoCardSecondaryDetail(telemetry: tel) {
-                                    Text(secondary)
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(
-                                            coordinator.videoSourceMode == .systemAudioOnly && coordinator.micEnabled
-                                                ? Color.orange
-                                                : Color.secondary
-                                        )
-                                        .lineLimit(1)
-                                }
+                        if coordinator.videoSourceMode == .screenBroadcast
+                            && coordinator.isSessionActive
+                            && !coordinator.isBroadcastReceiving {
+                            Button("授权录屏") {
+                                coordinator.triggerSystemBroadcastSheet()
                             }
-                            Spacer()
-
-                            if coordinator.videoSourceMode.usesReplayKitBroadcast
-                                && coordinator.isSessionActive
-                                && !coordinator.isBroadcastReceiving {
-                                Button("授权录屏") {
-                                    coordinator.triggerSystemBroadcastSheet()
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(Color.accentColor, in: Capsule())
+                            .buttonStyle(.plain)
+                        } else {
+                            Button {
+                                coordinator.currentTab = .video
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Text("预览与调节")
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 10, weight: .bold))
                                 }
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Color.accentColor)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 7)
-                                .background(Color.accentColor, in: Capsule())
-                                .buttonStyle(.plain)
-                            } else {
-                                Button {
-                                    coordinator.currentTab = .video
-                                } label: {
-                                    HStack(spacing: 3) {
-                                        Text("预览与调节")
-                                        Image(systemName: "chevron.right")
-                                            .font(.system(size: 10, weight: .bold))
-                                    }
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(Color.accentColor)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 7)
-                                    .background(Color(.tertiarySystemFill), in: Capsule())
-                                }
-                                .buttonStyle(.plain)
+                                .background(Color(.tertiarySystemFill), in: Capsule())
                             }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -407,44 +562,69 @@ struct StreamTabView: View {
         }
     }
 
+    private var videoPreviewThumbnail: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color.black.opacity(0.85))
+
+            if coordinator.videoSourceMode == .camera && coordinator.cameraPermission == .granted && coordinator.isSessionActive {
+                CameraPreviewView(cameraService: coordinator.cameraCapture)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            } else {
+                Image(systemName: coordinator.videoSourceMode == .camera ? "camera.fill" : "record.circle")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(coordinator.isBroadcastReceiving ? Color.green : Color.white.opacity(0.82))
+            }
+        }
+        .frame(width: 56, height: 38)
+        .allowsHitTesting(false)
+    }
+
     private var videoCardPrimaryDetail: String {
         switch coordinator.videoSourceMode {
         case .camera:
-            return localizedUIFormat("%@ · %@ %@", coordinator.selectedCameraLens?.name ?? localizedUIString("后置广角"), coordinator.videoResolution.label, coordinator.videoFps.label)
+            return localizedUIFormat(
+                "%@ · %@ %@",
+                coordinator.selectedCameraLens?.shortName ?? localizedUIString("主摄"),
+                coordinator.videoResolution.label,
+                coordinator.videoFps.label
+            )
         case .screenBroadcast:
             return localizedUIString(coordinator.isBroadcastReceiving ? "屏幕广播推送中" : "屏幕录制")
-        case .systemAudioOnly:
-            return localizedUIString(coordinator.isBroadcastReceiving ? "系统声音采集中 · 48kHz" : "仅采集系统声音")
         }
     }
 
-    private func videoCardSecondaryDetail(telemetry: VideoStreamTelemetry) -> String? {
-        if coordinator.videoSourceMode == .systemAudioOnly {
-            return coordinator.micEnabled ? localizedUIString("关闭麦克风后将发送系统声音") : nil
-        }
+    private func videoCardSecondaryDetail(telemetry: VideoStreamTelemetry) -> String {
         if telemetry.active && telemetry.bitrateBps > 0 {
             return localizedUIFormat("%@ · %d 帧", AudioBitratePreset.formatMeasuredBitrate(telemetry.bitrateBps), telemetry.framesSent)
         }
         return localizedUIFormat("%@ · UDP %d", coordinator.videoBitrate.label, coordinator.activeVideoPort)
     }
 
-    private func pcAudioReceiveCard(receiving: IosReceivingStatus) -> some View {
-        HIGCard {
-            VStack(alignment: .leading, spacing: 16) {
+    // MARK: - 4. Speaker Card ("扬声器")
+
+    private func speakerCard(receiving: IosReceivingStatus) -> some View {
+        HIGCard(padding: 16) {
+            VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 10) {
-                    Image(systemName: coordinator.isSessionActive && receiving.active ? "speaker.wave.2.fill" : "speaker.wave.2")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(coordinator.isSessionActive && receiving.active ? Color.cyan : Color.secondary)
+                    Image(systemName: coordinator.playbackEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(coordinator.playbackEnabled ? Color.primary : Color.secondary)
+                        .frame(width: 22)
+
                     Text("扬声器")
                         .font(.headline)
+
                     if coordinator.isSessionActive && receiving.active {
                         HIGBadgePill(
                             text: receiving.codec ?? "LIVE",
-                            foreground: .cyan,
-                            background: Color.cyan.opacity(0.15)
+                            foreground: .green,
+                            background: Color.green.opacity(0.15)
                         )
                     }
+
                     Spacer()
+
                     Toggle("", isOn: Binding(
                         get: { coordinator.playbackEnabled },
                         set: { enabled in
@@ -458,14 +638,16 @@ struct StreamTabView: View {
                 }
 
                 if coordinator.playbackEnabled {
-                    VStack(spacing: 16) {
-                        // Output Route Selector (Loud Speaker / Earpiece / Auto + Native iOS AirPlay/Bluetooth Sheet)
+                    VStack(spacing: 14) {
                         HStack(spacing: 8) {
-                            Image(systemName: coordinator.activeOutputDeviceSymbol)
-                                .font(.subheadline)
-                                .foregroundStyle(.cyan)
+                            Image(systemName: "speaker.wave.2.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 18)
+
                             Text("输出设备")
                                 .font(.subheadline.weight(.medium))
+
                             Spacer()
 
                             Menu {
@@ -489,7 +671,7 @@ struct StreamTabView: View {
                                     Image(systemName: "chevron.up.chevron.down")
                                         .font(.system(size: 10, weight: .semibold))
                                 }
-                                .foregroundStyle(.cyan)
+                                .foregroundStyle(.primary)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 7)
                                 .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -501,34 +683,34 @@ struct StreamTabView: View {
                         }
 
                         if coordinator.isSessionActive && receiving.active {
-                            VStack(spacing: 8) {
-                                receiveChannelRow(label: "L", level: receiving.levelL)
-                                receiveChannelRow(label: "R", level: receiving.levelR)
+                            VStack(spacing: 6) {
+                                compactLevelRow(label: "L", level: receiving.levelL, activeColor: Color.accentColor)
+                                compactLevelRow(label: "R", level: receiving.levelR, activeColor: Color.accentColor)
                             }
                         }
 
-                        HStack(spacing: 12) {
-                            Button {
-                                coordinator.updatePlaybackMuted(!coordinator.playbackMuted)
-                            } label: {
-                                Image(systemName: coordinator.playbackMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(coordinator.playbackMuted ? Color.red : Color.accentColor)
-                                    .frame(width: 34, height: 34)
-                                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        VStack(spacing: 6) {
+                            HStack {
+                                Text("监听音量")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("\(Int(coordinator.playbackGainPercent))% (\(coordinator.playbackGainDbText))")
+                                    .font(.caption.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(coordinator.playbackMuted ? Color.orange : Color.accentColor)
                             }
-                            .buttonStyle(.plain)
 
-                            VStack(spacing: 8) {
-                                HStack {
-                                    Text("监听音量")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    Spacer()
-                                    Text("\(Int(coordinator.playbackGainPercent))% (\(coordinator.playbackGainDbText))")
-                                        .font(.caption.monospacedDigit().weight(.semibold))
-                                        .foregroundStyle(coordinator.playbackMuted ? Color.red : Color.cyan)
+                            HStack(spacing: 10) {
+                                Button {
+                                    coordinator.updatePlaybackMuted(!coordinator.playbackMuted)
+                                } label: {
+                                    Image(systemName: coordinator.playbackMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(coordinator.playbackMuted ? Color.orange : Color.primary)
+                                        .frame(width: 18)
                                 }
+                                .buttonStyle(.plain)
+
                                 Slider(
                                     value: Binding(
                                         get: { coordinator.playbackGainPercent },
@@ -537,8 +719,9 @@ struct StreamTabView: View {
                                     in: 0...200,
                                     step: 5
                                 )
-                                .tint(.cyan)
+                                .tint(Color.accentColor)
                                 .disabled(coordinator.playbackMuted)
+                                .padding(.vertical, 2)
                             }
                         }
                     }
@@ -547,7 +730,9 @@ struct StreamTabView: View {
         }
     }
 
-    private func receiveChannelRow(label: String, level: Float) -> some View {
+    // MARK: - Shared Compact Meter
+
+    private func compactLevelRow(label: String, level: Float, activeColor: Color) -> some View {
         let ratio = AudioLevelMeterView.perceptualRatio(for: level)
         return HStack(spacing: 8) {
             Text(label)
@@ -558,49 +743,16 @@ struct StreamTabView: View {
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color(.systemFill))
                     Capsule()
-                        .fill(Color.cyan)
+                        .fill(ratio > 0.88 ? Color.orange : activeColor)
                         .frame(width: max(0, proxy.size.width * ratio))
                         .animation(.linear(duration: 0.08), value: ratio)
                 }
             }
-            .frame(height: 6)
+            .frame(height: 5)
             Text(AudioLevelMeterView.dbfsLabel(for: level))
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
-                .frame(width: 48, alignment: .trailing)
+                .frame(width: 46, alignment: .trailing)
         }
-    }
-}
-
-/// Fixed bottom Start/Stop streaming action button mounted via `.safeAreaInset(edge: .bottom)`
-/// on the Stream tab so expanding/collapsing cards never shift the primary control.
-struct StreamPrimaryActionButton: View {
-    @ObservedObject var coordinator: AirRelayCoordinator
-
-    var body: some View {
-        Button {
-            coordinator.toggleMainStreaming()
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: coordinator.isSessionActive ? "stop.fill" : "play.fill")
-                    .font(.subheadline.weight(.bold))
-                Text(coordinator.isSessionActive ? "停止串流" : "开始串流")
-                    .font(.body.weight(.semibold))
-            }
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 16)
-            .background(
-                coordinator.isSessionActive ? Color.red : Color.accentColor,
-                in: RoundedRectangle(cornerRadius: 15, style: .continuous)
-            )
-            .shadow(
-                color: (coordinator.isSessionActive ? Color.red : Color.accentColor).opacity(0.28),
-                radius: 12,
-                x: 0,
-                y: 6
-            )
-        }
-        .buttonStyle(.plain)
     }
 }

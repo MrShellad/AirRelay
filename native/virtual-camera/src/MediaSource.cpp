@@ -28,7 +28,7 @@ namespace {
 
 constexpr UINT32 kDefaultWidth = 1280;
 constexpr UINT32 kDefaultHeight = 720;
-constexpr UINT32 kDefaultFps = 30;
+constexpr UINT32 kDefaultFps = 60;
 constexpr LONGLONG kFrameDuration100ns = 10'000'000LL / kDefaultFps;
 
 HRESULT CreateRgb32MediaType(UINT32 width, UINT32 height, IMFMediaType** out_type) {

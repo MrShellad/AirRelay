@@ -11,7 +11,7 @@ use relay_transport::RemoteControlInbound;
 
 use crate::view_model::{MediaUiState, MixerTab};
 
-use super::AudioBridge;
+use super::{AudioBridge, INPUT_DISABLE_GRACE_TIMEOUT};
 
 impl AudioBridge {
     /// Queries a paired remote peer's authoritative audio state over QUIC.
@@ -116,6 +116,7 @@ impl AudioBridge {
         ui: &mut MediaUiState,
     ) {
         let source_id = format!("{peer_device_id}-mic");
+        self.input_disable_grace.remove(peer_device_id);
         ui.active_mixer_tab = MixerTab::Devices;
         ui.add_audio_source_by_id(&source_id);
         if let Some(track) = ui
@@ -126,6 +127,7 @@ impl AudioBridge {
             track.muted = false;
             track.route.virtual_mic = true;
         }
+        self.sync_playback_controls(ui);
         if let Some(addr) = target_addr
             && ui.paired_device_ids.iter().any(|id| id == peer_device_id)
         {
@@ -144,7 +146,17 @@ impl AudioBridge {
     ) {
         let source_id = format!("{peer_device_id}-mic");
         ui.remove_audio_track(&source_id);
-        self.auto_added_incoming_peers.remove(peer_device_id);
+        // Suppress immediate auto-re-add from in-flight incoming packets while the remote
+        // peer processes `ApplyRole(want_peer_send = false)`. Cleared once the stream stops.
+        if self.incoming_peer_last_seen.contains_key(peer_device_id) {
+            self.auto_added_incoming_peers
+                .insert(peer_device_id.to_string());
+        }
+        self.input_disable_grace.insert(
+            peer_device_id.to_string(),
+            Instant::now() + INPUT_DISABLE_GRACE_TIMEOUT,
+        );
+        self.sync_playback_controls(ui);
         if let Some(addr) = target_addr
             && ui.paired_device_ids.iter().any(|id| id == peer_device_id)
         {

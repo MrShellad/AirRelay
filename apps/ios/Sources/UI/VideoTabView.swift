@@ -67,10 +67,7 @@ struct VideoTabView: View {
     }
 
     private var isActiveCaptureRunning: Bool {
-        if coordinator.videoSourceMode == .systemAudioOnly {
-            return coordinator.isSessionActive && coordinator.videoEnabled && coordinator.isBroadcastReceiving
-        }
-        return coordinator.videoTelemetry.active
+        coordinator.videoTelemetry.active || (coordinator.videoSourceMode == .screenBroadcast && coordinator.isBroadcastReceiving)
     }
 
     private var sourceHeaderBadgeText: String {
@@ -83,10 +80,6 @@ struct VideoTabView: View {
             return coordinator.isBroadcastReceiving
                 ? localizedUIFormat("录屏推送中 · UDP %d", coordinator.activeVideoPort)
                 : localizedUIString("ReplayKit 录屏")
-        case .systemAudioOnly:
-            return coordinator.isBroadcastReceiving
-                ? localizedUIString("系统声音推送中 · 48kHz")
-                : localizedUIString("仅采集系统声音")
         }
     }
 
@@ -301,28 +294,23 @@ struct VideoTabView: View {
 
     private var replayKitBroadcastCard: some View {
         let tel = coordinator.videoTelemetry
-        let isAudioOnly = coordinator.videoSourceMode == .systemAudioOnly
         return HIGCard {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 12) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .fill(coordinator.isBroadcastReceiving ? Color.red.opacity(0.18) : Color.accentColor.opacity(0.16))
-                        Image(systemName: isAudioOnly ? "hifispeaker.fill" : (coordinator.isBroadcastReceiving ? "record.circle.fill" : "rectangle.inset.filled.and.person.filled"))
+                        Image(systemName: coordinator.isBroadcastReceiving ? "record.circle.fill" : "rectangle.inset.filled.and.person.filled")
                             .font(.system(size: 20, weight: .semibold))
                             .foregroundStyle(coordinator.isBroadcastReceiving ? Color.red : Color.accentColor)
                     }
                     .frame(width: 44, height: 44)
 
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(
-                            isAudioOnly
-                                ? (coordinator.isBroadcastReceiving ? "系统声音采集中" : "仅采集系统声音")
-                                : (coordinator.isBroadcastReceiving ? "屏幕录制广播运行中" : "屏幕录制推送")
-                        )
-                        .font(.headline)
+                        Text(coordinator.isBroadcastReceiving ? "屏幕录制广播运行中" : "屏幕录制推送")
+                            .font(.headline)
 
-                        Text(replayKitCardSubtitle(telemetry: tel, isAudioOnly: isAudioOnly))
+                        Text(replayKitCardSubtitle(telemetry: tel))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineSpacing(3)
@@ -358,44 +346,30 @@ struct VideoTabView: View {
                     .lineSpacing(3)
                 }
 
-                if !isAudioOnly {
-                    HIGCardDivider()
+                HIGCardDivider()
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 12) {
-                            Text("录屏时同时采集手机系统声音")
-                                .font(.subheadline.weight(.medium))
-                            Spacer()
-                            Toggle("", isOn: Binding(
-                                get: { coordinator.broadcastSystemAudioEnabled },
-                                set: { coordinator.updateBroadcastSystemAudioEnabled($0) }
-                            ))
-                            .labelsHidden()
-                            .tint(.green)
-                        }
-                        Text("将 ReplayKit 捕获的整机 App 音频（.audioApp）直接送入主音频通道发往电脑。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineSpacing(3)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 12) {
+                        Text("录屏时同时采集手机系统声音")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { coordinator.broadcastSystemAudioEnabled },
+                            set: { coordinator.updateBroadcastSystemAudioEnabled($0) }
+                        ))
+                        .labelsHidden()
+                        .tint(.green)
                     }
-                } else if coordinator.micEnabled {
-                    HIGCardDivider()
-                    Text("提示：当前同时开启了无线麦克风；若希望电脑端仅收到本机 App 系统声音，请在「串流」页关闭无线麦克风开关。")
+                    Text("将 ReplayKit 捕获的整机 App 音频（.audioApp）直接送入主音频通道发往电脑。")
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.secondary)
                         .lineSpacing(3)
                 }
             }
         }
     }
 
-    private func replayKitCardSubtitle(telemetry: VideoStreamTelemetry, isAudioOnly: Bool) -> String {
-        if isAudioOnly {
-            if coordinator.isBroadcastReceiving {
-                return localizedUIString("正在将本机 App 声音（48kHz .audioApp）推流至电脑，已跳过视频编码以降低耗电")
-            }
-            return localizedUIString("通过 ReplayKit 仅采集本机 App 声音并跳过视频 H.264 编码，无额外视频带宽占用")
-        }
+    private func replayKitCardSubtitle(telemetry: VideoStreamTelemetry) -> String {
         if coordinator.isBroadcastReceiving {
             return "\(telemetry.resolutionLabel) · \(telemetry.fps) fps · \(AudioBitratePreset.formatMeasuredBitrate(telemetry.bitrateBps))"
         }
@@ -407,7 +381,7 @@ struct VideoTabView: View {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(localizedUIString(coordinator.videoSourceMode == .systemAudioOnly ? "启用系统声音采集" : "启用视频采集推流"))
+                        Text("启用视频采集推流")
                             .font(.headline)
                         Text(
                             coordinator.videoEnabled
