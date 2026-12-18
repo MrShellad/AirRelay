@@ -935,7 +935,7 @@ final class AirRelayCoordinator: ObservableObject {
         // standby and the target PC is now reachable again via Bonjour.
         if !isSessionActive,
            let recoveryTargetId = resumeMicTargetOnRecovery,
-           next.pairedDevices.contains(where: { $0.deviceId == recoveryTargetId && $0.isOnline }) {
+           next.pairedDevices.contains(where: { $0.deviceId == recoveryTargetId && $0.online }) {
             resumeMicTargetOnRecovery = nil
             selectedTargetDeviceId = recoveryTargetId
             micEnabled = true
