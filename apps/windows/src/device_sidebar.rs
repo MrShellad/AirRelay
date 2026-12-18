@@ -928,8 +928,9 @@ impl DesktopView {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let lang = self.ui.language;
-        let is_video_active =
-            device.has_camera && self.selected_device_id.as_deref() == Some(device.id.as_str());
+        let is_video_active = device.has_camera
+            && self.active_video_device_id.as_deref() == Some(device.id.as_str())
+            && self.ui.show_video_stage;
         let is_receiving_audio = self.ui.is_receiving_audio_from(&device.id);
         let is_receiving_video = self.ui.video_telemetry.active
             && self.ui.video_telemetry.peer_device_id.as_deref() == Some(device.id.as_str());
@@ -1061,6 +1062,7 @@ impl DesktopView {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.selected_device_id = Some(select_device_id.clone());
                 this.ui.inspector_panel_tab = InspectorPanelTab::RemoteDevice;
+                this.inspector_override = Some(true);
                 if let Ok(addr) = select_device_addr.parse() {
                     this.audio.query_remote_peer_state(addr);
                 }
@@ -1352,12 +1354,13 @@ impl DesktopView {
                                     },
                                 ))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    let is_same_device = this.selected_device_id.as_deref()
+                                    let is_same_device = this.active_video_device_id.as_deref()
                                         == Some(cam_dev_id.as_str());
                                     if is_same_device && this.ui.show_video_stage {
+                                        this.active_video_device_id = None;
                                         this.ui.show_video_stage = false;
                                     } else {
-                                        this.selected_device_id = Some(cam_dev_id.clone());
+                                        this.active_video_device_id = Some(cam_dev_id.clone());
                                         this.ui.inspector_target = InspectorTarget::VideoStage;
                                         this.ui.show_video_stage = true;
                                     }

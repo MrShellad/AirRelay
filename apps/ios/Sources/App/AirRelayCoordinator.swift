@@ -2188,6 +2188,22 @@ final class AirRelayCoordinator: ObservableObject {
         eventLogs.removeAll()
     }
 
+    /// Resets accumulated diagnostic counters (audio callbacks, overflows, route changes, logs)
+    /// without interrupting active audio/video streaming so calibration measurements start fresh.
+    func resetDiagnostics() {
+        triggerHaptic(.light)
+        bridge?.resetDiagnostics()
+        audioPlayback.resetDiagnostics()
+        micCapture.resetDiagnostics()
+        routeChangeCount = 0
+        lastPollDurationMs = 0
+        captureDiagnostics = micCapture.diagnosticsSnapshot()
+        playbackDiagnostics = audioPlayback.diagnosticsSnapshot()
+        eventLogs.removeAll()
+        appendLog("已重置实时诊断计数")
+        pollTick()
+    }
+
     func updateDiagnosticLoggingEnabled(_ enabled: Bool) {
         triggerSwitchHaptic()
         diagnosticLoggingEnabled = enabled

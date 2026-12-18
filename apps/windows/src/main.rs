@@ -151,6 +151,7 @@ pub(crate) struct DesktopView {
     pub(crate) ui: MediaUiState,
     pub(crate) devices: Vec<DeviceCardView>,
     pub(crate) selected_device_id: Option<String>,
+    pub(crate) active_video_device_id: Option<String>,
     pub(crate) sidebar_override: Option<bool>,
     pub(crate) inspector_override: Option<bool>,
     pub(crate) sidebar_size: ResizableState,
@@ -162,6 +163,7 @@ pub(crate) struct DesktopView {
     last_static_probe_at: Option<Instant>,
     last_sent_tally: std::collections::HashMap<String, TallyState>,
     last_sent_video_sub: std::collections::HashMap<String, bool>,
+    synced_mixer_input_peers: std::collections::HashSet<String>,
     last_video_dropped_frames: u64,
     last_pli_sent_at: Option<Instant>,
     capture_drawer_anim_gen: u64,
@@ -350,6 +352,7 @@ impl DesktopView {
                     } else {
                         false
                     };
+                    view.sync_mixer_device_input_activation();
                     view.sync_peer_tally_states();
                     view.sync_video_subscription_and_pli();
                     fast_video_tick = view.ui.video_telemetry.active
@@ -428,6 +431,7 @@ impl DesktopView {
             ui,
             devices: Vec::new(),
             selected_device_id: None,
+            active_video_device_id: None,
             sidebar_override,
             inspector_override,
             sidebar_size,
@@ -439,6 +443,7 @@ impl DesktopView {
             last_static_probe_at: None,
             last_sent_tally: std::collections::HashMap::new(),
             last_sent_video_sub: std::collections::HashMap::new(),
+            synced_mixer_input_peers: std::collections::HashSet::new(),
             last_video_dropped_frames: 0,
             last_pli_sent_at: None,
             capture_drawer_anim_gen: 0,
@@ -937,6 +942,30 @@ impl DesktopView {
         }
     }
 
+    /// Keeps mixer membership and remote audio capture consistent: whenever a paired device
+    /// is online AND already has its Input Track in the local mixer (e.g., restored at startup
+    /// or reconnected after being offline), automatically activates its remote audio capture.
+    pub(crate) fn sync_mixer_device_input_activation(&mut self) {
+        let mut to_activate: Vec<(String, std::net::SocketAddr)> = Vec::new();
+        for dev in &self.devices {
+            let in_mixer = self.ui.has_track(&dev.audio_source_id);
+            if !dev.is_online || !in_mixer {
+                self.synced_mixer_input_peers.remove(&dev.id);
+                continue;
+            }
+            if !self.synced_mixer_input_peers.contains(&dev.id)
+                && let Ok(addr) = dev.address.parse()
+            {
+                to_activate.push((dev.id.clone(), addr));
+            }
+        }
+        for (dev_id, addr) in to_activate {
+            self.synced_mixer_input_peers.insert(dev_id.clone());
+            self.audio
+                .ensure_device_input_capture_active(&dev_id, addr, &self.ui);
+        }
+    }
+
     /// Drives NDI Zero-Idle video subscription (`SetVideoSubscription`) and rate-limited
     /// PLI keyframe recovery (`RequestKeyframe`) when preview opens or UDP frames drop.
     pub(crate) fn sync_video_subscription_and_pli(&mut self) {
@@ -944,7 +973,7 @@ impl DesktopView {
 
         let stage_consuming = self.ui.vcam_enabled && self.ui.show_video_stage;
         let active_video_peer = self.ui.video_telemetry.peer_device_id.as_deref();
-        let preferred_peer = self.selected_device_id.as_deref().or(active_video_peer);
+        let preferred_peer = self.active_video_device_id.as_deref().or(active_video_peer);
 
         let mut sub_updates: Vec<(String, std::net::SocketAddr, bool)> = Vec::new();
         for dev in &self.devices {
@@ -956,8 +985,7 @@ impl DesktopView {
             if !is_video_source {
                 continue;
             }
-            let want_active = stage_consuming
-                && (preferred_peer.is_none() || preferred_peer == Some(dev.id.as_str()));
+            let want_active = stage_consuming && preferred_peer == Some(dev.id.as_str());
             if self.last_sent_video_sub.get(&dev.id).copied() != Some(want_active)
                 && let Ok(addr) = dev.address.parse()
             {

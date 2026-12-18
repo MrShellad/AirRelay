@@ -113,6 +113,12 @@ int32_t airrelay_ios_push_metadata_json(
 );
 
 /**
+ * Resets accumulated TX/RX diagnostic counters (dropped frames, RX overflow drops)
+ * without interrupting active audio streaming or playback.
+ */
+int32_t airrelay_ios_reset_diagnostics(AirRelayIosHandle *handle);
+
+/**
  * Hot-path non-blocking pull for incoming 48 kHz interleaved stereo `float` PC audio.
  * Writes up to `max_samples` floats into `out_samples` (zero-filling any shortfall) and returns
  * the number of live samples written. Never blocks CoreAudio's output render thread.

@@ -181,6 +181,10 @@ final class AirRelayCoreBridge: @unchecked Sendable {
         }
     }
 
+    func resetDiagnostics() {
+        _ = airrelay_ios_reset_diagnostics(handle)
+    }
+
     /// Hot-path audio sample push. Safe to invoke from the audio capture queue; never blocks.
     func pushInterleavedAudio(samples: UnsafePointer<Float>, sampleCount: Int) {
         _ = airrelay_ios_push_audio_f32(handle, samples, sampleCount)

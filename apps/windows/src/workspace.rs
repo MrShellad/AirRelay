@@ -1780,7 +1780,7 @@ impl DesktopView {
             MixerTab::Apps => app_tracks,
         };
 
-        let unadded_sources: Vec<(String, String)> = self
+        let unadded_sources: Vec<(String, String, bool)> = self
             .ui
             .audio_sources
             .iter()
@@ -1788,14 +1788,13 @@ impl DesktopView {
                 src.kind == AudioSourceKind::PhoneMicrophone && !self.ui.has_track(&src.source_id)
             })
             .map(|src| {
-                (
-                    src.source_id.clone(),
-                    format!(
-                        "{} · {}",
-                        src.device_name,
-                        lang.display_label(&src.source_label)
-                    ),
-                )
+                let is_online = self
+                    .devices
+                    .iter()
+                    .find(|d| d.audio_source_id == src.source_id)
+                    .map(|d| d.is_online)
+                    .unwrap_or(true);
+                (src.source_id.clone(), src.device_name.clone(), is_online)
             })
             .collect();
         let unadded_apps: Vec<(u32, String)> = self
@@ -1808,90 +1807,349 @@ impl DesktopView {
         let has_unadded_devices = !unadded_sources.is_empty();
         let has_unadded_apps = !unadded_apps.is_empty();
 
+        // Snapshot current tab's tracks for ordering & removal inside the popover.
+        let active_track_rows: Vec<(String, String, bool)> = visible_tracks
+            .iter()
+            .map(|t| {
+                let is_online = if t.kind == AudioSourceKind::PhoneMicrophone {
+                    self.devices
+                        .iter()
+                        .find(|d| d.audio_source_id == t.source_id)
+                        .map(|d| d.is_online)
+                        .unwrap_or(true)
+                } else {
+                    true
+                };
+                (t.source_id.clone(), t.device_name.clone(), is_online)
+            })
+            .collect();
+        let active_track_total = active_track_rows.len();
+
         let add_track_popover = Popover::new("add-track-popover")
             .language(lang)
             .title(lang.text(Message::ChooseMixSource))
             .placement(PopoverPlacement::BottomEnd)
-            .width(240.0)
+            .width(292.0)
             .on_close(cx.listener(|this, _, _, cx| {
                 this.ui.show_add_track_popover = false;
                 cx.notify();
             }))
-            .child(match active_tab {
-                MixerTab::Devices => div()
+            .child(
+                div()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .when(!has_unadded_devices, |col| {
+                    .gap_2p5()
+                    // 1. Existing tracks in active tab: reorder (↑/↓) + remove
+                    .when(active_track_total > 0, |col| {
                         col.child(
                             div()
-                                .px_2()
-                                .py_2()
-                                .text_size(px(typography::XXS))
-                                .text_color(theme.text_muted)
-                                .text_center()
-                                .child(lang.text(Message::NoPairedDevices)),
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .px_1()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .text_size(px(typography::MICRO))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text_muted)
+                                        .whitespace_nowrap()
+                                        .child(format!("已加入 ({active_track_total})"))
+                                        .child("排序 / 移除"),
+                                )
+                                .children(active_track_rows.into_iter().enumerate().map(
+                                    |(idx, (source_id, name, is_online))| {
+                                        let id_up = source_id.clone();
+                                        let id_down = source_id.clone();
+                                        let id_remove = source_id.clone();
+                                        let is_first = idx == 0;
+                                        let is_last = idx + 1 >= active_track_total;
+                                        div()
+                                            .w_full()
+                                            .px(px(8.0))
+                                            .py(px(5.0))
+                                            .rounded(px(radius::LG))
+                                            .bg(theme.surface_base)
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_1p5()
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .flex_1()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .child(
+                                                        div()
+                                                            .w(px(14.0))
+                                                            .flex_shrink_0()
+                                                            .font_family(typography::FONT_MONO)
+                                                            .text_size(px(typography::MICRO))
+                                                            .text_color(theme.text_dim)
+                                                            .whitespace_nowrap()
+                                                            .child(format!("{}", idx + 1)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .size(px(6.0))
+                                                            .flex_shrink_0()
+                                                            .rounded(px(radius::FULL))
+                                                            .bg(if is_online {
+                                                                theme.emerald_400
+                                                            } else {
+                                                                theme.text_dim
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .min_w_0()
+                                                            .flex_1()
+                                                            .text_size(px(typography::XS))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(if is_online {
+                                                                theme.text_primary
+                                                            } else {
+                                                                theme.text_muted
+                                                            })
+                                                            .whitespace_nowrap()
+                                                            .truncate()
+                                                            .child(name),
+                                                    )
+                                                    .when(!is_online, |row| {
+                                                        row.child(
+                                                            div()
+                                                                .flex_shrink_0()
+                                                                .px(px(5.0))
+                                                                .py(px(1.0))
+                                                                .rounded(px(radius::SM))
+                                                                .bg(theme.surface_control)
+                                                                .text_size(px(typography::MICRO))
+                                                                .text_color(theme.text_muted)
+                                                                .whitespace_nowrap()
+                                                                .child("离线"),
+                                                        )
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(2.0))
+                                                    .child(
+                                                        Button::icon_only(
+                                                            format!("popover-up-{source_id}"),
+                                                            Icon::PlayFill,
+                                                            "前移",
+                                                        )
+                                                        .icon_rotation(-std::f32::consts::FRAC_PI_2)
+                                                        .variant(ButtonVariant::Ghost)
+                                                        .size(ButtonSize::Xs)
+                                                        .disabled(is_first)
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.ui
+                                                                    .move_track_order(&id_up, -1);
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .render(theme),
+                                                    )
+                                                    .child(
+                                                        Button::icon_only(
+                                                            format!("popover-down-{source_id}"),
+                                                            Icon::PlayFill,
+                                                            "后移",
+                                                        )
+                                                        .icon_rotation(std::f32::consts::FRAC_PI_2)
+                                                        .variant(ButtonVariant::Ghost)
+                                                        .size(ButtonSize::Xs)
+                                                        .disabled(is_last)
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.ui
+                                                                    .move_track_order(&id_down, 1);
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .render(theme),
+                                                    )
+                                                    .child(
+                                                        Button::icon_only(
+                                                            format!("popover-rm-{source_id}"),
+                                                            Icon::Close,
+                                                            "移出混音台",
+                                                        )
+                                                        .variant(ButtonVariant::Ghost)
+                                                        .size(ButtonSize::Xs)
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                if let Some(peer_id) =
+                                                                    id_remove.strip_suffix("-mic")
+                                                                {
+                                                                    let addr = this
+                                                                        .devices
+                                                                        .iter()
+                                                                        .find(|d| d.id == peer_id)
+                                                                        .and_then(|d| {
+                                                                            d.address.parse().ok()
+                                                                        });
+                                                                    this.audio
+                                                                        .disable_device_input_track(
+                                                                            peer_id,
+                                                                            addr,
+                                                                            &mut this.ui,
+                                                                        );
+                                                                } else if let Some(pid_str) =
+                                                                    id_remove.strip_prefix("app-")
+                                                                    && let Ok(pid) =
+                                                                        pid_str.parse::<u32>()
+                                                                {
+                                                                    let app_name = this
+                                                                        .ui
+                                                                        .track(&id_remove)
+                                                                        .map(|t| {
+                                                                            t.device_name.clone()
+                                                                        })
+                                                                        .unwrap_or_default();
+                                                                    this.audio.toggle_capture_app(
+                                                                        pid,
+                                                                        app_name,
+                                                                        &mut this.ui,
+                                                                    );
+                                                                } else {
+                                                                    this.ui.remove_audio_track(
+                                                                        &id_remove,
+                                                                    );
+                                                                }
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .render(theme),
+                                                    ),
+                                            )
+                                    },
+                                )),
                         )
                     })
-                    .children(unadded_sources.into_iter().map(|(source_id, label)| {
-                        let id_click = source_id.clone();
-                        Button::new(format!("popover-add-{source_id}"), label)
-                            .variant(ButtonVariant::Secondary)
-                            .size(ButtonSize::Sm)
-                            .full_width(true)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(peer_id) = id_click.strip_suffix("-mic") {
-                                    let addr = this
-                                        .devices
-                                        .iter()
-                                        .find(|d| d.id == peer_id)
-                                        .and_then(|d| d.address.parse().ok());
-                                    this.audio.enable_device_input_track(
-                                        peer_id,
-                                        addr,
-                                        &mut this.ui,
-                                    );
-                                } else {
-                                    this.ui.add_audio_source_by_id(&id_click);
-                                }
-                                this.ui.show_add_track_popover = false;
-                                cx.notify();
-                            }))
-                            .render(theme)
-                    })),
-                MixerTab::Apps => div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .when(!has_unadded_apps, |col| {
-                        col.child(
-                            div()
-                                .px_2()
-                                .py_2()
-                                .text_size(px(typography::XXS))
-                                .text_color(theme.text_muted)
-                                .text_center()
-                                .child(lang.text(Message::NoMediaApps)),
-                        )
-                    })
-                    .children(unadded_apps.into_iter().map(|(pid, app_name)| {
-                        let name_click = app_name.clone();
-                        Button::new(format!("popover-add-app-{pid}"), app_name)
-                            .variant(ButtonVariant::Secondary)
-                            .size(ButtonSize::Sm)
-                            .full_width(true)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.audio.toggle_capture_app(
-                                    pid,
-                                    name_click.clone(),
-                                    &mut this.ui,
-                                );
-                                this.ui.show_add_track_popover = false;
-                                cx.notify();
-                            }))
-                            .render(theme)
-                    })),
-            });
+                    // 2. Available sources to add
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .px_1()
+                                    .text_size(px(typography::MICRO))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text_muted)
+                                    .whitespace_nowrap()
+                                    .child("可添加音源"),
+                            )
+                            .child(match active_tab {
+                                MixerTab::Devices => div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .when(!has_unadded_devices, |col| {
+                                        col.child(
+                                            div()
+                                                .px_2()
+                                                .py_2()
+                                                .rounded(px(radius::LG))
+                                                .bg(theme.surface_base)
+                                                .text_size(px(typography::XXS))
+                                                .text_color(theme.text_muted)
+                                                .text_center()
+                                                .whitespace_nowrap()
+                                                .child(if active_track_total > 0 {
+                                                    "全部已配对设备均在混音台内"
+                                                } else {
+                                                    lang.text(Message::NoPairedDevices)
+                                                }),
+                                        )
+                                    })
+                                    .children(unadded_sources.into_iter().map(
+                                        |(source_id, name, is_online)| {
+                                            let id_click = source_id.clone();
+                                            let label = if is_online {
+                                                name
+                                            } else {
+                                                format!("{name} · 离线")
+                                            };
+                                            Button::new(format!("popover-add-{source_id}"), label)
+                                                .icon(Icon::Close)
+                                                .icon_rotation(std::f32::consts::FRAC_PI_4)
+                                                .variant(ButtonVariant::Secondary)
+                                                .size(ButtonSize::Sm)
+                                                .full_width(true)
+                                                .disabled(!is_online)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(peer_id) =
+                                                        id_click.strip_suffix("-mic")
+                                                    {
+                                                        let addr = this
+                                                            .devices
+                                                            .iter()
+                                                            .find(|d| d.id == peer_id)
+                                                            .and_then(|d| d.address.parse().ok());
+                                                        this.audio.enable_device_input_track(
+                                                            peer_id,
+                                                            addr,
+                                                            &mut this.ui,
+                                                        );
+                                                    } else {
+                                                        this.ui.add_audio_source_by_id(&id_click);
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                .render(theme)
+                                        },
+                                    )),
+                                MixerTab::Apps => div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .when(!has_unadded_apps, |col| {
+                                        col.child(
+                                            div()
+                                                .px_2()
+                                                .py_2()
+                                                .rounded(px(radius::LG))
+                                                .bg(theme.surface_base)
+                                                .text_size(px(typography::XXS))
+                                                .text_color(theme.text_muted)
+                                                .text_center()
+                                                .whitespace_nowrap()
+                                                .child(lang.text(Message::NoMediaApps)),
+                                        )
+                                    })
+                                    .children(unadded_apps.into_iter().map(|(pid, app_name)| {
+                                        let name_click = app_name.clone();
+                                        Button::new(format!("popover-add-app-{pid}"), app_name)
+                                            .icon(Icon::Close)
+                                            .icon_rotation(std::f32::consts::FRAC_PI_4)
+                                            .variant(ButtonVariant::Secondary)
+                                            .size(ButtonSize::Sm)
+                                            .full_width(true)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.audio.toggle_capture_app(
+                                                    pid,
+                                                    name_click.clone(),
+                                                    &mut this.ui,
+                                                );
+                                                cx.notify();
+                                            }))
+                                            .render(theme)
+                                    })),
+                            }),
+                    ),
+            );
 
         div()
             .flex_1()
@@ -2175,10 +2433,12 @@ impl DesktopView {
         } else {
             format!("{}%", track.gain)
         };
-        let device_icon = self
+        let matched_device = self
             .devices
             .iter()
-            .find(|d| d.audio_source_id == track.source_id)
+            .find(|d| d.audio_source_id == track.source_id);
+        let is_device_offline = matched_device.is_some_and(|d| !d.is_online);
+        let device_icon = matched_device
             .map(|d| {
                 icons::for_device_icon(self.ui.resolved_device_icon(&d.id, d.device_kind, &d.name))
             })
@@ -2192,45 +2452,47 @@ impl DesktopView {
             .h_full()
             .p(px(10.0))
             .rounded(px(radius::XL))
-            .bg(if track.muted {
+            .bg(if is_device_offline || track.muted {
                 theme.surface_muted
             } else if selected {
                 theme.surface_selected
             } else {
                 theme.surface_raised
             })
-            .when(!track.muted, |card| {
+            .when(!track.muted && !is_device_offline, |card| {
                 card.shadow(if selected {
                     theme.shadow_card_selected()
                 } else {
                     theme.shadow_card()
                 })
             })
-            .when(!selected && !track.muted, |card| {
+            .when(!selected && !track.muted && !is_device_offline, |card| {
                 card.hover(move |style| style.bg(theme.surface_card_hover))
             })
             .flex()
             .flex_col()
             .justify_between()
             .gap(px(8.0))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.ui.inspector_target = InspectorTarget::Track(id_select.clone());
-                cx.notify();
-            }))
-            .on_scroll({
-                let id_scroll = track.source_id.clone();
-                cx.listener(move |this, event: &ScrollEvent, _, cx| {
-                    if !event.modifiers.control {
-                        return;
-                    }
-                    let delta = scroll_delta_gain(event);
-                    if delta != 0 {
-                        cx.stop_propagation();
-                        this.ui.nudge_track_gain(&id_scroll, delta);
+            .when(!is_device_offline, |card| {
+                card.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.ui.inspector_target = InspectorTarget::Track(id_select.clone());
                         cx.notify();
-                    }
-                })
+                    }))
+                    .on_scroll({
+                        let id_scroll = track.source_id.clone();
+                        cx.listener(move |this, event: &ScrollEvent, _, cx| {
+                            if !event.modifiers.control {
+                                return;
+                            }
+                            let delta = scroll_delta_gain(event);
+                            if delta != 0 {
+                                cx.stop_propagation();
+                                this.ui.nudge_track_gain(&id_scroll, delta);
+                                cx.notify();
+                            }
+                        })
+                    })
             })
             // Header: Device icon + name (synced 1:1 with software music strip; hover reveals remove button cleanly)
             .child(
@@ -2559,6 +2821,52 @@ impl DesktopView {
                                 .render(theme),
                             ),
                     )
+            })
+            // Grey disabled veil when the device is offline, blocking all strip interactions.
+            .when(is_device_offline, |card| {
+                let veil_bg = if theme.is_light {
+                    gpui::rgba(0xD2DBE0C8)
+                } else {
+                    gpui::rgba(0x0B111EC2)
+                };
+                card.child(
+                    div()
+                        .id(format!("mixer-offline-veil-{}", track.source_id))
+                        .occlude()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(radius::XL))
+                        .bg(veil_bg)
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap_1p5()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(radius::FULL))
+                                .bg(theme.surface_raised)
+                                .shadow(theme.shadow_control())
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .text_size(px(typography::XXS))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text_muted)
+                                .whitespace_nowrap()
+                                .child(
+                                    div()
+                                        .size(px(6.0))
+                                        .rounded(px(radius::FULL))
+                                        .bg(theme.text_dim),
+                                )
+                                .child("设备离线"),
+                        ),
+                )
             })
     }
 

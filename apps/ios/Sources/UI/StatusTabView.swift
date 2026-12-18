@@ -129,15 +129,25 @@ struct DiagnosticsView: View {
     ) -> some View {
         VStack(spacing: 8) {
             HIGSectionHeader("音频引擎与调试") {
-                Button {
-                    coordinator.copyDiagnosticsReport()
-                } label: {
-                    Label(
-                        coordinator.copiedDiagnosticsNotice ? "已复制" : "复制报告",
-                        systemImage: coordinator.copiedDiagnosticsNotice ? "checkmark.circle.fill" : "doc.on.doc"
-                    )
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(Color.accentColor)
+                HStack(spacing: 14) {
+                    Button {
+                        coordinator.resetDiagnostics()
+                    } label: {
+                        Label("重置", systemImage: "arrow.counterclockwise")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Button {
+                        coordinator.copyDiagnosticsReport()
+                    } label: {
+                        Label(
+                            coordinator.copiedDiagnosticsNotice ? "已复制" : "复制报告",
+                            systemImage: coordinator.copiedDiagnosticsNotice ? "checkmark.circle.fill" : "doc.on.doc"
+                        )
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.accentColor)
+                    }
                 }
             }
 

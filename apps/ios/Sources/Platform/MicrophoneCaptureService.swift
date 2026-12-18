@@ -471,6 +471,14 @@ final class MicrophoneCaptureService {
         )
     }
 
+    func resetDiagnostics() {
+        guard let state = captureState else { return }
+        state.callbackCount = 0
+        state.renderErrors = 0
+        state.firstCallbackTime = 0
+        state.lastCallbackTime = 0
+    }
+
     func start(
         outputPreference: AudioOutputRoutePreference = .autoSpeaker,
         onSamples: @escaping SamplesHandler

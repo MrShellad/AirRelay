@@ -541,6 +541,22 @@ pub unsafe extern "C" fn airrelay_ios_push_metadata_json(
     STATUS_OK
 }
 
+/// Resets accumulated TX/RX audio diagnostic counters without interrupting active streams.
+///
+/// # Safety
+/// `handle` must be a live pointer returned by `airrelay_ios_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn airrelay_ios_reset_diagnostics(handle: *mut AirRelayIosHandle) -> i32 {
+    if handle.is_null() {
+        return STATUS_ERR_INVALID_ARG;
+    }
+    // SAFETY: Caller guarantees `handle` is live for the duration of this call.
+    let handle_ref = unsafe { &*handle };
+    handle_ref.ingest_slot.reset_diagnostics();
+    handle_ref.receive_slot.reset_diagnostics();
+    STATUS_OK
+}
+
 /// # Safety
 /// `handle` must be live and `out_samples` must point to at least `max_samples` writable `f32` values.
 #[unsafe(no_mangle)]

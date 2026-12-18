@@ -25,6 +25,7 @@ protocol AudioReceivePlaybackPort: AnyObject {
 
     var isRunning: Bool { get }
     func diagnosticsSnapshot() -> AudioPlaybackDiagnostics
+    func resetDiagnostics()
     func start(
         sessionProfile: AudioSessionProfile,
         outputPreference: AudioOutputRoutePreference,
@@ -123,6 +124,15 @@ final class AudioPlaybackService: AudioReceivePlaybackPort {
             lastFrameCount: state.lastFrameCount,
             startDurationMs: startMs
         )
+    }
+
+    func resetDiagnostics() {
+        stateLock.lock()
+        if let state = playbackState {
+            state.callbackCount = 0
+            state.nonSilentCallbacks = 0
+        }
+        stateLock.unlock()
     }
 
     func start(

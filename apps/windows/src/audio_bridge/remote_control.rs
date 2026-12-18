@@ -107,6 +107,29 @@ impl AudioBridge {
         }
     }
 
+    /// Ensures a paired peer whose Input Track is already present in the local mixer
+    /// has its remote audio capture activated (used when a device comes online or reconnects
+    /// so mixer membership and remote capture state always stay consistent).
+    pub fn ensure_device_input_capture_active(
+        &mut self,
+        peer_device_id: &str,
+        target_addr: SocketAddr,
+        ui: &MediaUiState,
+    ) {
+        if !ui.paired_device_ids.iter().any(|id| id == peer_device_id) {
+            return;
+        }
+        if self
+            .input_disable_grace
+            .get(peer_device_id)
+            .is_some_and(|deadline| Instant::now() < *deadline)
+        {
+            return;
+        }
+        let want_peer_play = self.sending_targets.contains_key(peer_device_id);
+        self.sync_remote_track_directions(target_addr, true, want_peer_play);
+    }
+
     /// Activates a paired device's **Input Track** into the local mixer and subscribes
     /// to its audio stream over QUIC (preserving its independent Output Route state).
     pub fn enable_device_input_track(

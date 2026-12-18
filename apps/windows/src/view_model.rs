@@ -1024,6 +1024,43 @@ impl MediaUiState {
         }
     }
 
+    /// Reorders a mixer track within its own `AudioSourceKind` group (Devices or Software)
+    /// by `delta` (`-1` moves earlier/left, `+1` moves later/right).
+    pub fn move_track_order(&mut self, source_id: &str, delta: isize) -> bool {
+        if delta == 0 {
+            return false;
+        }
+        let Some(kind) = self
+            .mixer_tracks
+            .iter()
+            .find(|t| t.source_id == source_id)
+            .map(|t| t.kind)
+        else {
+            return false;
+        };
+        let same_kind_indices: Vec<usize> = self
+            .mixer_tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.kind == kind)
+            .map(|(idx, _)| idx)
+            .collect();
+        let Some(pos) = same_kind_indices
+            .iter()
+            .position(|&idx| self.mixer_tracks[idx].source_id == source_id)
+        else {
+            return false;
+        };
+        let target_pos = pos as isize + delta;
+        if target_pos < 0 || target_pos >= same_kind_indices.len() as isize {
+            return false;
+        }
+        let from_idx = same_kind_indices[pos];
+        let to_idx = same_kind_indices[target_pos as usize];
+        self.mixer_tracks.swap(from_idx, to_idx);
+        true
+    }
+
     pub fn remove_audio_source(&mut self, source_id: &str) {
         self.audio_sources.retain(|s| s.source_id != source_id);
         self.remove_audio_track(source_id);
@@ -1685,5 +1722,50 @@ mod tests {
         // Master mute silences both mixing & streaming.
         state.master_bus.muted = true;
         assert!(!state.local_on_air_status().is_active());
+    }
+
+    #[test]
+    fn move_track_order_swaps_within_same_kind_and_respects_bounds() {
+        let mut state = MediaUiState::default();
+        for (id, kind) in [
+            ("dev-a-mic", AudioSourceKind::PhoneMicrophone),
+            ("app-1", AudioSourceKind::DesktopLoopback),
+            ("dev-b-mic", AudioSourceKind::PhoneMicrophone),
+            ("dev-c-mic", AudioSourceKind::PhoneMicrophone),
+        ] {
+            state.audio_sources.push(AudioSourceEntry {
+                source_id: id.into(),
+                device_name: id.into(),
+                source_label: "src".into(),
+                kind,
+                base_level_l: 0.0,
+                base_level_r: 0.0,
+            });
+            state.add_audio_source_by_id(id);
+        }
+
+        // Cannot move first device earlier.
+        assert!(!state.move_track_order("dev-a-mic", -1));
+        // Move dev-a-mic right (skips interleaved app-1 and swaps with dev-b-mic).
+        assert!(state.move_track_order("dev-a-mic", 1));
+        let dev_order: Vec<&str> = state
+            .mixer_tracks
+            .iter()
+            .filter(|t| t.kind == AudioSourceKind::PhoneMicrophone)
+            .map(|t| t.source_id.as_str())
+            .collect();
+        assert_eq!(dev_order, vec!["dev-b-mic", "dev-a-mic", "dev-c-mic"]);
+
+        // Move dev-c-mic left twice to the front.
+        assert!(state.move_track_order("dev-c-mic", -1));
+        assert!(state.move_track_order("dev-c-mic", -1));
+        assert!(!state.move_track_order("dev-c-mic", -1));
+        let dev_order: Vec<&str> = state
+            .mixer_tracks
+            .iter()
+            .filter(|t| t.kind == AudioSourceKind::PhoneMicrophone)
+            .map(|t| t.source_id.as_str())
+            .collect();
+        assert_eq!(dev_order, vec!["dev-c-mic", "dev-b-mic", "dev-a-mic"]);
     }
 }

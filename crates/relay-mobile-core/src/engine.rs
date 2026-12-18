@@ -406,6 +406,12 @@ impl IosAudioEngine {
         self.receive_slot.set_gain(gain);
     }
 
+    /// Resets accumulated TX/RX audio slot diagnostic counters for clean calibration runs.
+    pub fn reset_diagnostics(&mut self) {
+        self.ingest_slot.reset_diagnostics();
+        self.receive_slot.reset_diagnostics();
+    }
+
     /// Updates the list of local iOS microphone inputs (from `AVAudioSession.availableInputs`)
     /// and the currently selected input ID so paired PCs can inspect and switch them remotely.
     pub fn set_local_input_devices(
