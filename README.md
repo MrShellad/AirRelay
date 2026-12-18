@@ -1,31 +1,67 @@
+<img src="logo.svg" alt="AirRelay 标志" width="80">
+
 # AirRelay
 
-跨设备实时音视频转发工具。当前实现范围为 **Windows 桌面端基础框架**：Rust workspace、协议和会话状态 crate，以及 GPUI 窗口、设备侧栏和设备卡片。音频采集、设备发现、网络连接和 Android 客户端尚未接入；默认界面显示设备空态，不会显示虚假的设备或性能指标。
+**在 Windows 电脑与手机之间串流声音和画面。**
 
-## 开发
+用手机或手机连接的耳机听电脑声音，把手机当作无线麦克风，或将手机摄像头和屏幕画面传到电脑。设备在局域网内配对和传输，无需创建账号。
+
+| 你想做什么 | 在哪里操作 |
+| --- | --- |
+| 用手机听电脑声音 | 在 Windows 混音台选声音来源，再把混音输出到手机 |
+| 把手机当作无线麦克风 | 在手机开启麦克风推流，在 Windows 混音台添加手机音轨 |
+| 在电脑上看手机摄像头或屏幕 | 在手机发起视频串流，在 Windows 查看预览 |
+| 把声音或画面交给 OBS、会议软件 | 在 Windows 配置虚拟麦克风或虚拟摄像头，再到对应软件选择输入设备 |
+
+## 安装
+
+| 平台 | 安装方式 |
+| --- | --- |
+| **Windows 11 x64** | 双击 MSI 安装后从开始菜单打开 AirRelay，也可以直接运行便携版 EXE。从源码生成安装包或便携版见 [Windows 打包说明](docs/windows-msi.md)。 |
+| **Android 10 或更新版本** | 下载与你设备架构匹配的 APK 并安装。可以从 [Build Android APK](https://github.com/MrShellad/AirRelay/actions/workflows/android-build.yml) 的构建产物获取调试版，也可以[从源码构建](apps/android/README.md)。 |
+| **iOS 16 或更新版本** | 使用已签名的 IPA 安装，或先为未签名构建完成签名再侧载。参见 [iOS 构建与安装说明](apps/ios/README.md)。 |
+
+## 首次连接
+
+1. 让电脑和手机接入同一局域网，然后在两端打开 AirRelay。电脑可以用网线接路由器，手机连接该路由器的 Wi-Fi。
+2. 在手机打开 **设备**，从局域网列表选择电脑。也可以扫描电脑端的配对二维码，或在手机上手动输入电脑的局域网 IP 和服务端口。
+3. 核对两端显示的 **6 位配对码**。数字一致时，在两端确认配对。
+
+## 开始串流
+
+### 用手机听电脑声音
+
+1. 在 Windows 的 **混音台**点击 **添加音轨**，选取要发送的本机音频来源。
+2. 在 Windows 的 **输出路径**中启用已配对的手机。
+3. 在手机的 **串流**页开启声音接收。Android 上开启 **接收电脑声音（本机监听）**。iOS 上开启 **扬声器**，选择电脑并轻点 **开始串流**。如果想用耳机收听，将耳机连接到手机。
+
+### 把手机当作麦克风
+
+1. 在手机的 **串流**页选择已配对的电脑。Android 上开启 **无线麦克风**。iOS 上开启 **音频采集**，选择 **麦克风**并轻点 **开始串流**。按系统提示授予麦克风权限。
+2. 在 Windows 左侧设备栏为该手机添加 **输入轨**。在混音台调节音量或开启 **本机监听**。
+3. 如果要给 OBS 或会议软件使用，先在 AirRelay 的 **设置 → 音视频 → 虚拟麦克风后端**中选用已配置的后端，再在目标软件中选择对应的麦克风输入。后端选项见 [虚拟麦克风说明](native/virtual-mic/README.md)。
+
+### 把手机画面传到电脑
+
+1. 在手机的 **视频**页选择已配对的电脑和采集方式，开启摄像头推流或屏幕共享。按系统提示授权。
+2. 在 Windows 左侧设备栏将该设备 **设为画面**，查看视频预览。
+3. 如果要把手机画面用作 OBS 或会议软件的摄像头，先[配置 Windows 虚拟摄像头](native/virtual-camera/README.md)，再在目标软件中选择 **AirRelay Camera**。
+
+Windows 安装包只安装 AirRelay 桌面应用。虚拟麦克风和虚拟摄像头需要单独配置。
+
+## 常见问题
+
+- **搜不到电脑**。确认两端都打开了 AirRelay，并接入彼此可达的局域网。访客网络可能隔离设备。若只有自动发现失败，可尝试扫码或用电脑的局域网 IP 和服务端口配对。
+- **已配对，但手机没声音**。检查 Windows 混音台是否有音轨电平、手机是否已启用为输出路径，以及手机端是否开启了接收电脑声音。
+- **路由器离手机太远，串流容易卡顿**。如果手机离电脑近，可以让手机接入 Windows 移动热点，再用电脑的热点网卡 IP 连接 AirRelay。热点用于建立局域网连接。AirRelay 目前的配对流程需要两端已有可互通的 IP 网络，应用内 Wi-Fi Direct 建链尚未实现。
+- **关掉 Windows 窗口后仍在串流**。如果开启了关闭窗口后在后台运行，请从系统托盘菜单选择 **退出**，或在应用中关闭对应的输出路径。
+
+## 从源码运行
+
+在 Windows 11 上准备 Rust stable 和 MSVC 构建工具，然后在仓库根目录运行：
 
 ```powershell
 cargo run -p airrelay-desktop
 ```
 
-调试构建中可显式开启设备卡片的界面预览；示例设备有醒目的预览标识，不代表实际发现结果：
-
-```powershell
-$env:AIRRELAY_UI_PREVIEW = '1'
-cargo run -p airrelay-desktop
-Remove-Item Env:AIRRELAY_UI_PREVIEW
-```
-
-需要 Windows 11、Rust stable 与 MSVC 工具链。桌面 UI 当前固定到 Zed GPUI 的发布快照 `gpui-pre 0.3.12` 与 `gpui-pre-platform 0.3.12`（Rust 导出名仍为 `gpui` / `gpui_platform`）。官方 `gpui 0.3.0` 在本机 Rust 1.96 上因依赖中的不稳定 API 无法编译，待上游或工具链兼容后再切换。首次构建需要下载依赖；完成后可使用 Cargo 离线模式。
-
-核心 crate 可独立验证：
-
-```powershell
-cargo test -p relay-protocol -p relay-core
-```
-
-## Windows 打包
-
-在 Windows 11 的 MSVC 开发环境中运行 `./scripts/build-msi.ps1`，生成可安装的 x64 MSI；运行 `./scripts/build-portable.ps1`，生成免安装的 x64 EXE。双击启动请使用 `scripts/build-portable.cmd`，它会保留结果窗口。免安装构建日志保存在 `dist/build-portable.log`。两个脚本都使用带锁定依赖的 Release 构建，输出到 `dist/`。MSI 首次运行会从 NuGet 恢复仓库固定版本的 WiX 工具。使用方法和验证步骤见 [Windows 打包说明](docs/windows-msi.md)。
-
-设计和编码约定见 [docs](docs/README.md)。**解耦边界**：GPUI 只展示状态和发送命令；核心不依赖 UI、系统 API 或网络实现；平台适配器在外层实现核心端口。
+更多资料见 [Android 构建](apps/android/README.md)、[iOS 构建](apps/ios/README.md)和[项目文档](docs/README.md)。
