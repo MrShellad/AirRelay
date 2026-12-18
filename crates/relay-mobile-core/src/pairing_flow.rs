@@ -110,8 +110,9 @@ impl IosAudioEngine {
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
 
+        let peer_id_str = announcement.device_id.as_str().to_string();
         self.discovered.insert(
-            announcement.device_id.as_str().to_string(),
+            peer_id_str.clone(),
             DiscoveredPeerRecord {
                 device_id: announcement.device_id,
                 device_name: announcement.device_name,
@@ -124,6 +125,13 @@ impl IosAudioEngine {
                 capabilities: announcement.capabilities,
             },
         );
+        // Hot-migrate an active outbound mic stream when Bonjour discovers a new IP for the
+        // target PC after a Wi-Fi / hotspot switch (prevents sticking to the stale IP forever).
+        if self.streaming_target_device_id.as_deref() == Some(peer_id_str.as_str())
+            && self.streaming_target_addr != Some(address)
+        {
+            let _ = self.start_mic_stream(&peer_id_str);
+        }
         self.last_error = None;
         Ok(())
     }

@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Network
 import SwiftUI
 import UIKit
 
@@ -162,6 +163,12 @@ final class AirRelayCoordinator: ObservableObject {
     private var wasSessionActiveOnLastRun = false
     private var hasAttemptedLaunchAutoStart = false
     private var lastObservedPairingOutcome: String?
+    private let networkPathMonitor = NWPathMonitor()
+    private let networkMonitorQueue = DispatchQueue(label: "com.airrelay.ios.network-path")
+    private var lastNetworkInterfaceSignature: String?
+    /// Remembered peer ID when an active mic session drops due to network switch so Bonjour
+    /// rediscovery automatically resumes streaming once the peer is reachable again.
+    private var resumeMicTargetOnRecovery: String?
 
     init() {
         loadPersistedPreferences()
@@ -178,6 +185,7 @@ final class AirRelayCoordinator: ObservableObject {
         installGlobalRouteObserver()
         wireVideoPipeline()
         startEngine()
+        startNetworkPathMonitor()
     }
 
     private var lastRemoteMicRequestSeq: UInt64 = 0
@@ -188,6 +196,7 @@ final class AirRelayCoordinator: ObservableObject {
     private var lastRemoteKeyframeRequestSeq: UInt64 = 0
 
     deinit {
+        networkPathMonitor.cancel()
         pendingResumeTask?.cancel()
         interruptionMonitor.stop()
         broadcastBridge.stop()
@@ -922,14 +931,31 @@ final class AirRelayCoordinator: ObservableObject {
             testToneEnabled = false
         }
 
+        // Auto-resume mic streaming if a network switch previously triggered power-saving
+        // standby and the target PC is now reachable again via Bonjour.
+        if !isSessionActive,
+           let recoveryTargetId = resumeMicTargetOnRecovery,
+           next.pairedDevices.contains(where: { $0.deviceId == recoveryTargetId && $0.isOnline }) {
+            resumeMicTargetOnRecovery = nil
+            selectedTargetDeviceId = recoveryTargetId
+            micEnabled = true
+            isSessionActive = true
+            powerSavingNotice = nil
+            startMicChannelIfPermitted(to: recoveryTargetId)
+            appendLog("网络恢复并重新发现目标设备，已自动恢复音频推流")
+        }
+
         // Enforce abnormal-disconnect max reconnect limit to prevent high-load retry loops.
         if isSessionActive && !isPausedByInterruption {
             let maxAttempts = maxReconnectAttempts.rawValue
             if maxAttempts > 0,
                let attempt = next.streaming.reconnectAttempt,
                attempt > UInt32(maxAttempts) {
+                if micEnabled {
+                    resumeMicTargetOnRecovery = next.streaming.targetDeviceId ?? selectedTargetDeviceId
+                }
                 enterPowerSavingStandby(
-                    reason: "与目标设备异常断线且连续 \(maxAttempts) 次重连失败，已自动关闭串流进入省电状态"
+                    reason: "与目标设备异常断线且连续 \(maxAttempts) 次重连失败，已自动暂停并在网络恢复后自动重连"
                 )
                 return
             }
@@ -2310,6 +2336,28 @@ final class AirRelayCoordinator: ObservableObject {
                 micPermission = .undetermined
             }
         }
+    }
+
+    private func startNetworkPathMonitor() {
+        networkPathMonitor.pathUpdateHandler = { [weak self] path in
+            let ifaceSig = path.availableInterfaces
+                .map { "\($0.name):\($0.type)" }
+                .sorted()
+                .joined(separator: ",")
+            let sig = "\(path.status)|\(ifaceSig)"
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let previous = self.lastNetworkInterfaceSignature
+                self.lastNetworkInterfaceSignature = sig
+                guard previous != nil, previous != sig, path.status == .satisfied else {
+                    return
+                }
+                let serviceType = self.snapshot?.bonjourServiceType ?? "_airrelay._udp"
+                self.bonjour.refreshBrowse(serviceType: serviceType)
+                self.appendLog("检测到网络切换，已刷新局域网发现以自动重连")
+            }
+        }
+        networkPathMonitor.start(queue: networkMonitorQueue)
     }
 
     private func ensureMicrophonePermission() async -> Bool {

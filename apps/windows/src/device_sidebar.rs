@@ -116,6 +116,7 @@ impl DesktopView {
     /// active inbound video stream, live remote-control snapshot, and manual-connect devices.
     pub(crate) fn sync_device_online_states(&mut self) -> bool {
         let mut changed = false;
+        let mut migrated_addrs: Vec<(String, std::net::SocketAddr)> = Vec::new();
         for device in &mut self.devices {
             let live_mdns = self
                 .discovery
@@ -154,6 +155,9 @@ impl DesktopView {
                         live_has_camera,
                     )
                     .unwrap_or(live.name);
+                if device.address != live_addr {
+                    migrated_addrs.push((device.id.clone(), live.address));
+                }
                 if device.name != display_name
                     || device.address != live_addr
                     || device.latency_ms != live.latency_ms
@@ -191,6 +195,12 @@ impl DesktopView {
                 device.is_online = next_online;
                 changed = true;
             }
+        }
+        for (dev_id, new_addr) in migrated_addrs {
+            self.audio
+                .update_remote_target_address(&dev_id, new_addr, &mut self.ui);
+            self.synced_mixer_input_peers.remove(&dev_id);
+            self.last_sent_video_sub.remove(&dev_id);
         }
         changed
     }

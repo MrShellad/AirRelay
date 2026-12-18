@@ -4,6 +4,8 @@
 //! GPUI widgets never open sockets or call transport APIs directly; they read
 //! projected view models from `MediaUiState` and invoke methods on this bridge.
 
+use std::time::{Duration, Instant};
+
 use relay_core::discovery::{
     DiscoveredPeer, DiscoveryEvent, DiscoveryPort, DiscoverySnapshot, DiscoveryStatus,
 };
@@ -11,6 +13,8 @@ use relay_protocol::discovery::DeviceId;
 use relay_transport::{LanDiscoveryConfig, LanDiscoveryService, detect_local_endpoint};
 
 use crate::view_model::{DiscoveredDevice, MediaUiState};
+
+const LOCAL_IP_RECHECK_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Application-layer controller for LAN discovery on Windows desktop.
 pub struct DiscoveryBridge {
@@ -20,6 +24,7 @@ pub struct DiscoveryBridge {
     snapshot: DiscoverySnapshot,
     adapter: Option<LanDiscoveryService>,
     pending_events: Vec<DiscoveryEvent>,
+    last_endpoint_check: Instant,
 }
 
 impl DiscoveryBridge {
@@ -60,6 +65,7 @@ impl DiscoveryBridge {
             snapshot,
             adapter,
             pending_events: Vec::with_capacity(16),
+            last_endpoint_check: std::time::Instant::now(),
         }
     }
 
@@ -105,25 +111,60 @@ impl DiscoveryBridge {
     }
 
     /// Drains non-blocking events from the transport adapter and projects pre-filtered changes into `ui`.
+    /// Periodically detects local IP/NIC changes (e.g., Ethernet ↔ Wi-Fi switch) and restarts mDNS
+    /// advertisement so mobile peers immediately discover the PC's new IP.
     /// Returns `true` if any discovery state changed.
     pub fn poll_and_project(
         &mut self,
         ui: &mut MediaUiState,
         excluded_device_ids: &[String],
     ) -> bool {
-        let Some(adapter) = self.adapter.as_ref() else {
-            return false;
-        };
-        self.pending_events.clear();
-        adapter.poll_events(&mut self.pending_events);
-        if self.pending_events.is_empty() {
-            return false;
+        let mut changed = false;
+        let now = Instant::now();
+        if now.saturating_duration_since(self.last_endpoint_check) >= LOCAL_IP_RECHECK_INTERVAL {
+            self.last_endpoint_check = now;
+            let current_endpoint = detect_local_endpoint(self.service_port);
+            if current_endpoint != self.snapshot.local_endpoint {
+                self.snapshot
+                    .apply(DiscoveryEvent::LocalEndpointUpdated(current_endpoint));
+                if let Some(prev) = self.adapter.take() {
+                    drop(prev);
+                }
+                let config = LanDiscoveryConfig::for_windows_desktop(
+                    self.local_device_id.clone(),
+                    self.local_device_name.clone(),
+                    self.service_port,
+                );
+                match LanDiscoveryService::start(config) {
+                    Ok(service) => {
+                        self.adapter = Some(service);
+                        self.snapshot
+                            .apply(DiscoveryEvent::StatusChanged(DiscoveryStatus::Scanning));
+                    }
+                    Err(err) => {
+                        self.snapshot.apply(DiscoveryEvent::Error {
+                            reason: err.to_string(),
+                        });
+                    }
+                }
+                changed = true;
+            }
         }
-        for event in self.pending_events.drain(..) {
-            self.snapshot.apply(event);
+
+        if let Some(adapter) = self.adapter.as_ref() {
+            self.pending_events.clear();
+            adapter.poll_events(&mut self.pending_events);
+            if !self.pending_events.is_empty() {
+                for event in self.pending_events.drain(..) {
+                    self.snapshot.apply(event);
+                }
+                changed = true;
+            }
         }
-        self.project_into(ui, excluded_device_ids);
-        true
+        if changed {
+            self.project_into(ui, excluded_device_ids);
+        }
+        changed
     }
 
     /// Triggers an active LAN scan without blocking the UI thread.
@@ -241,6 +282,7 @@ mod tests {
             snapshot,
             adapter: None,
             pending_events: Vec::new(),
+            last_endpoint_check: std::time::Instant::now(),
         };
         let mut ui = MediaUiState::default();
         bridge.project_into(&mut ui, &[]);

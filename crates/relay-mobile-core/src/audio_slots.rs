@@ -547,16 +547,16 @@ impl AudioPlaybackSink for AudioReceiveSlot {
 
         let free = producer.slots();
         let to_write = samples.len().min(free) & !1;
-        if to_write > 0 {
-            if let Ok(mut chunk) = producer.write_chunk(to_write) {
-                let (first, second) = chunk.as_mut_slices();
-                let split = first.len();
-                first.copy_from_slice(&samples[..split]);
-                if !second.is_empty() {
-                    second.copy_from_slice(&samples[split..to_write]);
-                }
-                chunk.commit_all();
+        if to_write > 0
+            && let Ok(mut chunk) = producer.write_chunk(to_write)
+        {
+            let (first, second) = chunk.as_mut_slices();
+            let split = first.len();
+            first.copy_from_slice(&samples[..split]);
+            if !second.is_empty() {
+                second.copy_from_slice(&samples[split..to_write]);
             }
+            chunk.commit_all();
         }
 
         let filled_samples = MAX_RX_PLAYBACK_SAMPLES.saturating_sub(producer.slots());

@@ -44,6 +44,11 @@ pub const KNOWN_AUDIO_APPS: &[KnownAudioApp] = &[
         category: AudioAppCategory::Music,
     },
     KnownAudioApp {
+        exe_lower: "spotifylauncher.exe",
+        display_name: "Spotify",
+        category: AudioAppCategory::Music,
+    },
+    KnownAudioApp {
         exe_lower: "kugou.exe",
         display_name: "酷狗音乐",
         category: AudioAppCategory::Music,
@@ -261,6 +266,50 @@ struct MatchedProcess {
     exe_path: Option<PathBuf>,
 }
 
+/// Maps UI-shell apps whose Windows audio playback runs in a separate sibling service process
+/// (outside the UI process's child tree) to that companion audio engine executable.
+pub fn companion_audio_engine_exe(exe_lower: &str) -> Option<&'static str> {
+    match exe_lower {
+        // Microsoft Store Apple Music renders audio inside `AMPLibraryAgent.exe` (launched by
+        // DCOM/AppModel rather than as a child of `AppleMusic.exe`).
+        "applemusic.exe" => Some("amplibraryagent.exe"),
+        _ => None,
+    }
+}
+
+/// Picks the best root process from `members`: prefers the root process with the largest
+/// descendant subtree (to skip idle background/helper roots in Chromium/Electron apps),
+/// tie-breaking by lowest PID.
+fn select_primary_root(members: &[MatchedProcess]) -> Option<&MatchedProcess> {
+    let member_pids: HashSet<u32> = members.iter().map(|m| m.pid).collect();
+    let parent_map: HashMap<u32, Option<u32>> =
+        members.iter().map(|m| (m.pid, m.parent_pid)).collect();
+
+    let mut subtree_counts: HashMap<u32, usize> = HashMap::new();
+    for m in members {
+        let mut cur = m.pid;
+        let mut hops = 0usize;
+        while let Some(Some(parent)) = parent_map.get(&cur) {
+            if !member_pids.contains(parent) || hops >= members.len() {
+                break;
+            }
+            cur = *parent;
+            hops += 1;
+        }
+        *subtree_counts.entry(cur).or_insert(0) += 1;
+    }
+
+    members
+        .iter()
+        .filter(|m| m.parent_pid.is_none_or(|p| !member_pids.contains(&p)))
+        .max_by(|a, b| {
+            let ca = subtree_counts.get(&a.pid).copied().unwrap_or(1);
+            let cb = subtree_counts.get(&b.pid).copied().unwrap_or(1);
+            ca.cmp(&cb).then_with(|| b.pid.cmp(&a.pid))
+        })
+        .or_else(|| members.iter().min_by_key(|m| m.pid))
+}
+
 /// Scans running Windows processes and returns ONLY applications matching `KNOWN_AUDIO_APPS`.
 /// Always excludes the current AirRelay process itself.
 pub fn list_capturable_applications() -> Vec<AudioProcessEntry> {
@@ -271,12 +320,25 @@ pub fn list_capturable_applications() -> Vec<AudioProcessEntry> {
     let self_pid = std::process::id();
 
     let mut groups: HashMap<usize, Vec<MatchedProcess>> = HashMap::new();
+    let mut companion_engines: HashMap<String, Vec<MatchedProcess>> = HashMap::new();
     for (&pid, proc_info) in sys.processes() {
         let pid_u32 = pid.as_u32();
         if pid_u32 == 0 || pid_u32 == self_pid {
             continue;
         }
         let exe_name = proc_info.name().to_string_lossy().trim().to_string();
+        let exe_lower = exe_name.to_ascii_lowercase();
+        if exe_lower == "amplibraryagent.exe" {
+            companion_engines
+                .entry(exe_lower.clone())
+                .or_default()
+                .push(MatchedProcess {
+                    pid: pid_u32,
+                    parent_pid: proc_info.parent().map(Pid::as_u32),
+                    exe_name: exe_name.clone(),
+                    exe_path: proc_info.exe().map(Path::to_path_buf),
+                });
+        }
         let Some((catalog_idx, _)) = lookup_known_app(&exe_name) else {
             continue;
         };
@@ -291,21 +353,21 @@ pub fn list_capturable_applications() -> Vec<AudioProcessEntry> {
     let mut ranked: Vec<(usize, AudioProcessEntry)> = Vec::with_capacity(groups.len());
     for (catalog_idx, members) in groups {
         let known = KNOWN_AUDIO_APPS[catalog_idx];
-        let member_pids: HashSet<u32> = members.iter().map(|m| m.pid).collect();
-        let root = members
-            .iter()
-            .filter(|m| m.parent_pid.is_none_or(|p| !member_pids.contains(&p)))
-            .min_by_key(|m| m.pid)
-            .or_else(|| members.iter().min_by_key(|m| m.pid));
-
-        let Some(root) = root else {
+        let Some(root) = select_primary_root(&members) else {
             continue;
         };
+        // Keep the UI shell's native icon, but bind capture PID to the companion audio engine
+        // process when the app renders audio out-of-tree (e.g. Apple Music -> AMPLibraryAgent).
         let icon_png = extract_native_icon_png(root.pid, root.exe_path.as_deref());
+        let capture_pid = companion_audio_engine_exe(known.exe_lower)
+            .and_then(|engine_exe| companion_engines.get(engine_exe))
+            .and_then(|engine_procs| select_primary_root(engine_procs))
+            .map(|engine_root| engine_root.pid)
+            .unwrap_or(root.pid);
         ranked.push((
             catalog_idx,
             AudioProcessEntry {
-                pid: root.pid,
+                pid: capture_pid,
                 app_name: known.display_name.to_string(),
                 exe_name: root.exe_name.clone(),
                 category: known.category,
@@ -315,7 +377,14 @@ pub fn list_capturable_applications() -> Vec<AudioProcessEntry> {
     }
 
     ranked.sort_by_key(|(idx, _)| *idx);
-    ranked.into_iter().map(|(_, entry)| entry).collect()
+    // Deduplicate aliases sharing the same display name (e.g. Spotify.exe & SpotifyLauncher.exe),
+    // keeping the highest-priority catalog entry.
+    let mut seen_names: HashSet<String> = HashSet::new();
+    ranked
+        .into_iter()
+        .filter(|(_, entry)| seen_names.insert(entry.app_name.clone()))
+        .map(|(_, entry)| entry)
+        .collect()
 }
 
 fn extract_native_icon_png(pid: u32, exe_path: Option<&Path>) -> Option<Vec<u8>> {
@@ -343,6 +412,14 @@ mod tests {
 
         let (_, chrome) = lookup_known_app("chrome.exe").unwrap();
         assert_eq!(chrome.category, AudioAppCategory::Browser);
+
+        let (_, spotify_launcher) = lookup_known_app("SpotifyLauncher.exe").unwrap();
+        assert_eq!(spotify_launcher.display_name, "Spotify");
+        assert_eq!(spotify_launcher.category, AudioAppCategory::Music);
+        assert_eq!(
+            super::companion_audio_engine_exe("applemusic.exe"),
+            Some("amplibraryagent.exe")
+        );
 
         assert!(lookup_known_app("svchost.exe").is_none());
         assert!(lookup_known_app("random-updater.exe").is_none());

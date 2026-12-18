@@ -14,6 +14,24 @@ impl AudioBridge {
         self.selected_remote_targets.contains_key(device_id)
     }
 
+    /// Hot-migrates a paired device's target address when mDNS discovers a new IP after a
+    /// network switch, re-targeting any active outbound QUIC stream without user intervention.
+    pub fn update_remote_target_address(
+        &mut self,
+        device_id: &str,
+        new_addr: SocketAddr,
+        ui: &mut MediaUiState,
+    ) {
+        if let Some(slot) = self.selected_remote_targets.get_mut(device_id) {
+            *slot = new_addr;
+        }
+        if let Some(&old_addr) = self.sending_targets.get(device_id)
+            && old_addr != new_addr
+        {
+            self.activate_remote_stream_for_internal(device_id, new_addr, ui, true);
+        }
+    }
+
     /// Selects/adds `device_id` as a remote Output Track in Output Routes without
     /// immediately enabling it (user enables via the route's enable button, and Master Bus
     /// `remote_enabled` gates actual QUIC streaming).
