@@ -62,6 +62,7 @@ internal object AirRelayNative {
     ): Int
 
     external fun nativePushMetadataJson(handle: Long, payloadJson: String): Int
+    external fun nativeResetDiagnostics(handle: Long): Int
 
     external fun nativePushAudioF32(handle: Long, samples: FloatArray, sampleCount: Int): Int
     external fun nativePullAudioF32(handle: Long, outSamples: FloatArray, maxSamples: Int): Int

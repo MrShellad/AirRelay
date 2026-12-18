@@ -273,15 +273,56 @@ enum class AppAppearanceMode(val key: String, val label: String) {
     }
 }
 
-enum class VideoSourceMode(val shortTitle: String) {
-    CAMERA("摄像头"),
-    SCREEN_BROADCAST("屏幕共享")
+enum class AudioCaptureMode(val wireKey: String, val shortTitle: String, val title: String) {
+    MICROPHONE("microphone", "麦克风", "麦克风"),
+    SYSTEM_AUDIO("system_audio", "系统音", "系统内录"),
+    MIXED("mixed", "混合", "麦克风 + 系统音");
+
+    val usesMicrophone: Boolean get() = this == MICROPHONE || this == MIXED
+    val usesSystemAudio: Boolean get() = this == SYSTEM_AUDIO || this == MIXED
+
+    companion object {
+        fun fromKey(raw: String?): AudioCaptureMode =
+            entries.firstOrNull { it.wireKey == raw } ?: MICROPHONE
+    }
+}
+
+enum class VideoSourceMode(val shortTitle: String, val title: String) {
+    CAMERA("摄像头", "摄像头采集"),
+    SCREEN_BROADCAST("录屏", "屏幕录制")
 }
 
 enum class VideoResolutionPreset(val width: Int, val height: Int, val label: String) {
     HD_720P(1280, 720, "720p"),
     FHD_1080P(1920, 1080, "1080p")
 }
+
+enum class VideoFpsPreset(val fps: Int, val label: String) {
+    FPS_30(30, "30 fps"),
+    FPS_60(60, "60 fps");
+
+    companion object {
+        fun fromFps(fps: Int): VideoFpsPreset = if (fps >= 50) FPS_60 else FPS_30
+    }
+}
+
+enum class VideoBitratePreset(val bps: Int, val label: String) {
+    MBPS_2(2_000_000, "2 Mbps"),
+    MBPS_4(4_000_000, "4 Mbps"),
+    MBPS_6(6_000_000, "6 Mbps"),
+    MBPS_10(10_000_000, "10 Mbps");
+
+    companion object {
+        fun fromBps(bps: Int): VideoBitratePreset =
+            entries.minByOrNull { kotlin.math.abs(it.bps - bps) } ?: MBPS_4
+    }
+}
+
+data class DiagnosticLogEntry(
+    val timestamp: String,
+    val message: String,
+    val isWarning: Boolean = false
+)
 
 data class VideoStreamTelemetry(
     val active: Boolean = false,

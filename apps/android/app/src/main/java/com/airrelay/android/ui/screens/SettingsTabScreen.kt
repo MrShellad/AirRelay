@@ -60,6 +60,7 @@ import com.airrelay.android.ui.theme.AirRelayTokens
 @Composable
 fun SettingsTabScreen(
     state: AirRelayUiState,
+    isLargeScreen: Boolean,
     onToggleAutoStart: (Boolean) -> Unit,
     onSelectAutoStartTarget: (String?) -> Unit,
     onToggleRestoreLastOnly: (Boolean) -> Unit,
@@ -73,6 +74,7 @@ fun SettingsTabScreen(
     onSelectMaxReconnectAttempts: (MaxReconnectAttemptsPreset) -> Unit,
     onSelectAppearanceMode: (AppAppearanceMode) -> Unit,
     onToggleHaptics: (Boolean) -> Unit,
+    onToggleDiagnosticLogging: (Boolean) -> Unit,
     onUpdateLocalDeviceName: (String) -> Unit,
     onOpenDiagnostics: () -> Unit,
     onOpenSystemSettings: () -> Unit
@@ -82,10 +84,7 @@ fun SettingsTabScreen(
     val paired = state.snapshot?.pairedDevices.orEmpty()
     val port = state.snapshot?.servicePort ?: 8899
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
+    val leftColumnContent: @Composable () -> Unit = {
         // 1. Launch & Automation
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionHeader(title = "启动与自动化")
@@ -137,7 +136,7 @@ fun SettingsTabScreen(
                                 )
                                 paired.forEach { dev ->
                                     DropdownMenuItem(
-                                        text = { Text(dev.displayName, color = AirRelayTokens.TextPrimary, fontSize = 13.sp) },
+                                        text = { Text(state.displayNameFor(dev), color = AirRelayTokens.TextPrimary, fontSize = 13.sp) },
                                         onClick = {
                                             showTargetMenu = false
                                             onSelectAutoStartTarget(dev.deviceId)
@@ -331,7 +330,9 @@ fun SettingsTabScreen(
                 )
             }
         }
+    }
 
+    val rightColumnContent: @Composable () -> Unit = {
         // 4. Appearance & Haptics
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionHeader(title = "外观与交互")
@@ -380,6 +381,14 @@ fun SettingsTabScreen(
                 PermissionRow(label = "相机（CAMERA）", granted = state.hasCameraPermission)
                 Spacer(modifier = Modifier.height(10.dp))
                 PermissionRow(label = "前台服务通知（POST_NOTIFICATIONS）", granted = state.hasNotificationPermission)
+                Spacer(modifier = Modifier.height(12.dp))
+                SettingToggleRow(
+                    title = "记录诊断日志",
+                    subtitle = "仅记录连接状态、重连与性能事件，不含媒体内容",
+                    checked = state.diagnosticLoggingEnabled,
+                    onCheckedChange = onToggleDiagnosticLogging,
+                    activeColor = AirRelayTokens.StatusGreen
+                )
                 Spacer(modifier = Modifier.height(14.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -424,9 +433,38 @@ fun SettingsTabScreen(
                 AboutInfoRow("应用版本", "v${BuildConfig.VERSION_NAME}")
                 AboutInfoRow("配对 / QUIC 端口", "$port")
                 AboutInfoRow("免加密 UDP 端口", "${port + 1000}")
-                AboutInfoRow("视频 H.264 UDP 端口", "${VideoUdpSender.videoPortFor(port)}")
+                AboutInfoRow("视频 H.264 UDP/TCP 端口", "${VideoUdpSender.videoPortFor(port)}")
                 AboutInfoRow("传输引擎核心", "Rust Quinn + Mousiki Opus")
             }
+        }
+    }
+
+    if (isLargeScreen) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                leftColumnContent()
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                rightColumnContent()
+            }
+        }
+    } else {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            leftColumnContent()
+            rightColumnContent()
         }
     }
 

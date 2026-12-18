@@ -3,8 +3,12 @@ package com.airrelay.android.app
 import android.content.Context
 import com.airrelay.android.core.AppAppearanceMode
 import com.airrelay.android.core.AudioBitratePreset
+import com.airrelay.android.core.AudioCaptureMode
 import com.airrelay.android.core.IdleAutoStopPreset
 import com.airrelay.android.core.MaxReconnectAttemptsPreset
+import com.airrelay.android.core.VideoBitratePreset
+import com.airrelay.android.core.VideoFpsPreset
+import com.airrelay.android.core.VideoResolutionPreset
 
 /**
  * Lightweight local settings store for Android client automation, audio quality,
@@ -48,6 +52,40 @@ class AirRelayPreferences(context: Context) {
     var denoiseLevel: Int
         get() = prefs.getInt(KEY_DENOISE_LEVEL, 0).coerceIn(0, 2)
         set(value) = prefs.edit().putInt(KEY_DENOISE_LEVEL, value.coerceIn(0, 2)).apply()
+
+    var audioCaptureMode: AudioCaptureMode
+        get() = AudioCaptureMode.fromKey(prefs.getString(KEY_AUDIO_CAPTURE_MODE, AudioCaptureMode.MICROPHONE.wireKey))
+        set(value) = prefs.edit().putString(KEY_AUDIO_CAPTURE_MODE, value.wireKey).apply()
+
+    var micGainPercent: Int
+        get() = prefs.getInt(KEY_MIC_GAIN_PERCENT, 100).coerceIn(0, 150)
+        set(value) = prefs.edit().putInt(KEY_MIC_GAIN_PERCENT, value.coerceIn(0, 150)).apply()
+
+    var videoResolution: VideoResolutionPreset
+        get() = VideoResolutionPreset.entries.firstOrNull {
+            it.label == prefs.getString(KEY_VIDEO_RESOLUTION, VideoResolutionPreset.HD_720P.label)
+        } ?: VideoResolutionPreset.HD_720P
+        set(value) = prefs.edit().putString(KEY_VIDEO_RESOLUTION, value.label).apply()
+
+    var videoFps: VideoFpsPreset
+        get() = VideoFpsPreset.fromFps(prefs.getInt(KEY_VIDEO_FPS, VideoFpsPreset.FPS_30.fps))
+        set(value) = prefs.edit().putInt(KEY_VIDEO_FPS, value.fps).apply()
+
+    var videoBitrate: VideoBitratePreset
+        get() = VideoBitratePreset.fromBps(prefs.getInt(KEY_VIDEO_BITRATE, VideoBitratePreset.MBPS_4.bps))
+        set(value) = prefs.edit().putInt(KEY_VIDEO_BITRATE, value.bps).apply()
+
+    var cameraMirrored: Boolean
+        get() = prefs.getBoolean(KEY_CAMERA_MIRRORED, false)
+        set(value) = prefs.edit().putBoolean(KEY_CAMERA_MIRRORED, value).apply()
+
+    var broadcastSystemAudioEnabled: Boolean
+        get() = prefs.getBoolean(KEY_BROADCAST_SYS_AUDIO, true)
+        set(value) = prefs.edit().putBoolean(KEY_BROADCAST_SYS_AUDIO, value).apply()
+
+    var diagnosticLoggingEnabled: Boolean
+        get() = prefs.getBoolean(KEY_DIAGNOSTIC_LOGGING, true)
+        set(value) = prefs.edit().putBoolean(KEY_DIAGNOSTIC_LOGGING, value).apply()
 
     var idleAutoStopPreset: IdleAutoStopPreset
         get() = IdleAutoStopPreset.fromMinutes(prefs.getInt(KEY_IDLE_AUTO_STOP_MIN, IdleAutoStopPreset.MIN_15.minutes))
@@ -128,5 +166,13 @@ class AirRelayPreferences(context: Context) {
         private const val KEY_CUSTOM_DEVICE_NAME = "custom_device_name"
         private const val KEY_ALIAS_PREFIX = "remote_alias_"
         private const val KEY_ICON_PREFIX = "remote_icon_"
+        private const val KEY_AUDIO_CAPTURE_MODE = "audio_capture_mode"
+        private const val KEY_MIC_GAIN_PERCENT = "mic_gain_percent"
+        private const val KEY_VIDEO_RESOLUTION = "video_resolution"
+        private const val KEY_VIDEO_FPS = "video_fps"
+        private const val KEY_VIDEO_BITRATE = "video_bitrate"
+        private const val KEY_CAMERA_MIRRORED = "camera_mirrored"
+        private const val KEY_BROADCAST_SYS_AUDIO = "broadcast_sys_audio"
+        private const val KEY_DIAGNOSTIC_LOGGING = "diagnostic_logging"
     }
 }

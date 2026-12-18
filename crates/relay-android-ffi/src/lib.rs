@@ -532,6 +532,20 @@ pub extern "system" fn Java_com_airrelay_android_core_AirRelayNative_nativePushM
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_airrelay_android_core_AirRelayNative_nativeResetDiagnostics(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jint {
+    let Some(h) = handle_ref(handle) else {
+        return STATUS_ERR_INVALID_ARG;
+    };
+    h.ingest_slot.reset_diagnostics();
+    h.receive_slot.reset_diagnostics();
+    STATUS_OK
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_airrelay_android_core_AirRelayNative_nativePushAudioF32(
     env: JNIEnv,
     _class: JClass,

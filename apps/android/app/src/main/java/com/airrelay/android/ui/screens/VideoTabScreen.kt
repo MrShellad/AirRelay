@@ -1,7 +1,13 @@
 package com.airrelay.android.ui.screens
 
+import android.util.Size
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
@@ -19,15 +25,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -37,8 +49,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.airrelay.android.app.AirRelayUiState
+import com.airrelay.android.core.VideoBitratePreset
+import com.airrelay.android.core.VideoFpsPreset
 import com.airrelay.android.core.VideoResolutionPreset
 import com.airrelay.android.core.VideoSourceMode
+import com.airrelay.android.platform.VideoUdpSender
 import com.airrelay.android.ui.components.AirRelayButton
 import com.airrelay.android.ui.components.AirRelayButtonSize
 import com.airrelay.android.ui.components.AirRelayButtonStyle
@@ -50,11 +65,15 @@ import com.airrelay.android.ui.components.SurfaceCard
 import com.airrelay.android.ui.theme.AirRelayIcon
 import com.airrelay.android.ui.theme.AirRelayTokens
 import com.airrelay.android.ui.theme.PhosphorIcon
+import java.util.concurrent.Executors
 
 /**
- * Tab 2: Video ("视频") — mirrors iOS `VideoTabView`.
- * On Android Pad (`isLargeScreen = true`), renders a side-by-side landscape studio layout:
- * large camera/screen stage on the left, fixed-width controls column on the right.
+ * Tab 2: Video ("视频") — aligned 1-to-1 with iOS `VideoTabView`:
+ * - Live CameraX preview + ImageAnalysis feeding hardware MediaCodec H.264 encoder
+ * - Resolution (720p / 1080p), FPS (30 / 60 fps), Bitrate (2 / 4 / 6 / 10 Mbps), Mirror, Torch, Flip
+ * - Screen Broadcast (MediaProjection + optional system audio capture)
+ * - Master Video Stream toggle + Start/Stop button
+ * - Side-by-side studio layout on Android Pad (`isLargeScreen = true`)
  */
 @Composable
 fun VideoTabScreen(
@@ -62,9 +81,16 @@ fun VideoTabScreen(
     isLargeScreen: Boolean,
     onSelectSourceMode: (VideoSourceMode) -> Unit,
     onSelectResolution: (VideoResolutionPreset) -> Unit,
+    onSelectFps: (VideoFpsPreset) -> Unit,
+    onSelectBitrate: (VideoBitratePreset) -> Unit,
+    onToggleCameraMirrored: (Boolean) -> Unit,
+    onToggleBroadcastSystemAudio: (Boolean) -> Unit,
+    onToggleVideoEnabled: (Boolean) -> Unit,
+    onToggleSession: () -> Unit,
+    onToggleTorch: () -> Unit,
     onFlipCamera: () -> Unit,
+    onCameraFrameAvailable: (ImageProxy) -> Unit,
     onRequestCameraPermission: () -> Unit,
-    onStartCameraStream: () -> Unit,
     onRequestScreenBroadcast: () -> Unit,
     onStopVideo: () -> Unit
 ) {
@@ -83,35 +109,66 @@ fun VideoTabScreen(
                 ) {
                     CameraPreviewCard(
                         state = state,
-                        previewHeight = 420.dp,
+                        previewHeight = 440.dp,
+                        onToggleTorch = onToggleTorch,
                         onFlipCamera = onFlipCamera,
+                        onCameraFrameAvailable = onCameraFrameAvailable,
                         onRequestCameraPermission = onRequestCameraPermission,
                         modifier = Modifier.weight(1f)
                     )
                     Column(
-                        modifier = Modifier.width(340.dp),
+                        modifier = Modifier.width(360.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        VideoSettingsCard(state = state, onSelectResolution = onSelectResolution)
-                        CameraStreamStatusCard(state = state, onStartCameraStream = onStartCameraStream, onStopVideo = onStopVideo)
+                        CameraSettingsCard(
+                            state = state,
+                            onSelectResolution = onSelectResolution,
+                            onSelectFps = onSelectFps,
+                            onSelectBitrate = onSelectBitrate,
+                            onToggleCameraMirrored = onToggleCameraMirrored
+                        )
+                        VideoMasterToggleCard(
+                            state = state,
+                            onToggleVideoEnabled = onToggleVideoEnabled,
+                            onToggleSession = onToggleSession
+                        )
                     }
                 }
             } else {
                 CameraPreviewCard(
                     state = state,
                     previewHeight = 290.dp,
+                    onToggleTorch = onToggleTorch,
                     onFlipCamera = onFlipCamera,
+                    onCameraFrameAvailable = onCameraFrameAvailable,
                     onRequestCameraPermission = onRequestCameraPermission
                 )
-                VideoSettingsCard(state = state, onSelectResolution = onSelectResolution)
-                CameraStreamStatusCard(state = state, onStartCameraStream = onStartCameraStream, onStopVideo = onStopVideo)
+                CameraSettingsCard(
+                    state = state,
+                    onSelectResolution = onSelectResolution,
+                    onSelectFps = onSelectFps,
+                    onSelectBitrate = onSelectBitrate,
+                    onToggleCameraMirrored = onToggleCameraMirrored
+                )
+                VideoMasterToggleCard(
+                    state = state,
+                    onToggleVideoEnabled = onToggleVideoEnabled,
+                    onToggleSession = onToggleSession
+                )
             }
         } else {
             ScreenBroadcastCard(
                 state = state,
                 onSelectResolution = onSelectResolution,
+                onSelectFps = onSelectFps,
+                onToggleBroadcastSystemAudio = onToggleBroadcastSystemAudio,
                 onRequestScreenBroadcast = onRequestScreenBroadcast,
                 onStopVideo = onStopVideo
+            )
+            VideoMasterToggleCard(
+                state = state,
+                onToggleVideoEnabled = onToggleVideoEnabled,
+                onToggleSession = onToggleSession
             )
         }
     }
@@ -122,6 +179,12 @@ private fun SourceModePickerCard(
     state: AirRelayUiState,
     onSelectSourceMode: (VideoSourceMode) -> Unit
 ) {
+    val port = VideoUdpSender.videoPortFor(state.snapshot?.servicePort ?: 8899)
+    val badgeText = when {
+        state.videoTelemetry.active -> "推流中 · $port"
+        state.videoSourceMode == VideoSourceMode.CAMERA -> "MediaCodec H.264"
+        else -> "MediaProjection 录屏"
+    }
     SurfaceCard(contentPadding = 14.dp) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -135,7 +198,7 @@ private fun SourceModePickerCard(
                 fontWeight = FontWeight.Medium
             )
             StatusBadgePill(
-                text = if (state.videoTelemetry.active) "H.264 推流中" else "硬件 H.264 编码",
+                text = badgeText,
                 foreground = if (state.videoTelemetry.active) AirRelayTokens.StatusGreen else AirRelayTokens.AccentCyan,
                 background = (if (state.videoTelemetry.active) AirRelayTokens.StatusGreen else AirRelayTokens.AccentCyan).copy(alpha = 0.16f)
             )
@@ -143,7 +206,7 @@ private fun SourceModePickerCard(
         Spacer(modifier = Modifier.height(10.dp))
         SegmentedChoiceBar(
             options = VideoSourceMode.entries.map { it.shortTitle },
-            selectedIndex = VideoSourceMode.entries.indexOf(state.videoSourceMode),
+            selectedIndex = VideoSourceMode.entries.indexOf(state.videoSourceMode).coerceAtLeast(0),
             onSelect = { idx -> onSelectSourceMode(VideoSourceMode.entries[idx]) }
         )
     }
@@ -153,7 +216,9 @@ private fun SourceModePickerCard(
 private fun CameraPreviewCard(
     state: AirRelayUiState,
     previewHeight: Dp,
+    onToggleTorch: () -> Unit,
     onFlipCamera: () -> Unit,
+    onCameraFrameAvailable: (ImageProxy) -> Unit,
     onRequestCameraPermission: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -190,7 +255,7 @@ private fun CameraPreviewCard(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "授予相机权限以启用本地取景与硬件编码预览",
+                        text = "授予相机权限以启用摄像头预览与硬件 H.264 推流",
                         color = AirRelayTokens.TextSecondary,
                         fontSize = 12.sp,
                         textAlign = TextAlign.Center
@@ -204,56 +269,82 @@ private fun CameraPreviewCard(
                     )
                 }
             } else {
-                if (!state.videoEnabled) {
-                    CameraXPreviewSurface(
-                        useFrontCamera = state.useFrontCamera,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                CameraXPreviewAndEncoderSurface(
+                    useFrontCamera = state.useFrontCamera,
+                    torchEnabled = state.torchEnabled,
+                    resolution = state.videoResolution,
+                    onFrameAvailable = onCameraFrameAvailable,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                val overlayText = if (state.videoTelemetry.active && state.videoTelemetry.fps > 0) {
+                    "LIVE · ${state.videoTelemetry.fps}/${state.videoFps.fps} fps"
                 } else {
-                    Text(
-                        text = "正在向电脑推送摄像头画面",
-                        color = AirRelayTokens.TextSecondary,
-                        modifier = Modifier.align(Alignment.Center)
-                    )
+                    "${if (state.useFrontCamera) "前置" else "后置"} · ${state.videoResolution.label} ${state.videoFps.label}"
                 }
 
-                // Top-left status overlay
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(10.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.58f))
+                        .background(Color.Black.copy(alpha = 0.60f))
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    StatusDot(color = if (state.videoTelemetry.active) AirRelayTokens.StatusRed else AirRelayTokens.StatusGreen, size = 7.dp)
+                    StatusDot(
+                        color = if (state.videoTelemetry.active) AirRelayTokens.StatusRed else AirRelayTokens.StatusGreen,
+                        size = 7.dp
+                    )
                     Text(
-                        text = "${if (state.useFrontCamera) "前置" else "后置"} · ${state.videoResolution.label} ${state.videoFps}fps",
+                        text = overlayText,
                         color = Color.White,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace
                     )
                 }
 
-                // Top-right camera flip button
-                Box(
+                Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(10.dp)
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.58f))
-                        .clickable(onClick = onFlipCamera),
-                    contentAlignment = Alignment.Center
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    PhosphorIcon(
-                        icon = AirRelayIcon.Refresh,
-                        contentDescription = "切换前后摄像头",
-                        size = 16.dp,
-                        tint = Color.White
-                    )
+                    if (!state.useFrontCamera) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (state.torchEnabled) AirRelayTokens.StatusAmber else Color.Black.copy(alpha = 0.60f))
+                                .clickable(onClick = onToggleTorch)
+                                .padding(horizontal = 11.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (state.torchEnabled) "关灯" else "补光",
+                                color = if (state.torchEnabled) Color.Black else Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.60f))
+                            .clickable(onClick = onFlipCamera),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        PhosphorIcon(
+                            icon = AirRelayIcon.Refresh,
+                            contentDescription = "切换前后摄像头",
+                            size = 16.dp,
+                            tint = Color.White
+                        )
+                    }
                 }
             }
         }
@@ -261,8 +352,11 @@ private fun CameraPreviewCard(
 }
 
 @Composable
-private fun CameraXPreviewSurface(
+private fun CameraXPreviewAndEncoderSurface(
     useFrontCamera: Boolean,
+    torchEnabled: Boolean,
+    resolution: VideoResolutionPreset,
+    onFrameAvailable: (ImageProxy) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -272,31 +366,61 @@ private fun CameraXPreviewSurface(
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
     }
+    var boundCamera by remember { mutableStateOf<Camera?>(null) }
 
-    DisposableEffect(useFrontCamera, lifecycleOwner) {
+    DisposableEffect(torchEnabled, boundCamera) {
+        runCatching { boundCamera?.cameraControl?.enableTorch(torchEnabled) }
+        onDispose {}
+    }
+
+    DisposableEffect(useFrontCamera, resolution, lifecycleOwner) {
+        val analysisExecutor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "airrelay-cam-encode").apply { isDaemon = true }
+        }
         val future = ProcessCameraProvider.getInstance(context)
-        val executor = ContextCompat.getMainExecutor(context)
-        var disposed = false
+        val mainExecutor = ContextCompat.getMainExecutor(context)
         val listener = Runnable {
-            if (disposed) return@Runnable
             runCatching {
                 val provider = future.get()
                 val preview = Preview.Builder().build().also {
                     it.surfaceProvider = previewView.surfaceProvider
                 }
+                val resSelector = ResolutionSelector.Builder()
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(resolution.width, resolution.height),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+                        )
+                    )
+                    .build()
+                val analysis = ImageAnalysis.Builder()
+                    .setResolutionSelector(resSelector)
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+                    .also { useCase ->
+                        useCase.setAnalyzer(analysisExecutor) { image ->
+                            try {
+                                onFrameAvailable(image)
+                            } finally {
+                                image.close()
+                            }
+                        }
+                    }
+
                 val selector = if (useFrontCamera) {
                     CameraSelector.DEFAULT_FRONT_CAMERA
                 } else {
                     CameraSelector.DEFAULT_BACK_CAMERA
                 }
                 provider.unbindAll()
-                provider.bindToLifecycle(lifecycleOwner, selector, preview)
+                boundCamera = provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
             }
         }
-        future.addListener(listener, executor)
+        future.addListener(listener, mainExecutor)
         onDispose {
-            disposed = true
-            if (future.isDone) runCatching { future.get().unbindAll() }
+            runCatching { boundCamera?.cameraControl?.enableTorch(false) }
+            runCatching { future.get().unbindAll() }
+            analysisExecutor.shutdown()
         }
     }
 
@@ -304,64 +428,82 @@ private fun CameraXPreviewSurface(
 }
 
 @Composable
-private fun VideoSettingsCard(
+private fun CameraSettingsCard(
     state: AirRelayUiState,
-    onSelectResolution: (VideoResolutionPreset) -> Unit
+    onSelectResolution: (VideoResolutionPreset) -> Unit,
+    onSelectFps: (VideoFpsPreset) -> Unit,
+    onSelectBitrate: (VideoBitratePreset) -> Unit,
+    onToggleCameraMirrored: (Boolean) -> Unit
 ) {
     SurfaceCard {
-        Text(
-            text = "编码档位",
-            color = AirRelayTokens.TextPrimary,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold
-        )
-        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(text = "分辨率", color = AirRelayTokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(text = state.videoResolution.label, color = AirRelayTokens.TextSecondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+        }
+        Spacer(modifier = Modifier.height(8.dp))
         SegmentedChoiceBar(
-            options = VideoResolutionPreset.entries.map { "${it.label} · ${state.videoFps}fps" },
-            selectedIndex = VideoResolutionPreset.entries.indexOf(state.videoResolution),
+            options = VideoResolutionPreset.entries.map { it.label },
+            selectedIndex = VideoResolutionPreset.entries.indexOf(state.videoResolution).coerceAtLeast(0),
             onSelect = { idx -> onSelectResolution(VideoResolutionPreset.entries[idx]) }
         )
-        Spacer(modifier = Modifier.height(10.dp))
-        Text(
-            text = "目标码率 ${state.videoBitrateMbps} Mbps · H.264 Annex-B · UDP 端口 ${(state.snapshot?.servicePort ?: 8899) + 2000}",
-            color = AirRelayTokens.TextSecondary,
-            fontSize = 12.sp
-        )
-    }
-}
 
-@Composable
-private fun CameraStreamStatusCard(
-    state: AirRelayUiState,
-    onStartCameraStream: () -> Unit,
-    onStopVideo: () -> Unit
-) {
-    SurfaceCard {
-        Text(
-            text = "摄像头推流说明",
-            color = AirRelayTokens.TextPrimary,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = if (state.videoTelemetry.active) {
-                "推送中 · ${state.videoTelemetry.resolutionLabel} · ${state.videoTelemetry.fps} fps"
-            } else {
-                "${state.videoResolution.label} · ${state.videoFps} fps · ${state.videoBitrateMbps} Mbps，硬件 H.264 编码后推送至电脑预览。"
-            },
-            color = AirRelayTokens.TextSecondary,
-            fontSize = 12.sp,
-            lineHeight = 18.sp
-        )
         Spacer(modifier = Modifier.height(14.dp))
-        AirRelayButton(
-            text = if (state.videoEnabled) "停止摄像头推流" else "开始摄像头推流",
-            onClick = if (state.videoEnabled) onStopVideo else onStartCameraStream,
-            style = if (state.videoEnabled) AirRelayButtonStyle.Destructive else AirRelayButtonStyle.Primary,
-            size = AirRelayButtonSize.Standard,
-            modifier = Modifier.fillMaxWidth()
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(text = "帧率", color = AirRelayTokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(text = state.videoFps.label, color = AirRelayTokens.TextSecondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        SegmentedChoiceBar(
+            options = VideoFpsPreset.entries.map { it.label },
+            selectedIndex = VideoFpsPreset.entries.indexOf(state.videoFps).coerceAtLeast(0),
+            onSelect = { idx -> onSelectFps(VideoFpsPreset.entries[idx]) }
         )
+
+        Spacer(modifier = Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(text = "目标码率 (MediaCodec H.264)", color = AirRelayTokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(text = state.videoBitrate.label, color = AirRelayTokens.ActionPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        SegmentedChoiceBar(
+            options = VideoBitratePreset.entries.map { it.label },
+            selectedIndex = VideoBitratePreset.entries.indexOf(state.videoBitrate).coerceAtLeast(0),
+            onSelect = { idx -> onSelectBitrate(VideoBitratePreset.entries[idx]) }
+        )
+
+        Spacer(modifier = Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = "前置摄像头镜像", color = AirRelayTokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text(text = "仅在使用前置镜头推流时生效", color = AirRelayTokens.TextSecondary, fontSize = 12.sp)
+            }
+            Switch(
+                checked = state.cameraMirrored,
+                onCheckedChange = onToggleCameraMirrored,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = AirRelayTokens.StatusGreen,
+                    uncheckedThumbColor = AirRelayTokens.TextSecondary,
+                    uncheckedTrackColor = AirRelayTokens.SurfaceElevated
+                )
+            )
+        }
     }
 }
 
@@ -369,6 +511,8 @@ private fun CameraStreamStatusCard(
 private fun ScreenBroadcastCard(
     state: AirRelayUiState,
     onSelectResolution: (VideoResolutionPreset) -> Unit,
+    onSelectFps: (VideoFpsPreset) -> Unit,
+    onToggleBroadcastSystemAudio: (Boolean) -> Unit,
     onRequestScreenBroadcast: () -> Unit,
     onStopVideo: () -> Unit
 ) {
@@ -377,19 +521,19 @@ private fun ScreenBroadcastCard(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             IconBadgeBox(
                 icon = AirRelayIcon.Broadcast,
-                tint = if (active) AirRelayTokens.StatusRed else AirRelayTokens.AccentCyan,
-                background = (if (active) AirRelayTokens.StatusRed else AirRelayTokens.AccentCyan).copy(alpha = 0.16f)
+                tint = if (active) AirRelayTokens.StatusRed else AirRelayTokens.ActionPrimary,
+                background = (if (active) AirRelayTokens.StatusRed else AirRelayTokens.ActionPrimary).copy(alpha = 0.16f)
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Android 系统屏幕共享",
+                    text = if (active) "屏幕录制广播运行中" else "Android 系统屏幕共享",
                     color = AirRelayTokens.TextPrimary,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
                     text = if (active) {
-                        "推送中 · ${state.videoTelemetry.resolutionLabel} · ${state.videoTelemetry.fps} fps"
+                        "${state.videoTelemetry.resolutionLabel} · ${state.videoTelemetry.fps} fps · TCP AVS1"
                     } else {
                         "基于 MediaProjection + MediaCodec 硬件 H.264 直出"
                     },
@@ -401,10 +545,38 @@ private fun ScreenBroadcastCard(
 
         Spacer(modifier = Modifier.height(14.dp))
         SegmentedChoiceBar(
-            options = VideoResolutionPreset.entries.map { "${it.label} · ${state.videoFps}fps" },
-            selectedIndex = VideoResolutionPreset.entries.indexOf(state.videoResolution),
+            options = VideoResolutionPreset.entries.map { it.label },
+            selectedIndex = VideoResolutionPreset.entries.indexOf(state.videoResolution).coerceAtLeast(0),
             onSelect = { idx -> onSelectResolution(VideoResolutionPreset.entries[idx]) }
         )
+        Spacer(modifier = Modifier.height(10.dp))
+        SegmentedChoiceBar(
+            options = VideoFpsPreset.entries.map { it.label },
+            selectedIndex = VideoFpsPreset.entries.indexOf(state.videoFps).coerceAtLeast(0),
+            onSelect = { idx -> onSelectFps(VideoFpsPreset.entries[idx]) }
+        )
+
+        Spacer(modifier = Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                Text(text = "录屏时同时采集手机系统声音", color = AirRelayTokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text(text = "通过 AudioPlaybackCapture 将整机音频送入主通道发往电脑", color = AirRelayTokens.TextSecondary, fontSize = 12.sp)
+            }
+            Switch(
+                checked = state.broadcastSystemAudioEnabled,
+                onCheckedChange = onToggleBroadcastSystemAudio,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = AirRelayTokens.StatusGreen,
+                    uncheckedThumbColor = AirRelayTokens.TextSecondary,
+                    uncheckedTrackColor = AirRelayTokens.SurfaceElevated
+                )
+            )
+        }
 
         Spacer(modifier = Modifier.height(14.dp))
         AirRelayButton(
@@ -412,6 +584,58 @@ private fun ScreenBroadcastCard(
             onClick = { if (active) onStopVideo() else onRequestScreenBroadcast() },
             style = if (active) AirRelayButtonStyle.Destructive else AirRelayButtonStyle.Primary,
             size = AirRelayButtonSize.Standard,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+private fun VideoMasterToggleCard(
+    state: AirRelayUiState,
+    onToggleVideoEnabled: (Boolean) -> Unit,
+    onToggleSession: () -> Unit
+) {
+    SurfaceCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                Text(text = "启用视频采集推流", color = AirRelayTokens.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = if (state.videoEnabled) {
+                        if (state.isSessionActive) "已随主串流同步运行，关闭即自动停止" else "已启用，点击下方开始串流后生效"
+                    } else {
+                        "开启后将随主串流开关同步采集推流"
+                    },
+                    color = AirRelayTokens.TextSecondary,
+                    fontSize = 12.sp
+                )
+            }
+            Switch(
+                checked = state.videoEnabled,
+                onCheckedChange = onToggleVideoEnabled,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = AirRelayTokens.StatusGreen,
+                    uncheckedThumbColor = AirRelayTokens.TextSecondary,
+                    uncheckedTrackColor = AirRelayTokens.SurfaceElevated
+                )
+            )
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+        AirRelayButton(
+            text = if (state.isSessionActive) "停止串流" else "开始串流",
+            onClick = {
+                if (!state.isSessionActive && !state.videoEnabled) {
+                    onToggleVideoEnabled(true)
+                }
+                onToggleSession()
+            },
+            style = if (state.isSessionActive) AirRelayButtonStyle.Destructive else AirRelayButtonStyle.Primary,
+            size = AirRelayButtonSize.Large,
+            leadingIcon = if (state.isSessionActive) AirRelayIcon.Stop else AirRelayIcon.Play,
             modifier = Modifier.fillMaxWidth()
         )
     }

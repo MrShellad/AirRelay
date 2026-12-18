@@ -22,6 +22,7 @@ import com.airrelay.android.ui.theme.AirRelayTheme
 class MainActivity : ComponentActivity() {
 
     private val coordinator get() = (application as AirRelayApplication).coordinator
+    private var pendingProjectionStartsVideo: Boolean = true
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -35,7 +36,11 @@ class MainActivity : ComponentActivity() {
     ) { result ->
         val data = result.data
         if (data != null) {
-            coordinator.startScreenBroadcast(result.resultCode, data)
+            coordinator.handleMediaProjectionResult(
+                resultCode = result.resultCode,
+                data = data,
+                startScreenVideo = pendingProjectionStartsVideo
+            )
         }
     }
 
@@ -58,28 +63,38 @@ class MainActivity : ComponentActivity() {
                     widthSizeClass = windowSizeClass.widthSizeClass,
                     onSelectTab = coordinator::selectTab,
                     onToggleSession = {
-                        if (!uiState.isSessionActive && uiState.micEnabled && !uiState.hasMicPermission) {
+                        if (!uiState.isSessionActive && uiState.micEnabled && uiState.audioCaptureMode.usesMicrophone && !uiState.hasMicPermission) {
                             requestAudioPermissions()
                         } else {
                             coordinator.toggleSession()
                         }
                     },
-                    onSelectTargetDevice = coordinator::selectTargetDevice,
+                    onToggleSendTarget = coordinator::setSendTargetEnabled,
+                    onToggleReceiveSource = coordinator::setReceiveSourceEnabled,
                     onToggleMic = coordinator::setMicEnabled,
+                    onSelectAudioCaptureMode = coordinator::setAudioCaptureMode,
+                    onChangeMicGainPercent = coordinator::setMicGainPercent,
+                    onRequestSystemAudioAuth = { launchMediaProjectionConsent(startScreenVideo = false) },
                     onSelectInputDevice = coordinator::selectInputDevice,
                     onRequestMicPermission = ::requestAudioPermissions,
                     onTogglePlayback = coordinator::setPlaybackEnabled,
                     onTogglePlaybackMuted = coordinator::setPlaybackMuted,
                     onChangePlaybackGain = coordinator::setPlaybackGain,
+                    onToggleVideoEnabled = coordinator::setVideoEnabled,
                     onSelectVideoSourceMode = coordinator::setVideoSourceMode,
                     onSelectVideoResolution = coordinator::setVideoResolution,
+                    onSelectVideoFps = coordinator::setVideoFps,
+                    onSelectVideoBitrate = coordinator::setVideoBitrate,
+                    onToggleCameraMirrored = coordinator::setCameraMirrored,
+                    onToggleBroadcastSystemAudio = coordinator::setBroadcastSystemAudioEnabled,
+                    onToggleTorch = coordinator::toggleTorch,
                     onFlipCamera = coordinator::flipCamera,
+                    onCameraFrameAvailable = coordinator::onCameraFrameAvailable,
                     onRequestCameraPermission = {
                         permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
                     },
-                    onStartCameraStream = coordinator::startCameraStream,
-                    onRequestScreenBroadcast = ::launchScreenCaptureConsent,
-                    onStopVideo = coordinator::stopVideoPipeline,
+                    onRequestScreenBroadcast = { launchMediaProjectionConsent(startScreenVideo = true) },
+                    onStopVideo = { coordinator.stopVideoPipeline() },
                     onBeginPairing = coordinator::beginPairing,
                     onBeginQrPairing = coordinator::beginQrPairing,
                     onBeginManualPairing = coordinator::beginManualPairing,
@@ -104,8 +119,11 @@ class MainActivity : ComponentActivity() {
                     onSelectMaxReconnectAttempts = coordinator::setMaxReconnectAttempts,
                     onSelectAppearanceMode = coordinator::setAppearanceMode,
                     onToggleHaptics = coordinator::setHapticsEnabled,
+                    onToggleDiagnosticLogging = coordinator::setDiagnosticLoggingEnabled,
                     onUpdateLocalDeviceName = coordinator::updateLocalDeviceName,
                     onOpenDiagnostics = coordinator::setShowDiagnostics,
+                    onResetDiagnostics = coordinator::resetDiagnostics,
+                    onBuildDiagnosticsReport = coordinator::buildDiagnosticsReportText,
                     onOpenSystemSettings = ::openAppSystemSettings,
                     onDismissError = coordinator::dismissBannerError,
                     onDismissPowerSavingNotice = coordinator::dismissPowerSavingNotice
@@ -130,7 +148,8 @@ class MainActivity : ComponentActivity() {
         permissionLauncher.launch(perms.toTypedArray())
     }
 
-    private fun launchScreenCaptureConsent() {
+    private fun launchMediaProjectionConsent(startScreenVideo: Boolean) {
+        pendingProjectionStartsVideo = startScreenVideo
         val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager ?: return
         screenCaptureLauncher.launch(manager.createScreenCaptureIntent())
     }

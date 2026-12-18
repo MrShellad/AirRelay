@@ -115,6 +115,16 @@ class AirRelayCoreBridge private constructor(
         AirRelayNative.nativeSetInputDevices(h, json, selectedId)
     }
 
+    fun pushMetadataJson(payloadJson: String) {
+        val h = handleRef.get()
+        if (h != 0L) AirRelayNative.nativePushMetadataJson(h, payloadJson)
+    }
+
+    fun resetDiagnostics() {
+        val h = handleRef.get()
+        if (h != 0L) AirRelayNative.nativeResetDiagnostics(h)
+    }
+
     /** Hot-path non-blocking microphone ingest (48 kHz interleaved stereo float32). */
     fun pushAudioF32(samples: FloatArray, sampleCount: Int): Int {
         val h = handleRef.get()

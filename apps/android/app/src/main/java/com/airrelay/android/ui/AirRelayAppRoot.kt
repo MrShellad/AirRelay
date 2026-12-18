@@ -1,5 +1,6 @@
 package com.airrelay.android.ui
 
+import androidx.camera.core.ImageProxy
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,7 +27,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -38,10 +38,13 @@ import com.airrelay.android.app.AirRelayUiState
 import com.airrelay.android.core.AppAppearanceMode
 import com.airrelay.android.core.AppTab
 import com.airrelay.android.core.AudioBitratePreset
+import com.airrelay.android.core.AudioCaptureMode
 import com.airrelay.android.core.DeviceIconKind
 import com.airrelay.android.core.IdleAutoStopPreset
 import com.airrelay.android.core.MaxReconnectAttemptsPreset
 import com.airrelay.android.core.TallyState
+import com.airrelay.android.core.VideoBitratePreset
+import com.airrelay.android.core.VideoFpsPreset
 import com.airrelay.android.core.VideoResolutionPreset
 import com.airrelay.android.core.VideoSourceMode
 import com.airrelay.android.ui.components.IconBadgeBox
@@ -58,8 +61,8 @@ import com.airrelay.android.ui.theme.PhosphorIcon
 
 /**
  * Root responsive shell for AirRelay Android:
- * - Compact Phone (< 600dp): iPhone-aligned bottom 4-tab bar + top title/status pill + pinned stream action button.
- * - Medium/Expanded Android Pad (>= 600dp): Left borderless NavigationRail + multi-column adaptive studio pages.
+ * - Compact Phone (< 600dp): iPhone-aligned bottom 4-tab bar + adaptive header.
+ * - Medium/Expanded Android Pad (>= 600dp): Left borderless NavigationRail + 2-column studio pages.
  */
 @Composable
 fun AirRelayAppRoot(
@@ -67,18 +70,28 @@ fun AirRelayAppRoot(
     widthSizeClass: WindowWidthSizeClass,
     onSelectTab: (AppTab) -> Unit,
     onToggleSession: () -> Unit,
-    onSelectTargetDevice: (String) -> Unit,
+    onToggleSendTarget: (String, Boolean) -> Unit,
+    onToggleReceiveSource: (String, Boolean) -> Unit,
     onToggleMic: (Boolean) -> Unit,
+    onSelectAudioCaptureMode: (AudioCaptureMode) -> Unit,
+    onChangeMicGainPercent: (Int) -> Unit,
+    onRequestSystemAudioAuth: () -> Unit,
     onSelectInputDevice: (String) -> Unit,
     onRequestMicPermission: () -> Unit,
     onTogglePlayback: (Boolean) -> Unit,
     onTogglePlaybackMuted: (Boolean) -> Unit,
     onChangePlaybackGain: (Float) -> Unit,
+    onToggleVideoEnabled: (Boolean) -> Unit,
     onSelectVideoSourceMode: (VideoSourceMode) -> Unit,
     onSelectVideoResolution: (VideoResolutionPreset) -> Unit,
+    onSelectVideoFps: (VideoFpsPreset) -> Unit,
+    onSelectVideoBitrate: (VideoBitratePreset) -> Unit,
+    onToggleCameraMirrored: (Boolean) -> Unit,
+    onToggleBroadcastSystemAudio: (Boolean) -> Unit,
+    onToggleTorch: () -> Unit,
     onFlipCamera: () -> Unit,
+    onCameraFrameAvailable: (ImageProxy) -> Unit,
     onRequestCameraPermission: () -> Unit,
-    onStartCameraStream: () -> Unit,
     onRequestScreenBroadcast: () -> Unit,
     onStopVideo: () -> Unit,
     onBeginPairing: (String) -> Unit,
@@ -103,8 +116,11 @@ fun AirRelayAppRoot(
     onSelectMaxReconnectAttempts: (MaxReconnectAttemptsPreset) -> Unit,
     onSelectAppearanceMode: (AppAppearanceMode) -> Unit,
     onToggleHaptics: (Boolean) -> Unit,
+    onToggleDiagnosticLogging: (Boolean) -> Unit,
     onUpdateLocalDeviceName: (String) -> Unit,
     onOpenDiagnostics: (Boolean) -> Unit,
+    onResetDiagnostics: () -> Unit,
+    onBuildDiagnosticsReport: () -> String,
     onOpenSystemSettings: () -> Unit,
     onDismissError: () -> Unit,
     onDismissPowerSavingNotice: () -> Unit
@@ -117,20 +133,20 @@ fun AirRelayAppRoot(
         }
     }
 
+    val selectTabWithHaptic: (AppTab) -> Unit = { tab ->
+        performHaptic()
+        onSelectTab(tab)
+    }
+    val toggleSessionWithHaptic: () -> Unit = {
+        performHaptic()
+        onToggleSession()
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(AirRelayTokens.SurfaceCanvas)
     ) {
-        val selectTabWithHaptic: (AppTab) -> Unit = { tab ->
-            performHaptic()
-            onSelectTab(tab)
-        }
-        val toggleSessionWithHaptic: () -> Unit = {
-            performHaptic()
-            onToggleSession()
-        }
-
         if (isLargeScreen) {
             Row(modifier = Modifier.fillMaxSize()) {
                 PadNavigationRail(
@@ -143,18 +159,28 @@ fun AirRelayAppRoot(
                     showBottomBar = false,
                     onSelectTab = selectTabWithHaptic,
                     onToggleSession = toggleSessionWithHaptic,
-                    onSelectTargetDevice = onSelectTargetDevice,
+                    onToggleSendTarget = onToggleSendTarget,
+                    onToggleReceiveSource = onToggleReceiveSource,
                     onToggleMic = onToggleMic,
+                    onSelectAudioCaptureMode = onSelectAudioCaptureMode,
+                    onChangeMicGainPercent = onChangeMicGainPercent,
+                    onRequestSystemAudioAuth = onRequestSystemAudioAuth,
                     onSelectInputDevice = onSelectInputDevice,
                     onRequestMicPermission = onRequestMicPermission,
                     onTogglePlayback = onTogglePlayback,
                     onTogglePlaybackMuted = onTogglePlaybackMuted,
                     onChangePlaybackGain = onChangePlaybackGain,
+                    onToggleVideoEnabled = onToggleVideoEnabled,
                     onSelectVideoSourceMode = onSelectVideoSourceMode,
                     onSelectVideoResolution = onSelectVideoResolution,
+                    onSelectVideoFps = onSelectVideoFps,
+                    onSelectVideoBitrate = onSelectVideoBitrate,
+                    onToggleCameraMirrored = onToggleCameraMirrored,
+                    onToggleBroadcastSystemAudio = onToggleBroadcastSystemAudio,
+                    onToggleTorch = onToggleTorch,
                     onFlipCamera = onFlipCamera,
+                    onCameraFrameAvailable = onCameraFrameAvailable,
                     onRequestCameraPermission = onRequestCameraPermission,
-                    onStartCameraStream = onStartCameraStream,
                     onRequestScreenBroadcast = onRequestScreenBroadcast,
                     onStopVideo = onStopVideo,
                     onBeginPairing = onBeginPairing,
@@ -177,6 +203,7 @@ fun AirRelayAppRoot(
                     onSelectMaxReconnectAttempts = onSelectMaxReconnectAttempts,
                     onSelectAppearanceMode = onSelectAppearanceMode,
                     onToggleHaptics = onToggleHaptics,
+                    onToggleDiagnosticLogging = onToggleDiagnosticLogging,
                     onUpdateLocalDeviceName = onUpdateLocalDeviceName,
                     onOpenDiagnostics = { onOpenDiagnostics(true) },
                     onOpenSystemSettings = onOpenSystemSettings,
@@ -192,18 +219,28 @@ fun AirRelayAppRoot(
                 showBottomBar = true,
                 onSelectTab = selectTabWithHaptic,
                 onToggleSession = toggleSessionWithHaptic,
-                onSelectTargetDevice = onSelectTargetDevice,
+                onToggleSendTarget = onToggleSendTarget,
+                onToggleReceiveSource = onToggleReceiveSource,
                 onToggleMic = onToggleMic,
+                onSelectAudioCaptureMode = onSelectAudioCaptureMode,
+                onChangeMicGainPercent = onChangeMicGainPercent,
+                onRequestSystemAudioAuth = onRequestSystemAudioAuth,
                 onSelectInputDevice = onSelectInputDevice,
                 onRequestMicPermission = onRequestMicPermission,
                 onTogglePlayback = onTogglePlayback,
                 onTogglePlaybackMuted = onTogglePlaybackMuted,
                 onChangePlaybackGain = onChangePlaybackGain,
+                onToggleVideoEnabled = onToggleVideoEnabled,
                 onSelectVideoSourceMode = onSelectVideoSourceMode,
                 onSelectVideoResolution = onSelectVideoResolution,
+                onSelectVideoFps = onSelectVideoFps,
+                onSelectVideoBitrate = onSelectVideoBitrate,
+                onToggleCameraMirrored = onToggleCameraMirrored,
+                onToggleBroadcastSystemAudio = onToggleBroadcastSystemAudio,
+                onToggleTorch = onToggleTorch,
                 onFlipCamera = onFlipCamera,
+                onCameraFrameAvailable = onCameraFrameAvailable,
                 onRequestCameraPermission = onRequestCameraPermission,
-                onStartCameraStream = onStartCameraStream,
                 onRequestScreenBroadcast = onRequestScreenBroadcast,
                 onStopVideo = onStopVideo,
                 onBeginPairing = onBeginPairing,
@@ -226,6 +263,7 @@ fun AirRelayAppRoot(
                 onSelectMaxReconnectAttempts = onSelectMaxReconnectAttempts,
                 onSelectAppearanceMode = onSelectAppearanceMode,
                 onToggleHaptics = onToggleHaptics,
+                onToggleDiagnosticLogging = onToggleDiagnosticLogging,
                 onUpdateLocalDeviceName = onUpdateLocalDeviceName,
                 onOpenDiagnostics = { onOpenDiagnostics(true) },
                 onOpenSystemSettings = onOpenSystemSettings,
@@ -246,6 +284,9 @@ fun AirRelayAppRoot(
         if (state.showDiagnosticsSheet) {
             DiagnosticsDialog(
                 state = state,
+                isLargeScreen = isLargeScreen,
+                onResetDiagnostics = onResetDiagnostics,
+                onBuildReportText = onBuildDiagnosticsReport,
                 onDismiss = { onOpenDiagnostics(false) }
             )
         }
@@ -259,18 +300,28 @@ private fun MainTabScaffold(
     showBottomBar: Boolean,
     onSelectTab: (AppTab) -> Unit,
     onToggleSession: () -> Unit,
-    onSelectTargetDevice: (String) -> Unit,
+    onToggleSendTarget: (String, Boolean) -> Unit,
+    onToggleReceiveSource: (String, Boolean) -> Unit,
     onToggleMic: (Boolean) -> Unit,
+    onSelectAudioCaptureMode: (AudioCaptureMode) -> Unit,
+    onChangeMicGainPercent: (Int) -> Unit,
+    onRequestSystemAudioAuth: () -> Unit,
     onSelectInputDevice: (String) -> Unit,
     onRequestMicPermission: () -> Unit,
     onTogglePlayback: (Boolean) -> Unit,
     onTogglePlaybackMuted: (Boolean) -> Unit,
     onChangePlaybackGain: (Float) -> Unit,
+    onToggleVideoEnabled: (Boolean) -> Unit,
     onSelectVideoSourceMode: (VideoSourceMode) -> Unit,
     onSelectVideoResolution: (VideoResolutionPreset) -> Unit,
+    onSelectVideoFps: (VideoFpsPreset) -> Unit,
+    onSelectVideoBitrate: (VideoBitratePreset) -> Unit,
+    onToggleCameraMirrored: (Boolean) -> Unit,
+    onToggleBroadcastSystemAudio: (Boolean) -> Unit,
+    onToggleTorch: () -> Unit,
     onFlipCamera: () -> Unit,
+    onCameraFrameAvailable: (ImageProxy) -> Unit,
     onRequestCameraPermission: () -> Unit,
-    onStartCameraStream: () -> Unit,
     onRequestScreenBroadcast: () -> Unit,
     onStopVideo: () -> Unit,
     onBeginPairing: (String) -> Unit,
@@ -293,6 +344,7 @@ private fun MainTabScaffold(
     onSelectMaxReconnectAttempts: (MaxReconnectAttemptsPreset) -> Unit,
     onSelectAppearanceMode: (AppAppearanceMode) -> Unit,
     onToggleHaptics: (Boolean) -> Unit,
+    onToggleDiagnosticLogging: (Boolean) -> Unit,
     onUpdateLocalDeviceName: (String) -> Unit,
     onOpenDiagnostics: () -> Unit,
     onOpenSystemSettings: () -> Unit,
@@ -300,15 +352,12 @@ private fun MainTabScaffold(
     onDismissPowerSavingNotice: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val maxWidth = when {
-        !isLargeScreen -> 9999.dp
-        state.currentTab == AppTab.SETTINGS -> 780.dp
-        else -> 1140.dp
-    }
+    val maxWidth = if (isLargeScreen) 1140.dp else 9999.dp
 
     Column(modifier = modifier.statusBarsPadding()) {
         TopStatusHeader(
             state = state,
+            showStatusPill = state.currentTab != AppTab.STREAM,
             onOpenDiagnostics = onOpenDiagnostics
         )
 
@@ -338,15 +387,23 @@ private fun MainTabScaffold(
                     AppTab.STREAM -> StreamTabScreen(
                         state = state,
                         isLargeScreen = isLargeScreen,
-                        onSelectTargetDevice = onSelectTargetDevice,
+                        onToggleSession = onToggleSession,
+                        onToggleSendTarget = onToggleSendTarget,
+                        onToggleReceiveSource = onToggleReceiveSource,
                         onGoToDevices = { onSelectTab(AppTab.DEVICES) },
+                        onOpenDiagnostics = onOpenDiagnostics,
                         onToggleMic = onToggleMic,
+                        onSelectAudioCaptureMode = onSelectAudioCaptureMode,
+                        onChangeMicGainPercent = onChangeMicGainPercent,
+                        onRequestSystemAudioAuth = onRequestSystemAudioAuth,
                         onSelectInputDevice = onSelectInputDevice,
                         onRequestMicPermission = onRequestMicPermission,
+                        onToggleVideoEnabled = onToggleVideoEnabled,
+                        onSelectVideoSourceMode = onSelectVideoSourceMode,
+                        onGoToVideo = { onSelectTab(AppTab.VIDEO) },
                         onTogglePlayback = onTogglePlayback,
                         onTogglePlaybackMuted = onTogglePlaybackMuted,
                         onChangePlaybackGain = onChangePlaybackGain,
-                        onGoToVideo = { onSelectTab(AppTab.VIDEO) },
                         onDismissPowerSavingNotice = onDismissPowerSavingNotice
                     )
 
@@ -355,9 +412,16 @@ private fun MainTabScaffold(
                         isLargeScreen = isLargeScreen,
                         onSelectSourceMode = onSelectVideoSourceMode,
                         onSelectResolution = onSelectVideoResolution,
+                        onSelectFps = onSelectVideoFps,
+                        onSelectBitrate = onSelectVideoBitrate,
+                        onToggleCameraMirrored = onToggleCameraMirrored,
+                        onToggleBroadcastSystemAudio = onToggleBroadcastSystemAudio,
+                        onToggleVideoEnabled = onToggleVideoEnabled,
+                        onToggleSession = onToggleSession,
+                        onToggleTorch = onToggleTorch,
                         onFlipCamera = onFlipCamera,
+                        onCameraFrameAvailable = onCameraFrameAvailable,
                         onRequestCameraPermission = onRequestCameraPermission,
-                        onStartCameraStream = onStartCameraStream,
                         onRequestScreenBroadcast = onRequestScreenBroadcast,
                         onStopVideo = onStopVideo
                     )
@@ -378,6 +442,7 @@ private fun MainTabScaffold(
 
                     AppTab.SETTINGS -> SettingsTabScreen(
                         state = state,
+                        isLargeScreen = isLargeScreen,
                         onToggleAutoStart = onToggleAutoStart,
                         onSelectAutoStartTarget = onSelectAutoStartTarget,
                         onToggleRestoreLastOnly = onToggleRestoreLastOnly,
@@ -391,6 +456,7 @@ private fun MainTabScaffold(
                         onSelectMaxReconnectAttempts = onSelectMaxReconnectAttempts,
                         onSelectAppearanceMode = onSelectAppearanceMode,
                         onToggleHaptics = onToggleHaptics,
+                        onToggleDiagnosticLogging = onToggleDiagnosticLogging,
                         onUpdateLocalDeviceName = onUpdateLocalDeviceName,
                         onOpenDiagnostics = onOpenDiagnostics,
                         onOpenSystemSettings = onOpenSystemSettings
@@ -398,24 +464,6 @@ private fun MainTabScaffold(
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
-            }
-        }
-
-        if (state.currentTab == AppTab.STREAM) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(AirRelayTokens.SurfaceCanvas)
-                    .padding(horizontal = if (isLargeScreen) 24.dp else 16.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                PrimaryStreamButton(
-                    isActive = state.isSessionActive,
-                    onClick = onToggleSession,
-                    modifier = Modifier
-                        .widthIn(max = if (isLargeScreen) 480.dp else 9999.dp)
-                        .fillMaxWidth()
-                )
             }
         }
 
@@ -433,6 +481,7 @@ private fun MainTabScaffold(
 @Composable
 private fun TopStatusHeader(
     state: AirRelayUiState,
+    showStatusPill: Boolean,
     onOpenDiagnostics: () -> Unit
 ) {
     val dotColor = when {
@@ -472,63 +521,29 @@ private fun TopStatusHeader(
         Text(
             text = state.currentTab.title,
             color = AirRelayTokens.TextPrimary,
-            fontSize = 22.sp,
+            fontSize = if (state.currentTab == AppTab.STREAM) 26.sp else 22.sp,
             fontWeight = FontWeight.Bold
         )
-        Row(
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(AirRelayTokens.SurfaceCard)
-                .clickable(onClick = onOpenDiagnostics)
-                .padding(horizontal = 12.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            StatusDot(color = dotColor, size = 8.dp)
-            Text(
-                text = pillText,
-                color = AirRelayTokens.TextPrimary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                fontFamily = FontFamily.Monospace
-            )
+        if (showStatusPill) {
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(AirRelayTokens.SurfaceCard)
+                    .clickable(onClick = onOpenDiagnostics)
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                StatusDot(color = dotColor, size = 8.dp)
+                Text(
+                    text = pillText,
+                    color = AirRelayTokens.TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
         }
-    }
-}
-
-@Composable
-private fun PrimaryStreamButton(
-    isActive: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val bgColor = if (isActive) AirRelayTokens.StatusRed else AirRelayTokens.ActionPrimary
-    val fgColor = if (isActive) AirRelayTokens.OnStatusDanger else AirRelayTokens.OnActionPrimary
-
-    Row(
-        modifier = modifier
-            .shadow(elevation = 8.dp, shape = RoundedCornerShape(14.dp), ambientColor = bgColor.copy(alpha = 0.30f), spotColor = bgColor.copy(alpha = 0.30f))
-            .clip(RoundedCornerShape(14.dp))
-            .background(bgColor)
-            .clickable(onClick = onClick)
-            .height(50.dp)
-            .padding(horizontal = 20.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
-    ) {
-        PhosphorIcon(
-            icon = if (isActive) AirRelayIcon.Stop else AirRelayIcon.Play,
-            contentDescription = null,
-            size = 16.dp,
-            tint = fgColor
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(
-            text = if (isActive) "停止串流" else "开始串流",
-            color = fgColor,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Bold
-        )
     }
 }
 
@@ -550,8 +565,8 @@ private fun PadNavigationRail(
     ) {
         IconBadgeBox(
             icon = AirRelayIcon.Broadcast,
-            tint = AirRelayTokens.AccentCyan,
-            background = AirRelayTokens.AccentCyan.copy(alpha = 0.16f),
+            tint = AirRelayTokens.ActionPrimary,
+            background = AirRelayTokens.ActionPrimary.copy(alpha = 0.16f),
             boxSize = 44.dp,
             iconSize = 22.dp,
             cornerRadius = 14.dp
@@ -574,7 +589,7 @@ private fun PadNavigationRail(
                     icon = AirRelayIcon.forTab(tab),
                     contentDescription = tab.title,
                     size = 20.dp,
-                    tint = if (selected) AirRelayTokens.AccentCyan else AirRelayTokens.TextSecondary
+                    tint = if (selected) AirRelayTokens.ActionPrimary else AirRelayTokens.TextSecondary
                 )
                 Text(
                     text = tab.title,
@@ -617,7 +632,7 @@ private fun PhoneBottomTabBar(
                     icon = AirRelayIcon.forTab(tab),
                     contentDescription = tab.title,
                     size = 20.dp,
-                    tint = if (selected) AirRelayTokens.AccentCyan else AirRelayTokens.TextSecondary
+                    tint = if (selected) AirRelayTokens.ActionPrimary else AirRelayTokens.TextSecondary
                 )
                 Text(
                     text = tab.title,

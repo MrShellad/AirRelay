@@ -4,31 +4,38 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.SystemClock
+import androidx.camera.core.ImageProxy
 import androidx.core.content.ContextCompat
 import com.airrelay.android.core.AirRelayCoreBridge
 import com.airrelay.android.core.AppAppearanceMode
 import com.airrelay.android.core.AppTab
 import com.airrelay.android.core.AudioBitratePreset
+import com.airrelay.android.core.AudioCaptureMode
+import com.airrelay.android.core.DeviceIconKind
+import com.airrelay.android.core.DiagnosticLogEntry
 import com.airrelay.android.core.IdleAutoStopPreset
 import com.airrelay.android.core.MaxReconnectAttemptsPreset
 import com.airrelay.android.core.MobileCoreConfigPayload
 import com.airrelay.android.core.MobileCoreSnapshot
 import com.airrelay.android.core.PairedDevice
 import com.airrelay.android.core.RemoteInputDevicePayload
+import com.airrelay.android.core.VideoBitratePreset
+import com.airrelay.android.core.VideoFpsPreset
 import com.airrelay.android.core.VideoResolutionPreset
 import com.airrelay.android.core.VideoSourceMode
 import com.airrelay.android.core.VideoStreamTelemetry
 import com.airrelay.android.platform.AudioCaptureService
 import com.airrelay.android.platform.AudioInterruptionMonitor
 import com.airrelay.android.platform.AudioPlaybackService
-import com.airrelay.android.platform.CameraVideoCapture
 import com.airrelay.android.platform.NetworkRecoveryMonitor
 import com.airrelay.android.platform.NsdDiscoveryService
 import com.airrelay.android.platform.VideoHardwareEncoder
@@ -47,6 +54,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.log10
 
 data class AirRelayUiState(
     val currentTab: AppTab = AppTab.STREAM,
@@ -57,14 +68,18 @@ data class AirRelayUiState(
     val sendTargetDeviceIds: Set<String> = emptySet(),
     val receiveSourceDeviceIds: Set<String> = emptySet(),
     val remoteDeviceAliases: Map<String, String> = emptyMap(),
-    val remoteDeviceIcons: Map<String, com.airrelay.android.core.DeviceIconKind> = emptyMap(),
+    val remoteDeviceIcons: Map<String, DeviceIconKind> = emptyMap(),
     val isRefreshingDiscovery: Boolean = false,
     val isSessionActive: Boolean = false,
     val isPausedByInterruption: Boolean = false,
     val isSessionCurrentlyIdle: Boolean = false,
     val idleRemainingSeconds: Long? = null,
     val powerSavingNotice: String? = null,
+    // Audio capture & playback
     val micEnabled: Boolean = true,
+    val audioCaptureMode: AudioCaptureMode = AudioCaptureMode.MICROPHONE,
+    val micGainPercent: Int = 100,
+    val isSystemAudioActive: Boolean = false,
     val playbackEnabled: Boolean = false,
     val playbackMuted: Boolean = false,
     val playbackGain: Float = 1.0f,
@@ -83,69 +98,85 @@ data class AirRelayUiState(
     // Appearance & feedback
     val appearanceMode: AppAppearanceMode = AppAppearanceMode.DARK,
     val hapticsEnabled: Boolean = true,
+    val diagnosticLoggingEnabled: Boolean = true,
     // Hardware & video
     val inputDevices: List<RemoteInputDevicePayload> = emptyList(),
     val selectedInputDeviceId: String? = null,
     val videoSourceMode: VideoSourceMode = VideoSourceMode.CAMERA,
     val videoResolution: VideoResolutionPreset = VideoResolutionPreset.HD_720P,
-    val videoFps: Int = 30,
-    val videoBitrateMbps: Int = 10,
+    val videoFps: VideoFpsPreset = VideoFpsPreset.FPS_30,
+    val videoBitrate: VideoBitratePreset = VideoBitratePreset.MBPS_4,
+    val cameraMirrored: Boolean = false,
+    val broadcastSystemAudioEnabled: Boolean = true,
     val useFrontCamera: Boolean = false,
     val torchEnabled: Boolean = false,
     val videoEnabled: Boolean = false,
+    val isVideoStreaming: Boolean = false,
+    val isRemoteVideoSubscribed: Boolean = true,
     val videoTelemetry: VideoStreamTelemetry = VideoStreamTelemetry(),
     // Permissions & overlays
     val hasMicPermission: Boolean = false,
     val hasCameraPermission: Boolean = false,
     val hasNotificationPermission: Boolean = true,
     val bannerError: String? = null,
-    val showDiagnosticsSheet: Boolean = false
+    val showDiagnosticsSheet: Boolean = false,
+    val diagnosticLogs: List<DiagnosticLogEntry> = emptyList()
 ) {
     val selectedTargetDevice: PairedDevice?
         get() = snapshot?.pairedDevices?.firstOrNull { it.deviceId == selectedTargetDeviceId }
             ?: snapshot?.pairedDevices?.firstOrNull { it.online }
             ?: snapshot?.pairedDevices?.firstOrNull()
 
+    val sendTargetDevices: List<PairedDevice>
+        get() = snapshot?.pairedDevices?.filter { sendTargetDeviceIds.contains(it.deviceId) }.orEmpty()
+
+    val receiveSourceDevices: List<PairedDevice>
+        get() = snapshot?.pairedDevices?.filter { receiveSourceDeviceIds.contains(it.deviceId) }.orEmpty()
+
+    val enabledRemoteServices: List<PairedDevice>
+        get() = snapshot?.pairedDevices?.filter { enabledRemoteServiceIds.contains(it.deviceId) }.orEmpty()
+
     fun displayNameFor(device: PairedDevice): String =
         remoteDeviceAliases[device.deviceId]?.takeIf { it.isNotBlank() } ?: device.displayName
 
-    fun iconKindFor(device: PairedDevice): com.airrelay.android.core.DeviceIconKind =
+    fun iconKindFor(device: PairedDevice): DeviceIconKind =
         remoteDeviceIcons[device.deviceId]
-            ?: com.airrelay.android.core.DeviceIconKind.infer(device.resolvedKind, displayNameFor(device))
+            ?: DeviceIconKind.infer(device.resolvedKind, displayNameFor(device))
 
-    fun isRemoteServiceEnabled(deviceId: String): Boolean =
-        enabledRemoteServiceIds.contains(deviceId)
-
-    fun isSendTargetEnabled(deviceId: String): Boolean =
-        sendTargetDeviceIds.contains(deviceId)
-
-    fun isReceiveSourceEnabled(deviceId: String): Boolean =
-        receiveSourceDeviceIds.contains(deviceId)
+    fun isRemoteServiceEnabled(deviceId: String): Boolean = enabledRemoteServiceIds.contains(deviceId)
+    fun isSendTargetEnabled(deviceId: String): Boolean = sendTargetDeviceIds.contains(deviceId)
+    fun isReceiveSourceEnabled(deviceId: String): Boolean = receiveSourceDeviceIds.contains(deviceId)
 
     val effectiveLatencyMs: Int?
         get() = snapshot?.streaming?.latencyMs ?: snapshot?.receiving?.latencyMs
+
+    val micGainDbText: String
+        get() {
+            if (micGainPercent <= 0) return "-∞ dB"
+            val db = 20.0 * log10(micGainPercent / 100.0)
+            return if (db >= 0) "+%.1f dB".format(db) else "%.1f dB".format(db)
+        }
 
     val formattedIdleCountdown: String?
         get() {
             val sec = idleRemainingSeconds ?: return null
             val clamped = sec.coerceAtLeast(0)
-            val m = clamped / 60
-            val s = clamped % 60
-            return "%02d:%02d".format(m, s)
+            return "%02d:%02d".format(clamped / 60, clamped % 60)
         }
 
     val autoStartTargetDisplayName: String
         get() {
             val targetId = autoStartTargetDeviceId ?: return "上次使用的设备"
-            return snapshot?.pairedDevices?.firstOrNull { it.deviceId == targetId }?.displayName
+            return snapshot?.pairedDevices?.firstOrNull { it.deviceId == targetId }?.let(::displayNameFor)
                 ?: "上次使用的设备"
         }
 }
 
 /**
- * Application orchestration layer for Android (mirrors `apps/ios/Sources/App/AirRelayCoordinator.swift`).
- * Owns Rust core bridge, NSD discovery, audio/video platform adapters, AudioFocus interruption
- * recovery, launch automation, idle power-saving, reconnect limits, and foreground service state.
+ * Application orchestration layer for Android (aligned with `apps/ios/Sources/App/AirRelayCoordinator.swift`).
+ * Owns Rust core bridge, NSD discovery, audio/video platform adapters, MediaProjection system audio,
+ * CameraX H.264 streaming, AudioFocus interruption recovery, launch automation, idle power-saving,
+ * reconnect limits, diagnostics logging, and foreground service state.
  */
 class AirRelayCoordinator(context: Context) {
     private val appContext = context.applicationContext
@@ -156,6 +187,8 @@ class AirRelayCoordinator(context: Context) {
         AirRelayUiState(
             localDeviceName = prefs.customDeviceName ?: buildDefaultDeviceName(),
             selectedTargetDeviceId = prefs.lastUsedTargetDeviceId,
+            audioCaptureMode = prefs.audioCaptureMode,
+            micGainPercent = prefs.micGainPercent,
             bitratePreset = prefs.bitratePreset,
             encryptedTransport = prefs.encryptedTransport,
             denoiseLevel = prefs.denoiseLevel,
@@ -166,7 +199,13 @@ class AirRelayCoordinator(context: Context) {
             idleAutoStopPreset = prefs.idleAutoStopPreset,
             maxReconnectAttempts = prefs.maxReconnectAttempts,
             appearanceMode = prefs.appearanceMode,
-            hapticsEnabled = prefs.hapticsEnabled
+            hapticsEnabled = prefs.hapticsEnabled,
+            diagnosticLoggingEnabled = prefs.diagnosticLoggingEnabled,
+            videoResolution = prefs.videoResolution,
+            videoFps = prefs.videoFps,
+            videoBitrate = prefs.videoBitrate,
+            cameraMirrored = prefs.cameraMirrored,
+            broadcastSystemAudioEnabled = prefs.broadcastSystemAudioEnabled
         )
     )
     val uiState: StateFlow<AirRelayUiState> = _uiState.asStateFlow()
@@ -176,6 +215,10 @@ class AirRelayCoordinator(context: Context) {
     private var nsdRegisteredPort: Int = -1
     private var lastRemoteMicSeq: ULong = 0uL
     private var lastRemotePlaybackSeq: ULong = 0uL
+    private var lastRemoteVideoSeq: ULong = 0uL
+    private var lastRemoteVideoSubSeq: ULong = 0uL
+    private var lastRemoteKeyframeSeq: ULong = 0uL
+    private var lastHealthPushMs: Long = 0L
     private var hasEvaluatedLaunchAutoStart = false
     private var idleSinceElapsedMs: Long? = null
 
@@ -207,6 +250,7 @@ class AirRelayCoordinator(context: Context) {
         context = appContext,
         onNetworkAvailable = {
             scope.launch {
+                appendLog("局域网连接已恢复，正在刷新发现与串流")
                 refreshDiscovery()
                 val state = _uiState.value
                 val target = state.selectedTargetDevice
@@ -215,21 +259,40 @@ class AirRelayCoordinator(context: Context) {
                 }
             }
         },
-        onNetworkLost = { /* Rust transport transitions to reconnecting and is watched by reconnect guard */ }
+        onNetworkLost = {
+            appendLog("检测到局域网断开", isWarning = true)
+        }
     )
 
     private val videoSender = VideoUdpSender()
-    private val cameraCapture = CameraVideoCapture(appContext)
+
+    @Volatile
     private var cameraEncoder: VideoHardwareEncoder? = null
     private var screenEncoder: VideoHardwareEncoder? = null
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
 
+    private val logTimeFormatter = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+
     init {
+        audioCapture.setMicGainPercent(prefs.micGainPercent)
         refreshPermissions()
         networkMonitor.start()
         startCoreEngine()
         observeForegroundStopRequests()
+    }
+
+    private fun appendLog(message: String, isWarning: Boolean = false) {
+        if (!_uiState.value.diagnosticLoggingEnabled) return
+        val entry = DiagnosticLogEntry(
+            timestamp = logTimeFormatter.format(Date()),
+            message = message,
+            isWarning = isWarning
+        )
+        _uiState.update { state ->
+            val updated = (listOf(entry) + state.diagnosticLogs).take(80)
+            state.copy(diagnosticLogs = updated)
+        }
     }
 
     private fun startCoreEngine() {
@@ -249,16 +312,20 @@ class AirRelayCoordinator(context: Context) {
                 created.setEncryptedTransport(state.encryptedTransport)
                 created.setDenoiseLevel(state.denoiseLevel)
                 refreshInputDevices()
+                appendLog("Rust 核心已启动（${state.localDeviceName}）")
                 startPolling()
             }
             .onFailure { err ->
-                _uiState.update { it.copy(bannerError = err.message ?: "启动 Rust 核心失败") }
+                val msg = err.message ?: "启动 Rust 核心失败"
+                appendLog(msg, isWarning = true)
+                _uiState.update { it.copy(bannerError = msg) }
             }
     }
 
     private fun observeForegroundStopRequests() {
         scope.launch {
             AirRelayForegroundService.stopRequests.collect {
+                appendLog("从系统通知栏停止串流")
                 stopAllStreaming(userInitiated = true)
             }
         }
@@ -278,6 +345,7 @@ class AirRelayCoordinator(context: Context) {
                             port = snap.servicePort,
                             txtRecords = snap.bonjourTxtRecords
                         )
+                        appendLog("mDNS/NSD 已广播端口 ${snap.servicePort}")
                     }
                     applyRemoteControlSignals(snap)
                     val videoTel = videoSender.telemetry()
@@ -321,10 +389,33 @@ class AirRelayCoordinator(context: Context) {
                     maybeEvaluateLaunchAutoStart(snap)
                     evaluateReconnectGuard(snap)
                     evaluateIdlePowerSaving(snap, videoTel)
+                    maybePushDeviceHealthMetadata(snap)
                 }
                 delay(100)
             }
         }
+    }
+
+    private fun maybePushDeviceHealthMetadata(snap: MobileCoreSnapshot) {
+        if (snap.pairedDevices.isEmpty()) return
+        val nowMs = SystemClock.elapsedRealtime()
+        if (nowMs - lastHealthPushMs < 10_000L) return
+        lastHealthPushMs = nowMs
+
+        val batteryStatus = appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = batteryStatus?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = batteryStatus?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val batteryPct = if (level >= 0 && scale > 0) ((level * 100) / scale).coerceIn(0, 100) else null
+        val status = batteryStatus?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+
+        val json = buildString {
+            append("""{"kind":"device_health"""")
+            if (batteryPct != null) append(""","battery_percent":$batteryPct""")
+            append(""","is_charging":$charging""")
+            append(""","thermal_state":"nominal"}""")
+        }
+        bridge?.pushMetadataJson(json)
     }
 
     private fun maybeEvaluateLaunchAutoStart(snap: MobileCoreSnapshot) {
@@ -344,6 +435,7 @@ class AirRelayCoordinator(context: Context) {
 
         _uiState.update { it.copy(selectedTargetDeviceId = target.deviceId) }
         if (state.hasMicPermission || state.playbackEnabled) {
+            appendLog("启动自动化：自动开始串流 → ${state.displayNameFor(target)}")
             startSession()
         }
     }
@@ -356,6 +448,7 @@ class AirRelayCoordinator(context: Context) {
 
         val attempt = snap.streaming.reconnectAttempt ?: return
         if (attempt >= maxLimit) {
+            appendLog("断线重连达到上限（$maxLimit 次），自动停止串流", isWarning = true)
             stopAllStreaming(
                 userInitiated = false,
                 powerNotice = "与远端电脑断线重连已达上限（$maxLimit 次），已自动停止串流以节省电量。"
@@ -400,6 +493,7 @@ class AirRelayCoordinator(context: Context) {
         val remainingSec = (timeoutSec - elapsedSec).coerceAtLeast(0L)
         if (remainingSec == 0L) {
             idleSinceElapsedMs = null
+            appendLog("串流闲置超时（${state.idleAutoStopPreset.label}），自动省电关闭")
             stopAllStreaming(
                 userInitiated = false,
                 powerNotice = "串流已闲置超过 ${state.idleAutoStopPreset.label}，已自动关闭以节省电量。"
@@ -418,6 +512,7 @@ class AirRelayCoordinator(context: Context) {
         val state = _uiState.value
         if (!state.isSessionActive || state.isPausedByInterruption) return
 
+        appendLog("检测到通话或语音占用，自动避让暂停")
         audioCapture.stop()
         audioPlayback.stop()
         bridge?.stopMicStream()
@@ -432,13 +527,15 @@ class AirRelayCoordinator(context: Context) {
 
         _uiState.update { it.copy(isPausedByInterruption = false) }
         if (!state.autoResumeAfterInterruption) {
+            appendLog("通话结束，按设置保持暂停")
             stopAllStreaming(userInitiated = false, powerNotice = "通话 / 语音结束后已保持暂停。")
             return
         }
 
+        appendLog("通话结束，自动恢复串流")
         val target = state.selectedTargetDevice
         if (state.micEnabled && target != null) {
-            startMicPipeline(target.deviceId)
+            startAudioCapturePipeline(target.deviceId)
         }
         if (state.playbackEnabled) {
             startPlaybackPipeline()
@@ -469,6 +566,36 @@ class AirRelayCoordinator(context: Context) {
                 setPlaybackEnabled(wantPlay)
             }
         }
+
+        val videoCtrl = snap.remoteVideoControl
+        if (videoCtrl.keyframeRequestSeq > lastRemoteKeyframeSeq) {
+            lastRemoteKeyframeSeq = videoCtrl.keyframeRequestSeq
+            cameraEncoder?.requestKeyframe()
+            screenEncoder?.requestKeyframe()
+        }
+        if (videoCtrl.subscriptionSeq > lastRemoteVideoSubSeq) {
+            lastRemoteVideoSubSeq = videoCtrl.subscriptionSeq
+            _uiState.update { it.copy(isRemoteVideoSubscribed = videoCtrl.videoSubscribed) }
+            if (videoCtrl.videoSubscribed) {
+                cameraEncoder?.requestKeyframe()
+                screenEncoder?.requestKeyframe()
+            }
+        }
+        if (videoCtrl.videoRequestSeq > lastRemoteVideoSeq) {
+            lastRemoteVideoSeq = videoCtrl.videoRequestSeq
+            if (videoCtrl.height >= 1000) {
+                setVideoResolution(VideoResolutionPreset.FHD_1080P)
+            } else if (videoCtrl.height > 0) {
+                setVideoResolution(VideoResolutionPreset.HD_720P)
+            }
+            if (videoCtrl.fps > 0) {
+                setVideoFps(VideoFpsPreset.fromFps(videoCtrl.fps))
+            }
+            if (videoCtrl.bitrateKbps > 0) {
+                setVideoBitrate(VideoBitratePreset.fromBps(videoCtrl.bitrateKbps * 1000))
+            }
+            videoCtrl.mirrored?.let { setCameraMirrored(it) }
+        }
     }
 
     fun selectTab(tab: AppTab) {
@@ -477,6 +604,33 @@ class AirRelayCoordinator(context: Context) {
 
     fun setShowDiagnostics(show: Boolean) {
         _uiState.update { it.copy(showDiagnosticsSheet = show) }
+    }
+
+    fun resetDiagnostics() {
+        bridge?.resetDiagnostics()
+        appendLog("已重置诊断丢帧计数器")
+    }
+
+    fun buildDiagnosticsReportText(): String {
+        val state = _uiState.value
+        val snap = state.snapshot
+        val st = snap?.streaming
+        val rx = snap?.receiving
+        return buildString {
+            appendLine("=== AirRelay Android Diagnostics ===")
+            appendLine("Device: ${state.localDeviceName} (${snap?.localDeviceId ?: "—"})")
+            appendLine("Port: ${snap?.servicePort ?: 8899} | Video Port: ${VideoUdpSender.videoPortFor(snap?.servicePort ?: 8899)}")
+            appendLine("Audio Mode: ${state.audioCaptureMode.title} | Quality: ${state.bitratePreset.label} | Encrypted: ${state.encryptedTransport}")
+            appendLine("TX: status=${st?.status ?: "idle"} latency=${st?.latencyMs ?: -1}ms packets=${st?.packetsSent ?: 0} dropped=${st?.droppedTxFrames ?: 0}")
+            appendLine("RX: active=${rx?.active ?: false} latency=${rx?.latencyMs ?: -1}ms buffer=${rx?.bufferDepthMs ?: 0}ms packets=${rx?.packetsReceived ?: 0} overflow=${rx?.overflowDrops ?: 0}")
+            appendLine("Video: active=${state.videoTelemetry.active} ${state.videoTelemetry.resolutionLabel} @ ${state.videoTelemetry.fps}fps frames=${state.videoTelemetry.framesSent} dropped=${state.videoTelemetry.droppedFrames}")
+            if (state.diagnosticLogs.isNotEmpty()) {
+                appendLine("--- Recent Events ---")
+                state.diagnosticLogs.take(15).forEach { log ->
+                    appendLine("[${log.timestamp}] ${log.message}")
+                }
+            }
+        }
     }
 
     fun dismissBannerError() {
@@ -546,9 +700,7 @@ class AirRelayCoordinator(context: Context) {
                 state.selectedTargetDeviceId == deviceId -> nextEnabled.firstOrNull()
                 else -> state.selectedTargetDeviceId
             }
-            if (nextSelected != null) {
-                prefs.lastUsedTargetDeviceId = nextSelected
-            }
+            if (nextSelected != null) prefs.lastUsedTargetDeviceId = nextSelected
             state.copy(
                 selectedTargetDeviceId = nextSelected,
                 enabledRemoteServiceIds = nextEnabled,
@@ -556,6 +708,40 @@ class AirRelayCoordinator(context: Context) {
                 receiveSourceDeviceIds = nextRecv
             )
         }
+        reconcileActiveAudioTarget()
+    }
+
+    fun setSendTargetEnabled(deviceId: String, enabled: Boolean) {
+        _uiState.update { state ->
+            val nextSend = if (enabled) state.sendTargetDeviceIds + deviceId else state.sendTargetDeviceIds - deviceId
+            val nextEnabled = nextSend + state.receiveSourceDeviceIds
+            val nextSelected = when {
+                enabled -> deviceId
+                state.selectedTargetDeviceId == deviceId -> nextSend.firstOrNull() ?: nextEnabled.firstOrNull()
+                else -> state.selectedTargetDeviceId
+            }
+            if (nextSelected != null) prefs.lastUsedTargetDeviceId = nextSelected
+            state.copy(
+                selectedTargetDeviceId = nextSelected,
+                enabledRemoteServiceIds = nextEnabled,
+                sendTargetDeviceIds = nextSend
+            )
+        }
+        reconcileActiveAudioTarget()
+    }
+
+    fun setReceiveSourceEnabled(deviceId: String, enabled: Boolean) {
+        _uiState.update { state ->
+            val nextRecv = if (enabled) state.receiveSourceDeviceIds + deviceId else state.receiveSourceDeviceIds - deviceId
+            val nextEnabled = state.sendTargetDeviceIds + nextRecv
+            state.copy(
+                enabledRemoteServiceIds = nextEnabled,
+                receiveSourceDeviceIds = nextRecv
+            )
+        }
+    }
+
+    private fun reconcileActiveAudioTarget() {
         val state = _uiState.value
         if (state.isSessionActive && !state.isPausedByInterruption && state.micEnabled) {
             val targetId = state.selectedTargetDeviceId
@@ -567,11 +753,7 @@ class AirRelayCoordinator(context: Context) {
         }
     }
 
-    fun renameRemoteDevice(
-        deviceId: String,
-        newName: String,
-        iconKind: com.airrelay.android.core.DeviceIconKind? = null
-    ) {
+    fun renameRemoteDevice(deviceId: String, newName: String, iconKind: DeviceIconKind? = null) {
         prefs.setRemoteDeviceAlias(deviceId, newName)
         if (iconKind != null) {
             prefs.setRemoteDeviceIcon(deviceId, iconKind)
@@ -592,14 +774,13 @@ class AirRelayCoordinator(context: Context) {
             _uiState.update { it.copy(bannerError = "无法识别该二维码中的 AirRelay 设备地址") }
             return
         }
+        appendLog("扫码识别地址：$address")
         beginManualPairing(address)
     }
 
     private fun parsePairingAddressFromQr(raw: String): String? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return null
-
-        // 1. JSON payload: {"address":"192.168.1.10:8899"} or {"host"/"ip":"...","port":8899}
         if (trimmed.startsWith("{")) {
             val addrMatch = Regex("\"address\"\\s*:\\s*\"([^\"]+)\"").find(trimmed)
             if (addrMatch != null) return normalizeHostPort(addrMatch.groupValues[1])
@@ -610,8 +791,6 @@ class AirRelayCoordinator(context: Context) {
                 return normalizeHostPort("${hostMatch.groupValues[1]}:$port")
             }
         }
-
-        // 2. URI format: airrelay://pair?host=192.168.1.10&port=8899 or airrelay://192.168.1.10:8899
         if (trimmed.contains("://")) {
             val uri = runCatching { android.net.Uri.parse(trimmed) }.getOrNull()
             if (uri != null) {
@@ -629,8 +808,6 @@ class AirRelayCoordinator(context: Context) {
                 }
             }
         }
-
-        // 3. Direct ip:port or ip
         return normalizeHostPort(trimmed)
     }
 
@@ -661,9 +838,7 @@ class AirRelayCoordinator(context: Context) {
     fun selectTargetDevice(deviceId: String) {
         prefs.lastUsedTargetDeviceId = deviceId
         _uiState.update { it.copy(selectedTargetDeviceId = deviceId) }
-        if (_uiState.value.isSessionActive && !_uiState.value.isPausedByInterruption && _uiState.value.micEnabled) {
-            bridge?.startMicStream(deviceId)
-        }
+        reconcileActiveAudioTarget()
     }
 
     fun beginPairing(deviceId: String) {
@@ -726,12 +901,16 @@ class AirRelayCoordinator(context: Context) {
                 bannerError = null
             )
         }
+        appendLog("开始串流 → ${state.displayNameFor(target)}")
 
         if (state.micEnabled) {
-            startMicPipeline(target.deviceId)
+            startAudioCapturePipeline(target.deviceId)
         }
         if (state.playbackEnabled) {
             startPlaybackPipeline()
+        }
+        if (state.videoEnabled && state.videoSourceMode == VideoSourceMode.CAMERA) {
+            startCameraStreamingPipeline(target)
         }
         syncForegroundService()
     }
@@ -746,15 +925,16 @@ class AirRelayCoordinator(context: Context) {
         audioPlayback.stop()
         bridge?.stopMicStream()
         bridge?.setPlaybackEnabled(false)
-        stopVideoPipeline()
+        stopVideoPipeline(keepProjectionForSystemAudio = false)
         _uiState.update {
             it.copy(
                 isSessionActive = false,
                 isPausedByInterruption = false,
                 isSessionCurrentlyIdle = false,
                 idleRemainingSeconds = null,
+                isSystemAudioActive = false,
                 powerSavingNotice = powerNotice ?: it.powerSavingNotice.takeIf { !userInitiated },
-                videoEnabled = false,
+                isVideoStreaming = false,
                 videoTelemetry = VideoStreamTelemetry()
             )
         }
@@ -766,24 +946,53 @@ class AirRelayCoordinator(context: Context) {
         if (!_uiState.value.isSessionActive || _uiState.value.isPausedByInterruption) return
         val target = _uiState.value.selectedTargetDevice
         if (enabled && target != null) {
-            startMicPipeline(target.deviceId)
+            startAudioCapturePipeline(target.deviceId)
         } else {
             audioCapture.stop()
             bridge?.stopMicStream()
+            _uiState.update { it.copy(isSystemAudioActive = false) }
         }
         syncForegroundService()
     }
 
-    private fun startMicPipeline(targetDeviceId: String) {
-        if (!_uiState.value.hasMicPermission) {
+    fun setAudioCaptureMode(mode: AudioCaptureMode) {
+        prefs.audioCaptureMode = mode
+        _uiState.update { it.copy(audioCaptureMode = mode) }
+        val state = _uiState.value
+        if (state.isSessionActive && !state.isPausedByInterruption && state.micEnabled) {
+            val target = state.selectedTargetDevice ?: return
+            startAudioCapturePipeline(target.deviceId)
+            syncForegroundService()
+        }
+    }
+
+    fun setMicGainPercent(percent: Int) {
+        val clamped = percent.coerceIn(0, 150)
+        prefs.micGainPercent = clamped
+        audioCapture.setMicGainPercent(clamped)
+        _uiState.update { it.copy(micGainPercent = clamped) }
+    }
+
+    private fun startAudioCapturePipeline(targetDeviceId: String) {
+        val state = _uiState.value
+        val mode = state.audioCaptureMode
+        if (mode.usesMicrophone && !state.hasMicPermission) {
             _uiState.update { it.copy(bannerError = "需要麦克风权限才能发送声音") }
             return
         }
-        audioCapture.start().onFailure { err ->
-            _uiState.update { it.copy(bannerError = err.message ?: "启动麦克风失败") }
+        val projection = mediaProjection
+        if (mode == AudioCaptureMode.SYSTEM_AUDIO && projection == null) {
+            _uiState.update { it.copy(isSystemAudioActive = false, bannerError = "请点击「授权内录」授予系统音频采集权限") }
             return
         }
-        bridge?.startMicStream(targetDeviceId)
+        audioCapture.start(mode = mode, mediaProjection = projection)
+            .onSuccess {
+                _uiState.update { it.copy(isSystemAudioActive = mode.usesSystemAudio && projection != null) }
+                bridge?.startMicStream(targetDeviceId)
+            }
+            .onFailure { err ->
+                _uiState.update { it.copy(bannerError = err.message ?: "启动音频采集失败") }
+            }
     }
 
     fun setPlaybackEnabled(enabled: Boolean) {
@@ -823,8 +1032,7 @@ class AirRelayCoordinator(context: Context) {
     }
 
     fun setHiRes24BitEnabled(enabled: Boolean) {
-        val next = if (enabled) AudioBitratePreset.HIRES_PCM_24 else AudioBitratePreset.LOSSLESS_PCM
-        setBitratePreset(next)
+        setBitratePreset(if (enabled) AudioBitratePreset.HIRES_PCM_24 else AudioBitratePreset.LOSSLESS_PCM)
     }
 
     fun setEncryptedTransport(enabled: Boolean) {
@@ -885,12 +1093,16 @@ class AirRelayCoordinator(context: Context) {
         _uiState.update { it.copy(hapticsEnabled = enabled) }
     }
 
+    fun setDiagnosticLoggingEnabled(enabled: Boolean) {
+        prefs.diagnosticLoggingEnabled = enabled
+        _uiState.update { it.copy(diagnosticLoggingEnabled = enabled) }
+    }
+
     fun updateLocalDeviceName(rawName: String) {
         val trimmed = rawName.trim()
         prefs.customDeviceName = trimmed.takeIf { it.isNotEmpty() }
         val resolved = trimmed.ifEmpty { buildDefaultDeviceName() }
         _uiState.update { it.copy(localDeviceName = resolved) }
-        // Restart core cleanly so mDNS & pairing identity advertise the updated display name.
         stopAllStreaming(userInitiated = true)
         nsdDiscovery.stop()
         nsdRegisteredPort = -1
@@ -900,100 +1112,137 @@ class AirRelayCoordinator(context: Context) {
         startCoreEngine()
     }
 
-    fun setVideoSourceMode(mode: VideoSourceMode) {
-        if (_uiState.value.videoEnabled) {
-            stopVideoPipeline()
+    fun setVideoEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(videoEnabled = enabled) }
+        val state = _uiState.value
+        if (!state.isSessionActive) return
+        if (enabled && state.videoSourceMode == VideoSourceMode.CAMERA) {
+            state.selectedTargetDevice?.let(::startCameraStreamingPipeline)
+        } else if (!enabled) {
+            stopVideoPipeline(keepProjectionForSystemAudio = state.audioCaptureMode.usesSystemAudio)
         }
-        _uiState.update { it.copy(videoSourceMode = mode, videoEnabled = false) }
+        syncForegroundService()
+    }
+
+    fun setVideoSourceMode(mode: VideoSourceMode) {
+        if (_uiState.value.isVideoStreaming) {
+            stopVideoPipeline(keepProjectionForSystemAudio = _uiState.value.audioCaptureMode.usesSystemAudio)
+        }
+        _uiState.update { it.copy(videoSourceMode = mode) }
+        val state = _uiState.value
+        if (state.isSessionActive && state.videoEnabled && mode == VideoSourceMode.CAMERA) {
+            state.selectedTargetDevice?.let(::startCameraStreamingPipeline)
+        }
     }
 
     fun setVideoResolution(preset: VideoResolutionPreset) {
-        if (_uiState.value.videoEnabled) stopVideoPipeline()
+        prefs.videoResolution = preset
         _uiState.update { it.copy(videoResolution = preset) }
+        restartCameraEncoderIfActive()
+    }
+
+    fun setVideoFps(preset: VideoFpsPreset) {
+        prefs.videoFps = preset
+        _uiState.update { it.copy(videoFps = preset) }
+        restartCameraEncoderIfActive()
+    }
+
+    fun setVideoBitrate(preset: VideoBitratePreset) {
+        prefs.videoBitrate = preset
+        _uiState.update { it.copy(videoBitrate = preset) }
+        restartCameraEncoderIfActive()
+    }
+
+    fun setCameraMirrored(mirrored: Boolean) {
+        prefs.cameraMirrored = mirrored
+        _uiState.update { it.copy(cameraMirrored = mirrored) }
+    }
+
+    fun setBroadcastSystemAudioEnabled(enabled: Boolean) {
+        prefs.broadcastSystemAudioEnabled = enabled
+        _uiState.update { it.copy(broadcastSystemAudioEnabled = enabled) }
     }
 
     fun flipCamera() {
-        if (_uiState.value.videoEnabled) stopVideoPipeline()
         _uiState.update { it.copy(useFrontCamera = !it.useFrontCamera, torchEnabled = false) }
-    }
-
-    fun startCameraStream() {
-        val state = _uiState.value
-        if (state.videoEnabled) return
-        if (!state.hasCameraPermission) {
-            _uiState.update { it.copy(bannerError = "请先授予相机权限") }
-            return
-        }
-        val target = state.selectedTargetDevice ?: run {
-            _uiState.update { it.copy(bannerError = "请先配对并选择目标电脑") }
-            return
-        }
-        val (host, servicePort) = parseHostPort(target.address) ?: run {
-            _uiState.update { it.copy(bannerError = "目标电脑地址无效：${target.address}") }
-            return
-        }
-        val localId = state.snapshot?.localDeviceId.orEmpty().ifBlank { "android-local" }
-        val res = state.videoResolution
-
-        videoSender.start(host, servicePort, localId, "摄像头")
-        val encoder = VideoHardwareEncoder(
-            width = res.width,
-            height = res.height,
-            fps = state.videoFps,
-            bitrateBps = state.videoBitrateMbps * 1_000_000,
-            isScreenBroadcast = false,
-            onEncodedAccessUnit = { annexB, w, h, ts, isKey, isScreen ->
-                videoSender.enqueueFrame(annexB, w, h, ts, isKey, isScreen)
-            }
-        )
-        encoder.start().onSuccess { surface ->
-            cameraEncoder = encoder
-            _uiState.update { it.copy(videoEnabled = true, bannerError = null) }
-            syncForegroundService()
-            // Releasing CameraX's local preview before opening Camera2 avoids camera-in-use failures.
-            scope.launch {
-                delay(200)
-                if (!_uiState.value.videoEnabled || _uiState.value.videoSourceMode != VideoSourceMode.CAMERA) return@launch
-                cameraCapture.start(
-                    frontCamera = state.useFrontCamera,
-                    encoderSurface = surface,
-                    fps = state.videoFps,
-                    onStarted = {},
-                    onError = { message ->
-                        scope.launch {
-                            stopVideoPipeline()
-                            _uiState.update { it.copy(bannerError = message) }
-                        }
-                    }
-                )
-            }
-        }.onFailure { error ->
-            videoSender.stop()
-            _uiState.update { it.copy(bannerError = error.message ?: "启动硬件 H.264 编码器失败") }
-        }
     }
 
     fun toggleTorch() {
         _uiState.update { it.copy(torchEnabled = !it.torchEnabled) }
     }
 
-    fun startScreenBroadcast(resultCode: Int, data: Intent) {
+    private fun restartCameraEncoderIfActive() {
+        val state = _uiState.value
+        if (state.isSessionActive && state.videoEnabled && state.videoSourceMode == VideoSourceMode.CAMERA) {
+            state.selectedTargetDevice?.let(::startCameraStreamingPipeline)
+        }
+    }
+
+    private fun startCameraStreamingPipeline(target: PairedDevice) {
+        if (!_uiState.value.hasCameraPermission) {
+            _uiState.update { it.copy(bannerError = "需要相机权限才能推送摄像头画面") }
+            return
+        }
+        val (host, servicePort) = parseHostPort(target.address) ?: return
+        val localId = _uiState.value.snapshot?.localDeviceId.orEmpty().ifBlank { "android-local" }
+
+        stopCameraEncoderOnly()
+        videoSender.start(host, servicePort, localId, "摄像头")
+        _uiState.update { it.copy(isVideoStreaming = true, bannerError = null) }
+        appendLog("已开启摄像头 H.264 推流 → $host:${VideoUdpSender.videoPortFor(servicePort)}")
+    }
+
+    /**
+     * Called from CameraX `ImageAnalysis` background thread. Lazily matches the actual camera
+     * buffer dimensions to a hardware H.264 encoder and drops frames cleanly when unsubscribed.
+     */
+    fun onCameraFrameAvailable(image: ImageProxy) {
+        val state = _uiState.value
+        if (!state.isSessionActive || !state.videoEnabled || state.videoSourceMode != VideoSourceMode.CAMERA || !state.isRemoteVideoSubscribed) {
+            return
+        }
+        val w = image.width
+        val h = image.height
+        var enc = cameraEncoder
+        if (enc == null || enc.width != w || enc.height != h) {
+            enc?.stop()
+            val newEnc = VideoHardwareEncoder(
+                width = w,
+                height = h,
+                fps = state.videoFps.fps,
+                bitrateBps = state.videoBitrate.bps,
+                isScreenBroadcast = false,
+                onEncodedAccessUnit = { annexB, fw, fh, ts, isKey, isScreen ->
+                    videoSender.enqueueFrame(annexB, fw, fh, ts, isKey, isScreen)
+                }
+            )
+            if (newEnc.startBufferInput().isSuccess) {
+                cameraEncoder = newEnc
+                enc = newEnc
+            } else {
+                return
+            }
+        }
+        enc.encodeYuvImageProxy(image)
+    }
+
+    /**
+     * Handles `MediaProjection` authorization result for either Screen Broadcast or System Audio Capture.
+     */
+    fun handleMediaProjectionResult(resultCode: Int, data: Intent, startScreenVideo: Boolean) {
         if (resultCode != Activity.RESULT_OK) return
-        val target = _uiState.value.selectedTargetDevice ?: run {
+        val state = _uiState.value
+        val target = state.selectedTargetDevice ?: run {
             _uiState.update { it.copy(bannerError = "请先配对并选择目标电脑") }
             return
         }
-        val localId = _uiState.value.snapshot?.localDeviceId.orEmpty().ifBlank { "android-local" }
-        val (host, servicePort) = parseHostPort(target.address) ?: run {
-            _uiState.update { it.copy(bannerError = "目标电脑地址无效：${target.address}") }
-            return
-        }
 
+        // Android 14+ requires starting FGS with MEDIA_PROJECTION before obtaining MediaProjection.
         AirRelayForegroundService.startOrUpdate(
             context = appContext,
-            statusText = "正在向 ${target.displayName} 投屏",
-            usePlayback = _uiState.value.playbackEnabled,
-            useMicrophone = _uiState.value.isSessionActive && _uiState.value.micEnabled && _uiState.value.hasMicPermission,
+            statusText = if (startScreenVideo) "正在向 ${state.displayNameFor(target)} 投屏" else "正在采集系统声音",
+            usePlayback = state.playbackEnabled,
+            useMicrophone = state.isSessionActive && state.micEnabled && state.hasMicPermission,
             useCamera = false,
             useMediaProjection = true
         )
@@ -1001,28 +1250,46 @@ class AirRelayCoordinator(context: Context) {
         val projectionManager = appContext.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
         val projection = runCatching { projectionManager?.getMediaProjection(resultCode, data) }.getOrNull()
         if (projection == null) {
-            _uiState.update { it.copy(bannerError = "未能获取系统录屏授权") }
+            _uiState.update { it.copy(bannerError = "未能获取系统录屏/内录授权") }
             return
         }
 
-        val res = _uiState.value.videoResolution
-        val fps = _uiState.value.videoFps
-        val bitrate = _uiState.value.videoBitrateMbps * 1_000_000
+        runCatching { mediaProjection?.stop() }
+        mediaProjection = projection
 
+        val wantSystemAudio = state.audioCaptureMode.usesSystemAudio || (startScreenVideo && state.broadcastSystemAudioEnabled)
+        if (wantSystemAudio && state.isSessionActive && state.micEnabled) {
+            val modeToUse = if (state.audioCaptureMode.usesSystemAudio) state.audioCaptureMode else AudioCaptureMode.MIXED
+            audioCapture.start(mode = modeToUse, mediaProjection = projection)
+                .onSuccess {
+                    _uiState.update { it.copy(isSystemAudioActive = true) }
+                    bridge?.startMicStream(target.deviceId)
+                    appendLog("已启动 Android 系统内录（AudioPlaybackCapture 48 kHz）")
+                }
+        }
+
+        if (!startScreenVideo) return
+
+        val localId = state.snapshot?.localDeviceId.orEmpty().ifBlank { "android-local" }
+        val (host, servicePort) = parseHostPort(target.address) ?: run {
+            _uiState.update { it.copy(bannerError = "目标电脑地址无效：${target.address}") }
+            return
+        }
+
+        val res = state.videoResolution
         videoSender.start(host, servicePort, localId, "屏幕共享")
         val encoder = VideoHardwareEncoder(
             width = res.width,
             height = res.height,
-            fps = fps,
-            bitrateBps = bitrate,
+            fps = state.videoFps.fps,
+            bitrateBps = state.videoBitrate.bps,
             isScreenBroadcast = true,
             onEncodedAccessUnit = { annexB, w, h, ts, isKey, isScreen ->
                 videoSender.enqueueFrame(annexB, w, h, ts, isKey, isScreen)
             }
         )
-        encoder.start()
+        encoder.startSurfaceInput()
             .onSuccess { surface ->
-                mediaProjection = projection
                 screenEncoder = encoder
                 virtualDisplay = projection.createVirtualDisplay(
                     "AirRelayScreen",
@@ -1034,57 +1301,71 @@ class AirRelayCoordinator(context: Context) {
                     null,
                     null
                 )
-                _uiState.update { it.copy(videoEnabled = true, bannerError = null) }
+                _uiState.update { it.copy(videoEnabled = true, isVideoStreaming = true, bannerError = null) }
+                appendLog("已开启屏幕共享（${res.label} ${state.videoFps.label}）")
             }
             .onFailure { err ->
                 videoSender.stop()
-                projection.stop()
                 _uiState.update { it.copy(bannerError = err.message ?: "启动硬件 H.264 编码器失败") }
             }
     }
 
-    fun stopVideoPipeline() {
-        cameraCapture.stop()
+    private fun stopCameraEncoderOnly() {
         cameraEncoder?.stop()
         cameraEncoder = null
+    }
+
+    fun stopVideoPipeline(keepProjectionForSystemAudio: Boolean = false) {
+        stopCameraEncoderOnly()
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
-        runCatching { mediaProjection?.stop() }
-        mediaProjection = null
         screenEncoder?.stop()
         screenEncoder = null
         videoSender.stop()
-        _uiState.update { it.copy(videoEnabled = false, videoTelemetry = VideoStreamTelemetry()) }
+        if (!keepProjectionForSystemAudio) {
+            runCatching { mediaProjection?.stop() }
+            mediaProjection = null
+        }
+        _uiState.update {
+            it.copy(
+                isVideoStreaming = false,
+                videoTelemetry = VideoStreamTelemetry()
+            )
+        }
         syncForegroundService()
     }
 
     private fun syncForegroundService() {
         val state = _uiState.value
         val activeAudio = state.isSessionActive && (state.micEnabled || state.playbackEnabled)
-        val activeVideo = state.videoEnabled
+        val activeVideo = state.isVideoStreaming
         if (!activeAudio && !activeVideo) {
             AirRelayForegroundService.stop(appContext)
             return
         }
-        val targetName = state.selectedTargetDevice?.displayName ?: "电脑"
+        val targetName = state.selectedTargetDevice?.let { state.displayNameFor(it) } ?: "电脑"
         val status = when {
             state.isPausedByInterruption -> "通话 / 语音避让中"
             else -> buildString {
                 append("已连接 ")
                 append(targetName)
                 if (state.micEnabled && state.playbackEnabled) append(" · 双向音频")
-                else if (state.micEnabled) append(" · 麦克风推流")
+                else if (state.micEnabled) append(" · ${state.audioCaptureMode.shortTitle}")
                 else if (state.playbackEnabled) append(" · 接收电脑声音")
                 if (activeVideo) append(" · 视频")
             }
         }
+        val usesProjection = mediaProjection != null && (
+            (activeVideo && state.videoSourceMode == VideoSourceMode.SCREEN_BROADCAST) ||
+                state.isSystemAudioActive
+            )
         AirRelayForegroundService.startOrUpdate(
             context = appContext,
             statusText = status,
             usePlayback = state.playbackEnabled || !state.micEnabled || state.isPausedByInterruption,
-            useMicrophone = state.isSessionActive && !state.isPausedByInterruption && state.micEnabled && state.hasMicPermission,
+            useMicrophone = state.isSessionActive && !state.isPausedByInterruption && state.micEnabled && state.audioCaptureMode.usesMicrophone && state.hasMicPermission,
             useCamera = activeVideo && state.videoSourceMode == VideoSourceMode.CAMERA && state.hasCameraPermission,
-            useMediaProjection = activeVideo && state.videoSourceMode == VideoSourceMode.SCREEN_BROADCAST
+            useMediaProjection = usesProjection
         )
     }
 

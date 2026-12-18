@@ -2,19 +2,21 @@ package com.airrelay.android.platform
 
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
-import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Bundle
 import android.view.Surface
+import androidx.camera.core.ImageProxy
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Low-latency hardware H.264 Annex-B encoder backed by Android `MediaCodec` Surface input.
- * Can be driven directly by `VirtualDisplay` (MediaProjection) or Camera2/CameraX Surface.
+ * Low-latency hardware H.264 Annex-B encoder backed by Android `MediaCodec`.
+ * Supports:
+ * - Surface input mode (`startSurfaceInput()`) for `MediaProjection` VirtualDisplay.
+ * - ByteBuffer YUV420 input mode (`startBufferInput()` + `encodeYuvImageProxy()`) for live CameraX streaming.
  */
 class VideoHardwareEncoder(
-    private val width: Int,
-    private val height: Int,
+    val width: Int,
+    val height: Int,
     private val fps: Int,
     private val bitrateBps: Int,
     private val isScreenBroadcast: Boolean,
@@ -32,38 +34,22 @@ class VideoHardwareEncoder(
     private var inputSurface: Surface? = null
     private var drainThread: Thread? = null
     private var cachedSpsPps: ByteArray? = null
+    private var yuvScratch: ByteArray? = null
 
-    fun start(): Result<Surface> = runCatching {
+    fun start(): Result<Surface> = startSurfaceInput()
+
+    fun startSurfaceInput(): Result<Surface> = runCatching {
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
             setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
         }
-        val codecInfo = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull { info ->
-            info.isEncoder && info.isHardwareAccelerated &&
-                info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) } &&
-                runCatching {
-                    val capabilities = info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
-                    capabilities.colorFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface) &&
-                        capabilities.videoCapabilities?.areSizeAndRateSupported(width, height, fps.toDouble()) == true
-                }.getOrDefault(false)
-        } ?: throw IllegalStateException("设备没有支持 ${width}×${height} ${fps}fps 的硬件 H.264 编码器")
-        val encoder = MediaCodec.createByCodecName(codecInfo.name)
-        var createdSurface: Surface? = null
-        val surface = try {
-            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            encoder.createInputSurface().also {
-                createdSurface = it
-                encoder.start()
-            }
-        } catch (error: Exception) {
-            runCatching { createdSurface?.release() }
-            runCatching { encoder.release() }
-            throw error
-        }
+        val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        val surface = encoder.createInputSurface()
+        encoder.start()
 
         codec = encoder
         inputSurface = surface
@@ -73,6 +59,51 @@ class VideoHardwareEncoder(
         drainThread = worker
         worker.start()
         surface
+    }
+
+    fun startBufferInput(): Result<Unit> = runCatching {
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+            setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
+            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+        }
+        val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        encoder.start()
+
+        codec = encoder
+        yuvScratch = ByteArray(width * height * 3 / 2)
+        running.set(true)
+
+        val worker = Thread({ drainLoop(encoder) }, "airrelay-android-cam-h264-drain")
+        drainThread = worker
+        worker.start()
+    }
+
+    /**
+     * Converts a CameraX YUV_420_888 `ImageProxy` into NV12/YUV420 semi-planar bytes and feeds
+     * the hardware H.264 encoder without blocking UI threads.
+     */
+    fun encodeYuvImageProxy(image: ImageProxy) {
+        if (!running.get()) return
+        val encoder = codec ?: return
+        if (image.width != width || image.height != height) return
+        val scratch = yuvScratch ?: return
+
+        val inputIdx = runCatching { encoder.dequeueInputBuffer(0) }.getOrElse { -1 }
+        if (inputIdx < 0) return
+
+        val inputBuf = encoder.getInputBuffer(inputIdx) ?: return
+        val bytesWritten = copyYuv420ToNv12(image, scratch)
+        inputBuf.clear()
+        val toWrite = minOf(bytesWritten, inputBuf.remaining())
+        inputBuf.put(scratch, 0, toWrite)
+        val ptsUs = image.imageInfo.timestamp / 1000L
+        runCatching {
+            encoder.queueInputBuffer(inputIdx, 0, toWrite, ptsUs, 0)
+        }
     }
 
     fun requestKeyframe() {
@@ -96,6 +127,7 @@ class VideoHardwareEncoder(
         runCatching { inputSurface?.release() }
         inputSurface = null
         cachedSpsPps = null
+        yuvScratch = null
     }
 
     private fun drainLoop(encoder: MediaCodec) {
@@ -136,6 +168,47 @@ class VideoHardwareEncoder(
                 }
             }
         }
+    }
+
+    private fun copyYuv420ToNv12(image: ImageProxy, dst: ByteArray): Int {
+        val w = image.width
+        val h = image.height
+        val yPlane = image.planes[0]
+        val uPlane = image.planes[1]
+        val vPlane = image.planes[2]
+
+        var pos = 0
+        val yBuf = yPlane.buffer
+        val yRowStride = yPlane.rowStride
+        val yPixelStride = yPlane.pixelStride
+        for (row in 0 until h) {
+            val rowStart = row * yRowStride
+            if (yPixelStride == 1) {
+                yBuf.position(rowStart)
+                yBuf.get(dst, pos, w)
+                pos += w
+            } else {
+                for (col in 0 until w) {
+                    dst[pos++] = yBuf.get(rowStart + col * yPixelStride)
+                }
+            }
+        }
+
+        val uBuf = uPlane.buffer
+        val vBuf = vPlane.buffer
+        val uvRowStride = uPlane.rowStride
+        val uvPixelStride = uPlane.pixelStride
+        val halfH = h / 2
+        val halfW = w / 2
+        for (row in 0 until halfH) {
+            val rowStart = row * uvRowStride
+            for (col in 0 until halfW) {
+                val idx = rowStart + col * uvPixelStride
+                dst[pos++] = uBuf.get(idx)
+                dst[pos++] = vBuf.get(idx)
+            }
+        }
+        return pos
     }
 
     private fun startsWithSps(data: ByteArray): Boolean {
