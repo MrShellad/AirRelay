@@ -9,11 +9,11 @@ enum AirRelayCoreError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .initializationFailed(let detail):
-            return detail
+            return String.localizedStringWithFormat(NSLocalizedString("本地核心初始化失败：%@", comment: ""), detail)
         case .encodingFailed:
-            return "本地核心参数编码失败"
+            return NSLocalizedString("本地核心参数编码失败", comment: "")
         case .commandFailed(let code):
-            return "核心命令执行失败（错误码 \(code)）"
+            return String.localizedStringWithFormat(NSLocalizedString("核心命令执行失败（错误码 %d）", comment: ""), code)
         }
     }
 }
@@ -25,7 +25,6 @@ enum AirRelayCoreError: LocalizedError {
 final class AirRelayCoreBridge: @unchecked Sendable {
     private let handle: OpaquePointer
     private let encoder = JSONEncoder()
-    private let decoder = JSONDecoder()
 
     init(config: IosCoreConfigPayload) throws {
         guard let jsonData = try? encoder.encode(config),
@@ -61,8 +60,8 @@ final class AirRelayCoreBridge: @unchecked Sendable {
         defer {
             airrelay_ios_free_string(rawPtr)
         }
-        let data = Data(String(cString: rawPtr).utf8)
-        return try? decoder.decode(IosCoreSnapshot.self, from: data)
+        let data = Data(bytes: rawPtr, count: strlen(rawPtr))
+        return try? JSONDecoder().decode(IosCoreSnapshot.self, from: data)
     }
 
     func upsertDiscoveredPeer(hostIP: String, port: UInt16, txtRecords: [String: String]) {

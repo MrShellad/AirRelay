@@ -3,7 +3,11 @@
 
 use gpui::{App, ClickEvent, FontWeight, Role, SharedString, Window, div, prelude::*};
 
-use crate::theme::{Theme, radius, sp as px, typography};
+use crate::{
+    components::direction::Directional,
+    localization::Language,
+    theme::{Theme, radius, sp as px, typography},
+};
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -55,6 +59,7 @@ pub struct Select {
     error: Option<SharedString>,
     on_toggle: Option<ClickHandler>,
     options: Vec<SelectOption>,
+    language: Language,
 }
 
 #[allow(dead_code, reason = "full Select builder API")]
@@ -69,11 +74,17 @@ impl Select {
             error: None,
             on_toggle: None,
             options: Vec::new(),
+            language: Language::SimplifiedChinese,
         }
     }
 
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    pub(crate) fn language(mut self, language: Language) -> Self {
+        self.language = language;
         self
     }
 
@@ -106,6 +117,7 @@ impl Select {
     }
 
     pub fn render(self, theme: Theme) -> gpui::Div {
+        let language = self.language;
         let has_error = self.error.is_some();
         let trigger_bg = if self.disabled {
             theme.chrome
@@ -132,6 +144,7 @@ impl Select {
             .rounded(px(radius::LG))
             .bg(trigger_bg)
             .flex()
+            .reading_order(language)
             .items_center()
             .justify_between()
             .gap_2()
@@ -196,6 +209,7 @@ impl Select {
                         FontWeight::NORMAL
                     })
                     .flex()
+                    .reading_order(language)
                     .items_center()
                     .justify_between()
                     .child(div().truncate().child(opt.label));

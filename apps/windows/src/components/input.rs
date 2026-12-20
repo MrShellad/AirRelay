@@ -5,6 +5,7 @@
 use gpui::{App, ClickEvent, KeyDownEvent, Role, SharedString, Window, div, prelude::*};
 
 use crate::{
+    components::direction::Directional,
     icons::{self, Icon},
     localization::{Language, Message},
     theme::{Theme, radius, sp as px, typography},
@@ -85,6 +86,10 @@ impl Input {
     pub fn language(mut self, language: Language) -> Self {
         self.language = language;
         self
+    }
+
+    pub(crate) fn layout_language(&self) -> Language {
+        self.language
     }
 
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
@@ -183,6 +188,7 @@ impl Input {
             .rounded(px(radius::MD))
             .bg(field_bg)
             .flex()
+            .reading_order(self.language)
             .items_center()
             .gap_2();
 
@@ -212,7 +218,9 @@ impl Input {
             });
 
         if self.monospace {
-            text_box = text_box.font_family(typography::FONT_MONO);
+            text_box = text_box.font_family(typography::FONT_MONO).text_left();
+        } else {
+            text_box = text_box.reading_order(self.language);
         }
 
         text_box = text_box.child(if is_empty {

@@ -16,6 +16,7 @@ use crate::{
     components::{
         button::{Button, ButtonSize, ButtonVariant},
         button_group::{ButtonGroup, ButtonGroupItem},
+        direction::Directional,
         input::{Input, apply_key_to_text},
         input_group::InputGroup,
         tooltip::{AnchoredTooltipExt, Tooltip, TooltipTone},
@@ -303,9 +304,11 @@ impl DesktopView {
         let active_tab = self.ui.active_sidebar_tab;
         let lang = self.ui.language;
 
-        let tab_switcher = div().w_full().px_4().child(
+        let tab_switcher = div().w_full().px_3().child(
             ButtonGroup::new("sidebar-tab-group", lang.text(Message::SidebarTabs))
+                .language(self.ui.language)
                 .surface_active_style()
+                .animated_selection()
                 .item(
                     ButtonGroupItem::new(
                         "sidebar-tab-devices",
@@ -343,12 +346,12 @@ impl DesktopView {
             .child(
                 div()
                     .w_full()
-                    .px_4()
-                    .pt(px(10.0))
-                    .pb_4()
+                    .px_3()
+                    .pt(px(4.0))
+                    .pb(px(52.0))
                     .flex()
                     .flex_col()
-                    .gap(px(10.0))
+                    .gap(px(8.0))
                     .when(self.devices.is_empty(), |list| {
                         list.child(
                             div()
@@ -366,6 +369,7 @@ impl DesktopView {
                                         .rounded(px(radius::FULL))
                                         .bg(theme.blue_tint_bg)
                                         .flex()
+                                        .reading_order(lang)
                                         .items_center()
                                         .justify_center()
                                         .child(icons::render(
@@ -422,17 +426,18 @@ impl DesktopView {
 
         div()
             .id("device-sidebar")
+            .relative()
             .w(px(self.sidebar_size.size_dp))
             .h_full()
             .min_h_0()
             .overflow_hidden()
-            .pt_4()
-            .pb_2()
+            .pt_3()
+            .pb_0()
             .px_0()
             .bg(theme.surface_base)
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_2()
             .child(tab_switcher)
             .when(active_tab == SidebarTab::Devices, |col| {
                 col.child(device_list)
@@ -441,25 +446,57 @@ impl DesktopView {
                 col.child(app_sources_panel)
             })
             .child(
-                div().px_3().pt_1().flex_shrink_0().child(
-                    Button::new("collapse-sidebar-btn", lang.text(Message::CollapseSidebar))
-                        .icon(Icon::PlayFill)
-                        .icon_rotation(std::f32::consts::PI)
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Sm)
-                        .full_width(true)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.sidebar_override = Some(false);
-                            cx.notify();
-                        }))
-                        .render(theme),
-                ),
+                // Full-width floating pill bar at the bottom (no reserved background strip;
+                // list cards scroll cleanly to the very bottom edge underneath it).
+                div()
+                    .id("collapse-sidebar-btn")
+                    .occlude()
+                    .role(Role::Button)
+                    .aria_label(lang.text(Message::CollapseSidebar))
+                    .focusable()
+                    .tab_stop(true)
+                    .absolute()
+                    .left(px(12.0))
+                    .right(px(12.0))
+                    .bottom(px(10.0))
+                    .h(px(32.0))
+                    .rounded(px(radius::XL))
+                    .bg(theme.surface_control)
+                    .shadow(theme.shadow_floating())
+                    .hover(move |s| s.bg(theme.surface_hover))
+                    .focus_visible(move |s| s.bg(theme.focus_surface))
+                    .cursor_pointer()
+                    .flex()
+                    .reading_order(lang)
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .text_size(px(typography::XS))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text_primary)
+                    .whitespace_nowrap()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.set_sidebar_expanded(false, cx);
+                    }))
+                    .child(icons::render_rotated(
+                        Icon::PlayFill,
+                        10.0,
+                        theme.text_secondary,
+                        if lang.is_rtl() {
+                            0.0
+                        } else {
+                            std::f32::consts::PI
+                        },
+                    ))
+                    .child(lang.text(Message::CollapseSidebar)),
             )
     }
 
-    /// Compact narrow icon rail shown when the left device sidebar is collapsed.
-    /// Displays only device OS icons (green = added to mixer, neutral = online, gray = offline);
-    /// clicking an online device adds it to the mixer, and the bottom button expands the full sidebar.
+    /// Compact narrow icon rail shown when the device sidebar is collapsed.
+    /// Places the expand button at the bottom-center (exact same x/y coordinate as the expanded
+    /// sidebar's collapse button) for zero-jump toggle muscle memory.
     pub(crate) fn render_collapsed_device_rail(
         &self,
         theme: Theme,
@@ -468,18 +505,17 @@ impl DesktopView {
         let lang = self.ui.language;
         div()
             .id("collapsed-device-rail")
+            .relative()
             .w(px(56.0))
             .flex_shrink_0()
             .h_full()
             .min_h_0()
-            .pt_2()
-            .pb_2()
+            .pt_3()
+            .pb_0()
             .bg(theme.surface_base)
             .flex()
             .flex_col()
             .items_center()
-            .justify_between()
-            .gap_1()
             .child(
                 div()
                     .id("collapsed-device-rail-list")
@@ -487,7 +523,8 @@ impl DesktopView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .py_2()
+                    .pt(px(4.0))
+                    .pb(px(52.0))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -581,42 +618,46 @@ impl DesktopView {
             )
             .child(
                 div()
-                    .w_full()
-                    .pt_1()
-                    .flex_shrink_0()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(10.0))
                     .flex()
                     .justify_center()
                     .child(
                         div()
                             .id("expand-sidebar-rail-btn")
+                            .occlude()
                             .role(Role::Button)
                             .aria_label(lang.text(Message::ExpandSidebar))
                             .focusable()
                             .tab_stop(true)
-                            .w(px(36.0))
-                            .h(px(28.0))
-                            .rounded(px(radius::LG))
+                            .w(px(38.0))
+                            .h(px(32.0))
+                            .rounded(px(radius::XL))
                             .bg(theme.surface_control)
+                            .shadow(theme.shadow_floating())
                             .hover(move |s| s.bg(theme.surface_hover))
                             .focus_visible(move |s| s.bg(theme.focus_surface))
                             .cursor_pointer()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .anchored_tooltip(
-                                Tooltip::text(lang.text(Message::ExpandSidebar)),
-                                theme,
-                            )
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.sidebar_override = Some(true);
-                                if this.last_breakpoint
-                                    == crate::view_model::LayoutBreakpoint::Compact
-                                {
-                                    this.inspector_override = Some(false);
-                                }
-                                cx.notify();
+                                cx.stop_propagation();
+                                this.set_sidebar_expanded(true, cx);
                             }))
-                            .child(icons::render(Icon::PlayFill, 12.0, theme.text_primary)),
+                            .child(icons::render_rotated(
+                                Icon::PlayFill,
+                                10.0,
+                                theme.text_secondary,
+                                if lang.is_rtl() {
+                                    std::f32::consts::PI
+                                } else {
+                                    0.0
+                                },
+                            )),
                     ),
             )
     }
@@ -690,6 +731,7 @@ impl DesktopView {
                             .w_full()
                             .px(px(2.0))
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .justify_between()
                             .gap_2()
@@ -820,6 +862,7 @@ impl DesktopView {
                                     .relative()
                                     .w_full()
                                     .flex()
+                                    .reading_order(lang)
                                     .items_center()
                                     .justify_between()
                                     .gap_2()
@@ -828,6 +871,7 @@ impl DesktopView {
                                             .min_w_0()
                                             .flex_1()
                                             .flex()
+                                            .reading_order(lang)
                                             .items_center()
                                             .gap_2p5()
                                             .child(
@@ -844,6 +888,7 @@ impl DesktopView {
                                                         icon_bg
                                                     })
                                                     .flex()
+                                                    .reading_order(lang)
                                                     .items_center()
                                                     .justify_center()
                                                     .when_some(
@@ -889,6 +934,7 @@ impl DesktopView {
                                                 theme.segmented_track
                                             })
                                             .flex()
+                                            .reading_order(lang)
                                             .items_center()
                                             .gap(px(4.0))
                                             .when(has_audio, |badge| {
@@ -1097,6 +1143,7 @@ impl DesktopView {
                 div().flex().items_start().justify_between().gap_2().child(
                     div()
                         .flex()
+                        .reading_order(lang)
                         .items_center()
                         .gap(px(10.0))
                         .min_w_0()
@@ -1108,6 +1155,7 @@ impl DesktopView {
                                 .rounded(px(radius::LG))
                                 .bg(icon_bg)
                                 .flex()
+                                .reading_order(lang)
                                 .items_center()
                                 .justify_center()
                                 .child(icons::render(
@@ -1132,6 +1180,7 @@ impl DesktopView {
                                 .child(
                                     div()
                                         .flex()
+                                        .reading_order(lang)
                                         .items_center()
                                         .gap_1p5()
                                         .child(
@@ -1179,6 +1228,7 @@ impl DesktopView {
                                 .child(
                                     div()
                                         .flex()
+                                        .reading_order(lang)
                                         .items_center()
                                         .gap_1()
                                         .text_size(px(typography::XXS))
@@ -1225,6 +1275,7 @@ impl DesktopView {
                 card.child(
                     div()
                         .flex()
+                        .reading_order(lang)
                         .items_center()
                         .gap_1p5()
                         .child(
@@ -1388,6 +1439,7 @@ impl DesktopView {
                     .rounded(px(card_inner_radius))
                     .bg(theme.segmented_track)
                     .flex()
+                    .reading_order(lang)
                     .items_center()
                     .justify_between()
                     .gap_2()
@@ -1398,6 +1450,7 @@ impl DesktopView {
                             .min_w_0()
                             .flex_1()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .gap_1p5()
                             .text_color(if device.is_online {
@@ -1501,6 +1554,7 @@ impl DesktopView {
             .child(
                 div()
                     .flex()
+                    .reading_order(lang)
                     .items_center()
                     .justify_between()
                     .gap_2()
@@ -1602,6 +1656,7 @@ impl DesktopView {
                             .rounded(px(radius::LG))
                             .bg(theme.surface_base)
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .justify_between()
                             .gap_2()
@@ -1610,6 +1665,7 @@ impl DesktopView {
                                     .min_w_0()
                                     .flex_1()
                                     .flex()
+                                    .reading_order(lang)
                                     .items_center()
                                     .gap_2()
                                     .child(
@@ -1619,6 +1675,7 @@ impl DesktopView {
                                             .rounded(px(radius::MD))
                                             .bg(theme.surface_raised)
                                             .flex()
+                                            .reading_order(lang)
                                             .items_center()
                                             .justify_center()
                                             .child(icons::render(
@@ -1656,6 +1713,7 @@ impl DesktopView {
                                             .child(
                                                 div()
                                                     .flex()
+                                                    .reading_order(lang)
                                                     .items_center()
                                                     .gap_2()
                                                     .font_family(typography::FONT_MONO)
@@ -1753,6 +1811,7 @@ impl DesktopView {
                 div()
                     .w_full()
                     .flex()
+                    .reading_order(lang)
                     .items_center()
                     .justify_between()
                     .child(
@@ -1779,6 +1838,7 @@ impl DesktopView {
                     .rounded(px(radius::XL))
                     .bg(theme.text_white)
                     .flex()
+                    .reading_order(lang)
                     .items_center()
                     .justify_center()
                     .child(if let Some(addr) = self.ui.local_address_text() {
@@ -1895,7 +1955,7 @@ impl DesktopView {
                         div()
                             .id("ctx-menu-device-properties")
                             .role(Role::MenuItem)
-                            .aria_label("属性")
+                            .aria_label(lang.text(Message::DeviceProperties))
                             .focusable()
                             .tab_stop(true)
                             .w_full()
@@ -1906,6 +1966,7 @@ impl DesktopView {
                             .hover(move |style| style.bg(theme.surface_hover))
                             .focus_visible(move |style| style.bg(theme.focus_surface))
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .gap_2()
                             .cursor_pointer()
@@ -1925,7 +1986,7 @@ impl DesktopView {
                                 cx.notify();
                             }))
                             .child(icons::render(Icon::SlidersHorizontal, 14.0, theme.blue_400))
-                            .child("属性"),
+                            .child(lang.text(Message::DeviceProperties)),
                     )
                     .child(
                         div()
@@ -1942,6 +2003,7 @@ impl DesktopView {
                             .hover(move |style| style.bg(theme.surface_hover))
                             .focus_visible(move |style| style.bg(theme.focus_surface))
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .gap_2()
                             .cursor_pointer()
@@ -1988,6 +2050,7 @@ impl DesktopView {
                             .hover(move |style| style.bg(theme.rose_tint_bg))
                             .focus_visible(move |style| style.bg(theme.focus_surface))
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .gap_2()
                             .cursor_pointer()
@@ -2025,6 +2088,7 @@ impl DesktopView {
             .inset_0()
             .bg(theme.modal_backdrop)
             .flex()
+            .reading_order(lang)
             .items_center()
             .justify_center()
             .p_4()
@@ -2059,6 +2123,7 @@ impl DesktopView {
                             .rounded(px(radius::FULL))
                             .bg(theme.rose_tint_bg)
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .justify_center()
                             .child(icons::render(Icon::DeviceMobile, 20.0, theme.rose_400)),
@@ -2097,6 +2162,7 @@ impl DesktopView {
                         div()
                             .w_full()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .gap_2()
                             .child(
@@ -2142,6 +2208,7 @@ impl DesktopView {
             .inset_0()
             .bg(theme.modal_backdrop)
             .flex()
+            .reading_order(lang)
             .items_center()
             .justify_center()
             .p_4()
@@ -2306,6 +2373,7 @@ impl DesktopView {
                         div()
                             .w_full()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .gap_2()
                             .child(
@@ -2341,6 +2409,7 @@ impl DesktopView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let lang = self.ui.language;
         let Some(device) = self.devices.iter().find(|d| d.id == device_id) else {
             return div().id("device-properties-empty").into_any_element();
         };
@@ -2812,7 +2881,7 @@ impl DesktopView {
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(theme.text_primary)
                                                             .whitespace_nowrap()
-                                                            .child("输入链路"),
+                                                            .child(lang.text(Message::InputLink)),
                                                     ),
                                             )
                                             .child(
@@ -2836,7 +2905,7 @@ impl DesktopView {
                                                     .text_size(px(typography::MICRO))
                                                     .text_color(theme.text_muted)
                                                     .whitespace_nowrap()
-                                                    .child("设备 → 本机"),
+                                                    .child(lang.text(Message::FromDevice)),
                                             )
                                             .child(
                                                 div()
@@ -2892,7 +2961,7 @@ impl DesktopView {
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(theme.text_primary)
                                                             .whitespace_nowrap()
-                                                            .child("输出链路"),
+                                                            .child(lang.text(Message::OutputLink)),
                                                     ),
                                             )
                                             .child(
@@ -2916,7 +2985,7 @@ impl DesktopView {
                                                     .text_size(px(typography::MICRO))
                                                     .text_color(theme.text_muted)
                                                     .whitespace_nowrap()
-                                                    .child("本机 → 设备"),
+                                                    .child(lang.text(Message::ToDevice)),
                                             )
                                             .child(
                                                 div()
@@ -2967,7 +3036,7 @@ impl DesktopView {
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(theme.text_primary)
                                                     .whitespace_nowrap()
-                                                    .child("实时链路延迟"),
+                                                    .child(lang.text(Message::LatencyHistory)),
                                             ),
                                     )
                                     .child(
@@ -3069,8 +3138,16 @@ impl DesktopView {
                                             theme.text_muted
                                         },
                                     ))
-                                    .child(hud_metric("丢包率", loss_text, loss_color))
-                                    .child(hud_metric("视频流", video_val, video_color)),
+                                    .child(hud_metric(
+                                        lang.text(Message::PacketLoss),
+                                        loss_text,
+                                        loss_color,
+                                    ))
+                                    .child(hud_metric(
+                                        lang.text(Message::VideoTrack),
+                                        video_val,
+                                        video_color,
+                                    )),
                             ),
                     )
                     // 4. Compact Endpoint, Remote Permission & Identity Strip

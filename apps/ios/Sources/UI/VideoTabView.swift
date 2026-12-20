@@ -74,10 +74,14 @@ struct VideoTabView: View {
     }
 
     private var isActiveCaptureRunning: Bool {
-        coordinator.videoTelemetry.active || (coordinator.videoSourceMode == .screenBroadcast && coordinator.isBroadcastReceiving)
+        coordinator.isVideoTargetSubscribed &&
+            (coordinator.videoTelemetry.active || (coordinator.videoSourceMode == .screenBroadcast && coordinator.isBroadcastReceiving))
     }
 
     private var sourceHeaderBadgeText: String {
+        if coordinator.isVideoStreaming && !coordinator.isVideoTargetSubscribed {
+            return localizedUIString("等待 PC 订阅")
+        }
         switch coordinator.videoSourceMode {
         case .camera:
             return coordinator.videoTelemetry.active
@@ -169,7 +173,7 @@ struct VideoTabView: View {
                                         Button {
                                             coordinator.selectCameraLens(lens)
                                         } label: {
-                                            Text(lens.shortName)
+                                            Text(localizedUIString(lens.shortName))
                                                 .font(.caption2.weight(.semibold))
                                                 .foregroundStyle(selected ? Color.black : Color.white)
                                                 .padding(.horizontal, 10)
@@ -192,7 +196,7 @@ struct VideoTabView: View {
 
     private var cameraOverlayStatusText: String {
         let tel = coordinator.videoTelemetry
-        if tel.active && tel.fps > 0 {
+        if coordinator.cameraRunMode == .streaming && tel.active && tel.fps > 0 {
             return localizedUIFormat(
                 "LIVE · 实测%d/目标%d fps · %@",
                 tel.fps,
@@ -200,10 +204,12 @@ struct VideoTabView: View {
                 AudioBitratePreset.formatMeasuredBitrate(tel.bitrateBps)
             )
         }
-        if coordinator.isSessionActive && coordinator.videoEnabled {
+        if coordinator.cameraRunMode == .streaming {
             return localizedUIFormat("推流中 · %@ %@", coordinator.videoResolution.label, coordinator.videoFps.label)
         }
-        return localizedUIFormat("预览 · %@ %@", coordinator.videoResolution.label, coordinator.videoFps.label)
+        return localizedUIFormat("预览 · %@ %@",
+                                 AirRelayCoordinator.cameraPreviewResolution.label,
+                                 AirRelayCoordinator.cameraPreviewFps.label)
     }
 
     private var cameraSettingsCard: some View {
@@ -314,7 +320,7 @@ struct VideoTabView: View {
                     .frame(width: 44, height: 44)
 
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(coordinator.isBroadcastReceiving ? "屏幕录制广播运行中" : "屏幕录制推送")
+                        Text(localizedUIString(coordinator.isBroadcastReceiving ? "屏幕录制广播运行中" : "屏幕录制推送"))
                             .font(.headline)
 
                         Text(replayKitCardSubtitle(telemetry: tel))
@@ -416,7 +422,7 @@ struct VideoTabView: View {
                     HStack(spacing: 8) {
                         Image(systemName: coordinator.isSessionActive ? "stop.fill" : "play.fill")
                             .font(.subheadline.weight(.bold))
-                        Text(coordinator.isSessionActive ? "停止串流" : "开始串流")
+                        Text(localizedUIString(coordinator.isSessionActive ? "停止串流" : "开始串流"))
                             .font(.body.weight(.semibold))
                     }
                     .foregroundStyle(.white)

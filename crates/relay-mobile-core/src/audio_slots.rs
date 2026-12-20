@@ -127,6 +127,9 @@ impl AudioIngestSlot {
             *sender = Some(tx);
         }
         let next_generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        if let Some(worker) = &self.worker {
+            worker.thread().unpark();
+        }
         while self.generation_ack.load(Ordering::Acquire) < next_generation {
             thread::sleep(Duration::from_millis(1));
         }
@@ -141,6 +144,9 @@ impl AudioIngestSlot {
             *sender = None;
         }
         self.generation.fetch_add(1, Ordering::AcqRel);
+        if let Some(worker) = &self.worker {
+            worker.thread().unpark();
+        }
         self.level_l_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
         self.level_r_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
     }
@@ -193,6 +199,7 @@ impl Drop for AudioIngestSlot {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         if let Some(worker) = self.worker.take() {
+            worker.thread().unpark();
             let _ = worker.join();
         }
     }
@@ -224,12 +231,13 @@ fn run_audio_ingest_worker(
             generation_ack.store(current_generation, Ordering::Release);
         }
         let tx = sender.lock().ok().and_then(|guard| guard.clone());
-        if tx.is_none() {
-            thread::sleep(Duration::from_millis(10));
+        let Some(tx) = tx else {
+            thread::park();
             continue;
-        }
+        };
         if consumer.slots() < FRAME_SAMPLES_INTERLEAVED {
-            thread::sleep(Duration::from_millis(1));
+            // Leave the real-time producer free of OS wakeups while audio is flowing.
+            thread::park_timeout(Duration::from_millis(2));
             continue;
         }
         let mut frame = Vec::with_capacity(FRAME_SAMPLES_INTERLEAVED);
@@ -246,14 +254,12 @@ fn run_audio_ingest_worker(
         right.store(lvl_r.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
         denoiser.set_mode(DenoiseMode::from_u8(denoise_level.load(Ordering::Relaxed)));
         denoiser.process_interleaved(&mut frame);
-        if let Some(tx) = tx {
-            match tx.try_send(frame) {
-                Ok(()) => {
-                    pushed.fetch_add(1, Ordering::Relaxed);
-                }
-                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
-                    dropped.fetch_add(1, Ordering::Relaxed);
-                }
+        match tx.try_send(frame) {
+            Ok(()) => {
+                pushed.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+                dropped.fetch_add(1, Ordering::Relaxed);
             }
         }
     }

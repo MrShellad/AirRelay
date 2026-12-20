@@ -111,6 +111,7 @@ struct RemoteRoutingSheetView: View {
                                 .lineLimit(1)
 
                                 Text("\(device.address) · \(device.transportBadge)")
+                                    .environment(\.layoutDirection, .leftToRight)
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)

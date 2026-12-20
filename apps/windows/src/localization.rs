@@ -1,30 +1,58 @@
 //! Desktop-only UI language selection and static display strings.
 //! Protocol values, persisted IDs, and real-time media paths never use this catalog.
 
+mod additional;
+
+/// Network addresses and ports use ASCII digits even when entered on an Arabic keyboard.
+pub(crate) fn normalize_network_digits(value: &str) -> String {
+    value
+        .trim()
+        .chars()
+        .map(|ch| match ch {
+            '٠'..='٩' => (b'0' + (ch as u32 - '٠' as u32) as u8) as char,
+            '۰'..='۹' => (b'0' + (ch as u32 - '۰' as u32) as u8) as char,
+            '٫' => '.',
+            _ => ch,
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum LanguageChoice {
     System,
     #[default]
     SimplifiedChinese,
+    TraditionalChinese,
     English,
+    Arabic,
 }
 
 impl LanguageChoice {
-    pub(crate) const ALL: [Self; 3] = [Self::System, Self::SimplifiedChinese, Self::English];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::System,
+        Self::SimplifiedChinese,
+        Self::TraditionalChinese,
+        Self::English,
+        Self::Arabic,
+    ];
 
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::System => "system",
             Self::SimplifiedChinese => "zh-CN",
+            Self::TraditionalChinese => "zh-TW",
             Self::English => "en-US",
+            Self::Arabic => "ar",
         }
     }
 
     pub(crate) fn from_str_lossy(value: &str) -> Self {
         match value {
             "system" => Self::System,
-            "zh-CN" => Self::SimplifiedChinese,
+            "zh-CN" | "zh-Hans" => Self::SimplifiedChinese,
+            "zh-TW" | "zh-Hant" | "zh-HK" | "zh-MO" => Self::TraditionalChinese,
             "en-US" => Self::English,
+            "ar" => Self::Arabic,
             _ => Self::SimplifiedChinese,
         }
     }
@@ -32,7 +60,9 @@ impl LanguageChoice {
     pub(crate) fn resolve(self) -> Language {
         match self {
             Self::SimplifiedChinese => Language::SimplifiedChinese,
+            Self::TraditionalChinese => Language::TraditionalChinese,
             Self::English => Language::English,
+            Self::Arabic => Language::Arabic,
             Self::System => Language::from_system_tag(sys_locale::get_locale().as_deref()),
         }
     }
@@ -41,7 +71,9 @@ impl LanguageChoice {
         match self {
             Self::System => language.text(Message::SystemLanguage),
             Self::SimplifiedChinese => "简体中文",
+            Self::TraditionalChinese => "繁體中文",
             Self::English => "English",
+            Self::Arabic => "العربية",
         }
     }
 }
@@ -49,13 +81,26 @@ impl LanguageChoice {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Language {
     SimplifiedChinese,
+    TraditionalChinese,
     English,
+    Arabic,
 }
 
 impl Language {
+    pub(crate) const fn is_rtl(self) -> bool {
+        matches!(self, Self::Arabic)
+    }
+
+    pub(crate) const fn horizontal_sign(self) -> f32 {
+        if self.is_rtl() { -1.0 } else { 1.0 }
+    }
+
     pub(crate) fn notice(self, value: &str) -> String {
         if self == Self::SimplifiedChinese {
             return value.to_string();
+        }
+        if matches!(self, Self::TraditionalChinese | Self::Arabic) {
+            return additional::notice(self, value);
         }
         let translated = match value {
             "请先向远端设备推流，再点击延迟校对" => {
@@ -119,45 +164,48 @@ impl Language {
         value.to_string()
     }
 
-    pub(crate) fn master_active_summary(self, count: usize, sample_rate_khz: u16) -> String {
-        match self {
-            Self::SimplifiedChinese => format!("{count}路·{sample_rate_khz}k"),
-            Self::English => format!("{count} tracks · {sample_rate_khz}k"),
-        }
-    }
-
     pub(crate) fn active_outputs(self, count: usize) -> String {
         match self {
             Self::SimplifiedChinese => format!("当前 {count} 路活跃"),
+            Self::TraditionalChinese => format!("目前有 {count} 路輸出運作中"),
             Self::English => format!("{count} active outputs"),
+            Self::Arabic => format!("المخارج النشطة: {count}"),
         }
     }
 
     pub(crate) fn quick_enabled_one(self, name: &str) -> String {
         match self {
             Self::SimplifiedChinese => format!("已启用 · {name}（点击停用）"),
+            Self::TraditionalChinese => format!("已啟用 · {name}（點選停用）"),
             Self::English => format!("Enabled · {name} (click to disable)"),
+            Self::Arabic => format!("مفعّل · {name} (انقر للتعطيل)"),
         }
     }
 
     pub(crate) fn quick_enabled_many(self, count: usize) -> String {
         match self {
             Self::SimplifiedChinese => format!("已启用 {count} 路（点击停用）"),
+            Self::TraditionalChinese => format!("已啟用 {count} 路（點選停用）"),
             Self::English => format!("{count} outputs enabled (click to disable)"),
+            Self::Arabic => format!("المخارج المفعّلة: {count} (انقر للتعطيل)"),
         }
     }
 
     pub(crate) fn quick_streaming_one(self, name: &str) -> String {
         match self {
             Self::SimplifiedChinese => format!("推流中 · {name}（点击停用）"),
+            Self::TraditionalChinese => format!("串流中 · {name}（點選停止）"),
             Self::English => format!("Streaming · {name} (click to stop)"),
+            Self::Arabic => format!("البث جارٍ · {name} (انقر للإيقاف)"),
         }
     }
 
     pub(crate) fn quick_streaming_many(self, count: usize) -> String {
         match self {
             Self::SimplifiedChinese => format!("同时推流 {count} 台设备（点击停用）"),
+            Self::TraditionalChinese => format!("同時串流至 {count} 部裝置（點選停止）"),
             Self::English => format!("Streaming to {count} devices (click to stop)"),
+            Self::Arabic => format!("الأجهزة التي تتلقى البث: {count} (انقر للإيقاف)"),
         }
     }
 
@@ -173,6 +221,18 @@ impl Language {
                 format!("拖动调节总输出音量：{percent}")
             }
             (Self::English, Message::MasterVolume) => format!("Adjust master volume: {percent}"),
+            (Self::TraditionalChinese, Message::TrackVolume) => {
+                format!("調整音軌音量：{percent}")
+            }
+            (Self::TraditionalChinese, Message::AppVolume) => {
+                format!("調整應用程式音量：{percent}")
+            }
+            (Self::TraditionalChinese, Message::MasterVolume) => {
+                format!("調整主輸出音量：{percent}")
+            }
+            (Self::Arabic, Message::TrackVolume) => format!("ضبط مستوى صوت المسار: {percent}"),
+            (Self::Arabic, Message::AppVolume) => format!("ضبط مستوى صوت التطبيق: {percent}"),
+            (Self::Arabic, Message::MasterVolume) => format!("ضبط مستوى الصوت الرئيسي: {percent}"),
             _ => percent.to_string(),
         }
     }
@@ -185,6 +245,14 @@ impl Language {
             ),
             Self::English => format!(
                 "Measured latency {latency_ms:.1} ms · Confidence {:.0}%",
+                confidence * 100.0
+            ),
+            Self::TraditionalChinese => format!(
+                "實測總延遲 {latency_ms:.1} ms · 信賴度 {:.0}%",
+                confidence * 100.0
+            ),
+            Self::Arabic => format!(
+                "زمن الانتقال المقاس: {latency_ms:.1} مللي ثانية · درجة الثقة: {:.0}٪",
                 confidence * 100.0
             ),
         }
@@ -217,14 +285,37 @@ impl Language {
             (Self::English, n, true) => {
                 format!("{n} local outputs + remote stream · {active_tracks} active tracks")
             }
+            (Self::TraditionalChinese, 0, false) => {
+                format!("未選擇輸出目標 · {active_tracks} 路運作中")
+            }
+            (Self::TraditionalChinese, 0, true) => format!("遠端串流中 · {active_tracks} 路運作中"),
+            (Self::TraditionalChinese, n, false) => {
+                format!("本機 {n} 路輸出 · {active_tracks} 路運作中")
+            }
+            (Self::TraditionalChinese, n, true) => {
+                format!("本機 {n} 路輸出 + 遠端串流 · {active_tracks} 路運作中")
+            }
+            (Self::Arabic, 0, false) => format!("لم يُحدّد مخرج · المسارات النشطة: {active_tracks}"),
+            (Self::Arabic, 0, true) => {
+                format!("البث البعيد جارٍ · المسارات النشطة: {active_tracks}")
+            }
+            (Self::Arabic, n, false) => {
+                format!("المخارج المحلية: {n} · المسارات النشطة: {active_tracks}")
+            }
+            (Self::Arabic, n, true) => {
+                format!("المخارج المحلية: {n} مع بث بعيد · المسارات النشطة: {active_tracks}")
+            }
         }
     }
 
     /// Translates legacy display labels carried by desktop view models.
     /// IDs and protocol values are never translated.
     pub(crate) fn display_label(self, label: &str) -> &str {
-        if self == Self::SimplifiedChinese {
-            return label;
+        match self {
+            Self::SimplifiedChinese => return label,
+            Self::TraditionalChinese => return additional::legacy_label(label).0,
+            Self::Arabic => return additional::legacy_label(label).1,
+            Self::English => {}
         }
         match label {
             "设备音频" => "Device audio",
@@ -294,10 +385,23 @@ impl Language {
     }
 
     fn from_system_tag(tag: Option<&str>) -> Self {
-        if tag.is_some_and(|value| value.to_ascii_lowercase().starts_with("zh")) {
-            Self::SimplifiedChinese
-        } else {
-            Self::English
+        let tag = tag.unwrap_or_default().to_ascii_lowercase();
+        let mut subtags = tag.split(['-', '_']);
+        match subtags.next() {
+            Some("ar") => Self::Arabic,
+            Some("zh") => {
+                let subtags: Vec<_> = subtags.collect();
+                if !subtags.contains(&"hans")
+                    && subtags
+                        .iter()
+                        .any(|part| matches!(*part, "hant" | "tw" | "hk" | "mo"))
+                {
+                    Self::TraditionalChinese
+                } else {
+                    Self::SimplifiedChinese
+                }
+            }
+            _ => Self::English,
         }
     }
 
@@ -310,32 +414,28 @@ impl Language {
         }
         if status.is_on_air() {
             let mut parts: Vec<&'static str> = Vec::with_capacity(3);
-            match self {
-                Language::SimplifiedChinese => {
-                    if status.mixing {
-                        parts.push("混音");
-                    }
-                    if status.streaming {
-                        parts.push("推流");
-                    }
-                    if status.video {
-                        parts.push("视频");
-                    }
-                    return Some(format!("ON AIR · {}中", parts.join("+")));
-                }
-                Language::English => {
-                    if status.mixing {
-                        parts.push("Mixing");
-                    }
-                    if status.streaming {
-                        parts.push("Streaming");
-                    }
-                    if status.video {
-                        parts.push("Video");
-                    }
-                    return Some(format!("ON AIR · {}", parts.join(" + ")));
-                }
+            let (mix, stream, video) = match self {
+                Self::SimplifiedChinese => ("混音", "推流", "视频"),
+                Self::TraditionalChinese => ("混音", "串流", "視訊"),
+                Self::English => ("Mixing", "Streaming", "Video"),
+                Self::Arabic => ("المزج", "البث", "الفيديو"),
+            };
+            if status.mixing {
+                parts.push(mix);
             }
+            if status.streaming {
+                parts.push(stream);
+            }
+            if status.video {
+                parts.push(video);
+            }
+            return Some(match self {
+                Self::SimplifiedChinese | Self::TraditionalChinese => {
+                    format!("ON AIR · {}中", parts.join("+"))
+                }
+                Self::English => format!("ON AIR · {}", parts.join(" + ")),
+                Self::Arabic => format!("على الهواء · {}", parts.join(" + ")),
+            });
         }
         if status.is_preview() {
             return Some(
@@ -346,6 +446,12 @@ impl Language {
                     (Language::English, true, true) => "PREVIEW · Local + Remote preview",
                     (Language::English, true, false) => "PREVIEW · Monitoring preview",
                     (Language::English, false, true) => "PREVIEW · Remote preview",
+                    (Language::TraditionalChinese, true, true) => "PREVIEW · 本機＋遠端預覽中",
+                    (Language::TraditionalChinese, true, false) => "PREVIEW · 監聽預覽中",
+                    (Language::TraditionalChinese, false, true) => "PREVIEW · 遠端預覽中",
+                    (Language::Arabic, true, true) => "المعاينة · محلية وبعيدة",
+                    (Language::Arabic, true, false) => "المعاينة · المراقبة المحلية",
+                    (Language::Arabic, false, true) => "المعاينة · بعيدة",
                     _ => return None,
                 }
                 .to_string(),
@@ -356,6 +462,57 @@ impl Language {
 
     pub(crate) const fn text(self, message: Message) -> &'static str {
         let (zh, en) = match message {
+            Message::DeviceProperties => ("属性", "Properties"),
+            Message::InputLink => ("输入链路", "Input link"),
+            Message::FromDevice => ("设备 → 本机", "Device to this PC"),
+            Message::OutputLink => ("输出链路", "Output link"),
+            Message::ToDevice => ("本机 → 设备", "This PC to device"),
+            Message::LatencyHistory => ("实时链路延迟", "Live link latency"),
+            Message::PacketLoss => ("丢包率", "Packet loss"),
+            Message::AvailableSources => ("可添加音源", "Available sources"),
+            Message::SortRemove => ("排序 / 移除", "Reorder / remove"),
+            Message::VmicBackend => ("桌面端虚拟麦克风后端", "Virtual microphone backend"),
+            Message::VbCableMic => ("虚拟麦克风（VB-Cable）", "Virtual microphone (VB-Cable)"),
+            Message::DriverNotFound => ("未检测到驱动", "Driver not found"),
+            Message::VmicDownload => ("前往下载", "Download"),
+            Message::VmicReprobe => ("重新检测", "Check again"),
+            Message::VmicProbing => (
+                "正在重新检测虚拟声卡设备...",
+                "Checking for virtual audio devices...",
+            ),
+            Message::VmicAutoHint => (
+                "自动模式优先接入 AirRelay 自有驱动（native/virtual-mic），未安装时无缝回退至 VB-Cable / VoiceMeeter",
+                "Automatic mode prefers the AirRelay driver and falls back to VB-Cable or VoiceMeeter.",
+            ),
+            Message::VmicSetup => ("启用虚拟麦克风", "Set up a virtual microphone"),
+            Message::VmicSetupHint => (
+                "未检测到虚拟声卡驱动。若需在 OBS、TeamSpeak、Discord 中接收 AirRelay 混音，推荐安装免费的 VB-Cable（约 1 MB，安装后无需重启软件）。",
+                "No virtual audio driver was found. Install VB-Cable to receive the AirRelay mix in OBS, TeamSpeak, or Discord.",
+            ),
+            Message::VmicSampleRateHint => (
+                "在系统声音设置中将 CABLE Input 与 CABLE Output 的采样率设为 48000 Hz。",
+                "Set both CABLE Input and CABLE Output to 48 kHz in system sound settings.",
+            ),
+            Message::VmicGetVbCable => (
+                "前往官网下载 VB-Cable",
+                "Download VB-Cable from its official site",
+            ),
+            Message::VmicInstalled => ("已安装，重新检测", "Installed, check again"),
+            Message::NotNow => ("暂不需要", "Not now"),
+            Message::NativeDriver => ("自有驱动", "AirRelay driver"),
+            Message::NotInstalled => ("未安装", "Not installed"),
+            Message::VirtualAudioEndpoints => ("虚拟音频端点", "Virtual audio endpoints"),
+            Message::VirtualAudioEndpointHint => ("建议统一设为 48000 Hz", "48 kHz recommended"),
+            Message::VbCableMixHint => (
+                "安装免费 VB-Cable 后，即可在 OBS / TeamSpeak / Discord 中直接选用 AirRelay 混音",
+                "Install VB-Cable to select the AirRelay mix in OBS, TeamSpeak, or Discord.",
+            ),
+            Message::CurrentEndpoint => ("当前端点", "Current endpoint"),
+            Message::VmicBackendChanged => {
+                ("虚拟麦克风后端已切换", "Virtual microphone backend changed")
+            }
+            Message::ReceivedShort => ("收", "Rx"),
+            Message::SentShort => ("发", "Tx"),
             Message::Settings => ("本机设置", "Settings"),
             Message::SettingsDialog => ("本机常规设置", "AirRelay settings"),
             Message::General => ("常规", "General"),
@@ -1076,13 +1233,46 @@ impl Language {
         };
         match self {
             Self::SimplifiedChinese => zh,
+            Self::TraditionalChinese => additional::message(message).0,
             Self::English => en,
+            Self::Arabic => additional::message(message).1,
         }
     }
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Message {
+    DeviceProperties,
+    InputLink,
+    FromDevice,
+    OutputLink,
+    ToDevice,
+    LatencyHistory,
+    PacketLoss,
+    AvailableSources,
+    SortRemove,
+    VmicBackend,
+    VbCableMic,
+    DriverNotFound,
+    VmicDownload,
+    VmicReprobe,
+    VmicProbing,
+    VmicAutoHint,
+    VmicSetup,
+    VmicSetupHint,
+    VmicSampleRateHint,
+    VmicGetVbCable,
+    VmicInstalled,
+    NotNow,
+    NativeDriver,
+    NotInstalled,
+    VirtualAudioEndpoints,
+    VirtualAudioEndpointHint,
+    VbCableMixHint,
+    CurrentEndpoint,
+    VmicBackendChanged,
+    ReceivedShort,
+    SentShort,
     Settings,
     SettingsDialog,
     General,
@@ -1513,7 +1703,7 @@ pub(crate) enum Message {
 
 #[cfg(test)]
 mod tests {
-    use super::{Language, LanguageChoice, Message};
+    use super::{Language, LanguageChoice, Message, normalize_network_digits};
 
     #[test]
     fn system_language_and_saved_choice_have_stable_fallbacks() {
@@ -1535,5 +1725,48 @@ mod tests {
             Language::English
         );
         assert_eq!(Language::English.text(Message::Done), "Done");
+    }
+
+    #[test]
+    fn added_languages_follow_system_tags_and_round_trip_through_settings() {
+        for (tag, choice, language) in [
+            (
+                "zh-Hant-HK",
+                LanguageChoice::TraditionalChinese,
+                Language::TraditionalChinese,
+            ),
+            (
+                "zh_TW",
+                LanguageChoice::TraditionalChinese,
+                Language::TraditionalChinese,
+            ),
+            ("ar-SA", LanguageChoice::Arabic, Language::Arabic),
+        ] {
+            assert_eq!(Language::from_system_tag(Some(tag)), language);
+            assert_eq!(
+                LanguageChoice::from_str_lossy(choice.as_str()).resolve(),
+                language
+            );
+        }
+        assert_eq!(
+            Language::from_system_tag(Some("zh-Hans-TW")),
+            Language::SimplifiedChinese
+        );
+        assert_eq!(Language::TraditionalChinese.horizontal_sign(), 1.0);
+        assert_eq!(Language::Arabic.horizontal_sign(), -1.0);
+        assert_eq!(Language::TraditionalChinese.text(Message::Devices), "裝置");
+        assert_eq!(Language::Arabic.text(Message::Devices), "الأجهزة");
+    }
+
+    #[test]
+    fn arabic_network_numbers_keep_their_native_address_order() {
+        assert_eq!(
+            normalize_network_digits(" ١٩٢٫١٦٨٫١٫١٠:۸۸۹۹ "),
+            "192.168.1.10:8899"
+        );
+        assert_eq!(
+            normalize_network_digits("[٢٠٠١:db8::۱]:8899"),
+            "[2001:db8::1]:8899"
+        );
     }
 }

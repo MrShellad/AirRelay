@@ -123,14 +123,12 @@ final class SystemAudioMixBuffer {
 /// 48 kHz stereo `.audioApp` PCM packets (`b"BA"`), and heartbeats (`b"BH"`) from the
 /// `AirRelayBroadcast` ReplayKit Extension.
 ///
-/// Also sends cross-process Darwin notifications + UDP control replies to toggle audio-only
-/// mode and terminate the system screen broadcast automatically when capture/streaming stops.
+/// Sends capture modes and keyframe requests over loopback, and stops the broadcast
+/// via both loopback and a cross-process Darwin notification.
 final class LocalBroadcastBridge {
     static let loopbackPort: UInt16 = 48_921
 
     static let darwinStopName = "com.airrelay.ios.broadcast.stop" as CFString
-    static let darwinAudioOnlyOnName = "com.airrelay.ios.broadcast.audio_only.on" as CFString
-    static let darwinAudioOnlyOffName = "com.airrelay.ios.broadcast.audio_only.off" as CFString
 
     private let bridgeQueue = DispatchQueue(
         label: "com.airrelay.ios.broadcast-bridge",
@@ -140,9 +138,8 @@ final class LocalBroadcastBridge {
     private var listener: NWListener?
     private var connections: [NWConnection] = []
     private var lastActivityTime: CFAbsoluteTime = 0
-    private var forwardVideoFlag = true
+    private var forwardVideoFlag = false
     private var forwardSystemAudioFlag = false
-    private var audioOnlyModeFlag = false
     private var isStarted = false
     private var alignedAudioScratch = [Float](repeating: 0, count: 2_048)
 
@@ -160,19 +157,34 @@ final class LocalBroadcastBridge {
         stop(stopRemoteBroadcast: false)
     }
 
-    func setCaptureModes(forwardVideo: Bool, forwardSystemAudio: Bool, audioOnlyExtension: Bool) {
+    func setCaptureModes(forwardVideo: Bool, forwardSystemAudio: Bool) {
         stateLock.lock()
+        let changed = forwardVideoFlag != forwardVideo || forwardSystemAudioFlag != forwardSystemAudio
         forwardVideoFlag = forwardVideo
         forwardSystemAudioFlag = forwardSystemAudio
-        audioOnlyModeFlag = audioOnlyExtension
         stateLock.unlock()
 
-        Self.postDarwinNotification(audioOnlyExtension ? Self.darwinAudioOnlyOnName : Self.darwinAudioOnlyOffName)
-        let cmd = Data(audioOnlyExtension ? [0x41, 0x4F, 0x31] : [0x41, 0x4F, 0x30]) // "AO1" / "AO0"
+        guard changed else { return }
         bridgeQueue.async { [weak self] in
             guard let self else { return }
             for conn in self.connections {
-                conn.send(content: cmd, completion: .idempotent)
+                self.sendCaptureModes(on: conn)
+            }
+        }
+    }
+
+    private func sendCaptureModes(on conn: NWConnection) {
+        stateLock.lock()
+        let flags: UInt8 = (forwardVideoFlag ? 1 : 0) | (forwardSystemAudioFlag ? 2 : 0)
+        stateLock.unlock()
+        conn.send(content: Data([0x4D, flags]), completion: .idempotent) // "M", video and audio bits
+    }
+
+    func requestVideoKeyframe() {
+        bridgeQueue.async { [weak self] in
+            guard let self else { return }
+            for conn in self.connections {
+                conn.send(content: Data([0x4B, 0x46]), completion: .idempotent) // "KF"
             }
         }
     }
@@ -233,12 +245,7 @@ final class LocalBroadcastBridge {
         }
         conn.start(queue: bridgeQueue)
 
-        // Immediately sync current audio-only flag to the newly connected broadcast extension.
-        stateLock.lock()
-        let audioOnly = audioOnlyModeFlag
-        stateLock.unlock()
-        let cmd = Data(audioOnly ? [0x41, 0x4F, 0x31] : [0x41, 0x4F, 0x30])
-        conn.send(content: cmd, completion: .idempotent)
+        sendCaptureModes(on: conn)
 
         receiveLoop(on: conn)
     }
@@ -247,7 +254,7 @@ final class LocalBroadcastBridge {
         conn.receiveMessage { [weak self] data, _, _, error in
             guard let self else { return }
             if let data, data.count >= 2 {
-                self.handleDatagram(data)
+                self.handleDatagram(data, from: conn)
             }
             if error == nil, self.isStarted {
                 self.receiveLoop(on: conn)
@@ -255,7 +262,7 @@ final class LocalBroadcastBridge {
         }
     }
 
-    private func handleDatagram(_ data: Data) {
+    private func handleDatagram(_ data: Data, from conn: NWConnection) {
         stateLock.lock()
         lastActivityTime = CFAbsoluteTimeGetCurrent()
         let shouldForwardVideo = forwardVideoFlag
@@ -267,6 +274,7 @@ final class LocalBroadcastBridge {
 
         // 'B''H' — heartbeat from broadcast extension
         if b0 == 0x42, b1 == 0x48 {
+            sendCaptureModes(on: conn)
             return
         }
 

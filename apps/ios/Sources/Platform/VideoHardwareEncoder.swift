@@ -2,6 +2,7 @@ import CoreMedia
 import CoreVideo
 import Foundation
 import VideoToolbox
+import os
 
 /// Encoded H.264 Annex-B video access unit emitted by `VideoHardwareEncoder`.
 struct EncodedVideoFrame {
@@ -26,6 +27,7 @@ private final class EncoderCallbackBox {
 /// - Lives strictly in `Platform`; never depends on UI or Rust FFI directly.
 /// - Runs encoding on a dedicated serial queue so camera/ReplayKit callbacks never block UI.
 final class VideoHardwareEncoder {
+    private let logger = Logger(subsystem: "com.airrelay.ios", category: "camera-encoder")
     private let encodeQueue = DispatchQueue(
         label: "com.airrelay.ios.video-encode",
         qos: .userInitiated
@@ -40,11 +42,12 @@ final class VideoHardwareEncoder {
     private var configuredBitrateBps: Int = 4_000_000
     private var isScreenBroadcast: Bool = false
     private var nextForceKeyframe: Bool = false
+    private var isAcceptingFrames = false
 
     var onEncodedFrame: ((EncodedVideoFrame) -> Void)?
 
     deinit {
-        stop()
+        teardownLocked()
     }
 
     func configure(
@@ -55,7 +58,9 @@ final class VideoHardwareEncoder {
         isScreenBroadcast: Bool
     ) {
         encodeQueue.async { [weak self] in
-            self?.configureLocked(
+            guard let self else { return }
+            self.isAcceptingFrames = true
+            self.configureLocked(
                 width: max(320, width & ~1),
                 height: max(240, height & ~1),
                 fps: max(15, min(fps, 60)),
@@ -71,7 +76,7 @@ final class VideoHardwareEncoder {
         let bufferHeight = CVPixelBufferGetHeight(pixelBuffer)
         encodeQueue.async { [weak self] in
             defer { self?.pendingFrameSlots.signal() }
-            guard let self else { return }
+            guard let self, self.isAcceptingFrames else { return }
             if self.session == nil
                 || self.configuredWidth != bufferWidth
                 || self.configuredHeight != bufferHeight {
@@ -112,8 +117,10 @@ final class VideoHardwareEncoder {
     }
 
     func stop() {
-        encodeQueue.sync {
-            teardownLocked()
+        encodeQueue.async { [weak self] in
+            guard let self else { return }
+            self.isAcceptingFrames = false
+            self.teardownLocked()
         }
     }
 
@@ -133,12 +140,18 @@ final class VideoHardwareEncoder {
         box.isScreenBroadcast = isScreenBroadcast
 
         var created: VTCompressionSession?
+        let specification: CFDictionary?
+        if #available(iOS 17.4, *) {
+            specification = [kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true] as CFDictionary
+        } else {
+            specification = nil
+        }
         let status = VTCompressionSessionCreate(
             allocator: kCFAllocatorDefault,
             width: Int32(width),
             height: Int32(height),
             codecType: kCMVideoCodecType_H264,
-            encoderSpecification: nil,
+            encoderSpecification: specification,
             imageBufferAttributes: nil,
             compressedDataAllocator: nil,
             outputCallback: videoToolboxOutputCallback,
@@ -150,6 +163,7 @@ final class VideoHardwareEncoder {
         }
 
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: NSNumber(value: 2))
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
         VTSessionSetProperty(
             session,
@@ -186,6 +200,13 @@ final class VideoHardwareEncoder {
         )
 
         VTCompressionSessionPrepareToEncodeFrames(session)
+        var hardware: Unmanaged<CFTypeRef>?
+        if #available(iOS 17.4, *),
+           VTSessionCopyProperty(session, key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
+                                 allocator: kCFAllocatorDefault, valueOut: &hardware) == noErr, let hardware {
+            let isHardware = CFEqual(hardware.takeRetainedValue(), kCFBooleanTrue)
+            logger.info("Camera hardware encoding: \(isHardware)")
+        }
 
         self.session = session
         self.callbackBox = box

@@ -36,6 +36,7 @@ class NsdDiscoveryService(
     private var registrationListener: NsdManager.RegistrationListener? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private val serviceNameToDeviceId = ConcurrentHashMap<String, String>()
+    private val resolvedIpv4ByDeviceId = ConcurrentHashMap<String, String>()
     private val activeInfoCallbacks = ConcurrentHashMap<String, Any>()
 
     @Synchronized
@@ -76,6 +77,7 @@ class NsdDiscoveryService(
         }
         registrationListener = null
         serviceNameToDeviceId.clear()
+        resolvedIpv4ByDeviceId.clear()
         releaseMulticastLock()
     }
 
@@ -216,14 +218,19 @@ class NsdDiscoveryService(
                 txt[key] = String(value, StandardCharsets.UTF_8)
             }
         }
-        if (txt.isEmpty() || txt["id"].isNullOrBlank()) {
-            return false
+        val deviceId = txt["id"]?.takeIf { it.isNotBlank() } ?: return false
+        serviceNameToDeviceId[info.serviceName] = deviceId
+
+        val isIpv4 = !hostAddress.contains(':')
+        val effectiveHost = if (isIpv4) {
+            resolvedIpv4ByDeviceId[deviceId] = hostAddress
+            hostAddress
+        } else {
+            resolvedIpv4ByDeviceId[deviceId] ?: hostAddress
         }
-        txt["id"]?.takeIf { it.isNotBlank() }?.let { id ->
-            serviceNameToDeviceId[info.serviceName] = id
-        }
-        Log.d(TAG, "NSD resolved ${info.serviceName} -> $hostAddress:$port (kind=${txt["kind"]})")
-        onPeerResolved(hostAddress, port, txt)
+
+        Log.d(TAG, "NSD resolved ${info.serviceName} -> $effectiveHost:$port (kind=${txt["kind"]})")
+        onPeerResolved(effectiveHost, port, txt)
         return true
     }
 

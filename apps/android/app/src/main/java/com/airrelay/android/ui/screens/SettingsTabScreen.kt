@@ -91,7 +91,6 @@ fun SettingsTabScreen(
             SurfaceCard {
                 SettingToggleRow(
                     title = "启动时自动开始串流",
-                    subtitle = "打开应用后自动连接已配对电脑",
                     checked = state.autoStartStreamingOnLaunch,
                     onCheckedChange = onToggleAutoStart,
                     activeColor = AirRelayTokens.StatusGreen
@@ -150,7 +149,6 @@ fun SettingsTabScreen(
                     Spacer(modifier = Modifier.height(12.dp))
                     SettingToggleRow(
                         title = "仅恢复上次未停止的串流",
-                        subtitle = "若上次退出前已手动停止，则不自动开启",
                         checked = state.restoreLastSessionStateOnly,
                         onCheckedChange = onToggleRestoreLastOnly,
                         activeColor = AirRelayTokens.StatusGreen
@@ -160,7 +158,6 @@ fun SettingsTabScreen(
                 Spacer(modifier = Modifier.height(12.dp))
                 SettingToggleRow(
                     title = "来电与语音结束后自动恢复",
-                    subtitle = "系统通话或语音占用音频焦点时自动避让，结束后恢复",
                     checked = state.autoResumeAfterInterruption,
                     onCheckedChange = onToggleAutoResumeInterruption,
                     activeColor = AirRelayTokens.StatusGreen
@@ -258,7 +255,6 @@ fun SettingsTabScreen(
                 Spacer(modifier = Modifier.height(14.dp))
                 SettingToggleRow(
                     title = "局域网加密传输 (QUIC TLS 1.3)",
-                    subtitle = "关闭时走低延迟局域网 UDP 直连",
                     checked = state.encryptedTransport,
                     onCheckedChange = onToggleEncrypted,
                     activeColor = AirRelayTokens.StatusGreen
@@ -267,7 +263,6 @@ fun SettingsTabScreen(
                 Spacer(modifier = Modifier.height(12.dp))
                 SettingToggleRow(
                     title = "内置 440 Hz 测试音",
-                    subtitle = "用于排查麦克风采集与网络链路",
                     checked = state.testToneEnabled,
                     onCheckedChange = onToggleTestTone
                 )
@@ -364,7 +359,6 @@ fun SettingsTabScreen(
                 Spacer(modifier = Modifier.height(14.dp))
                 SettingToggleRow(
                     title = "操作触觉反馈 (Haptics)",
-                    subtitle = "切换标签、开关与主控按钮时提供轻触反馈",
                     checked = state.hapticsEnabled,
                     onCheckedChange = onToggleHaptics,
                     activeColor = AirRelayTokens.StatusGreen
@@ -384,7 +378,6 @@ fun SettingsTabScreen(
                 Spacer(modifier = Modifier.height(12.dp))
                 SettingToggleRow(
                     title = "记录诊断日志",
-                    subtitle = "仅记录连接状态、重连与性能事件，不含媒体内容",
                     checked = state.diagnosticLoggingEnabled,
                     onCheckedChange = onToggleDiagnosticLogging,
                     activeColor = AirRelayTokens.StatusGreen
@@ -555,7 +548,6 @@ private fun AboutInfoRow(label: String, value: String) {
 @Composable
 private fun SettingToggleRow(
     title: String,
-    subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     activeColor: Color = AirRelayTokens.AccentCyan
@@ -565,19 +557,13 @@ private fun SettingToggleRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-            Text(
-                text = title,
-                color = AirRelayTokens.TextPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium
-            )
-            Text(
-                text = subtitle,
-                color = AirRelayTokens.TextSecondary,
-                fontSize = 12.sp
-            )
-        }
+        Text(
+            text = title,
+            color = AirRelayTokens.TextPrimary,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f).padding(end = 10.dp)
+        )
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,

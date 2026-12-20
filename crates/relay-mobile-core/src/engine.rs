@@ -486,6 +486,9 @@ impl IosAudioEngine {
                         self.stop_mic_stream();
                     }
                     if self.pairing_state.revoke_pairing(&device_id).is_some() {
+                        self.remote_video_control
+                            .receiver_states
+                            .remove(device_id.as_str());
                         pairing_changed = true;
                     }
                 }
@@ -815,6 +818,7 @@ mod tests {
     use relay_core::audio::AudioPlaybackSink;
     use relay_protocol::{
         ProtocolVersion,
+        control::RemoteControlPacket,
         discovery::{DeviceId, DeviceKind, DiscoveryAnnouncement, PeerCapabilities, TransportHint},
     };
     use relay_transport::QuinnAudioTransport;
@@ -969,6 +973,44 @@ mod tests {
             .next()
             .expect("iOS should have paired PC");
         assert_eq!(paired_pc.device_id, pc.local_device_id().as_str());
+
+        let ios_addr = format!("127.0.0.1:{}", ios.service_port()).parse().unwrap();
+        let video_controls = [
+            (
+                RemoteControlPacket::SetVideoSubscription { active: false },
+                false,
+                0,
+            ),
+            (
+                RemoteControlPacket::SetVideoSubscription { active: true },
+                true,
+                1,
+            ),
+            (RemoteControlPacket::RequestKeyframe, true, 2),
+        ];
+        for (packet, active, expected_keyframes) in video_controls {
+            pc.audio_transport
+                .send_control(ios_addr, packet)
+                .expect("PC video control should be queued");
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let snapshot = ios.poll_snapshot();
+                if let Some(receiver) = snapshot
+                    .remote_video_control
+                    .receiver_states
+                    .get(&paired_pc.device_id)
+                    && receiver.subscribed == active
+                    && receiver.keyframe_request_seq == expected_keyframes
+                {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "iOS should see the PC subscription or keyframe request"
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
 
         // Now attach a real QUIC receiver sink authorized for this iPhone and stream 5 ms mic frames.
         let received_frames = Arc::new(AtomicUsize::new(0));

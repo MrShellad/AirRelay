@@ -15,6 +15,7 @@ use crate::{
     components::{
         button::{Button, ButtonSize, ButtonVariant},
         button_group::{ButtonGroup, ButtonGroupItem},
+        direction::Directional,
         overlay::{POPOVER_PRIORITY, at_priority},
         popover::{Popover, PopoverPlacement},
         tooltip::{AnchoredTooltipExt, Tooltip, TooltipTone},
@@ -80,7 +81,7 @@ impl DesktopView {
                 .occlude()
                 .absolute()
                 .top(px(34.0))
-                .right_0()
+                .inline_end(lang)
                 .p_2()
                 .rounded(px(radius::XL))
                 .bg(theme.popover_bg)
@@ -1062,12 +1063,14 @@ impl DesktopView {
                     .pt_3()
                     .pb_2()
                     .flex()
+                    .reading_order(lang)
                     .items_center()
                     .justify_between()
                     .gap_2()
                     .child(
                         div()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .gap_1p5()
                             .child(icons::render(Icon::Broadcast, 14.0, theme.cyan_400))
@@ -1102,6 +1105,7 @@ impl DesktopView {
                     .child(
                         div()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .gap_1()
                             .when(
@@ -1305,6 +1309,7 @@ impl DesktopView {
                         .rounded(px(radius::LG))
                         .bg(theme.segmented_track)
                         .flex()
+                        .reading_order(lang)
                         .items_center()
                         .gap(px(2.0))
                         .child(route_filter_segment(
@@ -1400,6 +1405,7 @@ impl DesktopView {
                                                     .rounded(px(radius::LG))
                                                     .bg(theme.cyan_tint_bg)
                                                     .flex()
+                                                    .reading_order(lang)
                                                     .items_center()
                                                     .justify_center()
                                                     .child(icons::render(
@@ -1414,14 +1420,14 @@ impl DesktopView {
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(theme.text_white)
                                                     .text_center()
-                                                    .child("未检测到虚拟麦克风"),
+                                                    .child(lang.text(Message::NoVirtualAudioDevice)),
                                             )
                                             .child(
                                                 div()
                                                     .text_size(px(typography::MICRO))
                                                     .text_color(theme.text_muted)
                                                     .text_center()
-                                                    .child("安装免费 VB-Cable 后即可供 OBS / TS / Discord 使用"),
+                                                    .child(lang.text(Message::VbCableMixHint)),
                                             )
                                             .child(
                                                 div()
@@ -1539,6 +1545,7 @@ impl DesktopView {
             .rounded(px(radius::LG))
             .bg(theme.chrome)
             .flex()
+            .reading_order(lang)
             .items_center()
             .gap(px(2.0))
             // 1. Virtual Microphone quick port
@@ -1850,14 +1857,18 @@ impl DesktopView {
                                     div()
                                         .px_1()
                                         .flex()
+                                        .reading_order(lang)
                                         .items_center()
                                         .justify_between()
                                         .text_size(px(typography::MICRO))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.text_muted)
                                         .whitespace_nowrap()
-                                        .child(format!("已加入 ({active_track_total})"))
-                                        .child("排序 / 移除"),
+                                        .child(format!(
+                                            "{} ({active_track_total})",
+                                            lang.text(Message::AddedToMix)
+                                        ))
+                                        .child(lang.text(Message::SortRemove)),
                                 )
                                 .children(active_track_rows.into_iter().enumerate().map(
                                     |(idx, (source_id, name, is_online))| {
@@ -1873,6 +1884,7 @@ impl DesktopView {
                                             .rounded(px(radius::LG))
                                             .bg(theme.surface_base)
                                             .flex()
+                                            .reading_order(lang)
                                             .items_center()
                                             .justify_between()
                                             .gap_1p5()
@@ -1881,6 +1893,7 @@ impl DesktopView {
                                                     .min_w_0()
                                                     .flex_1()
                                                     .flex()
+                                                    .reading_order(lang)
                                                     .items_center()
                                                     .gap_1p5()
                                                     .child(
@@ -1930,7 +1943,7 @@ impl DesktopView {
                                                                 .text_size(px(typography::MICRO))
                                                                 .text_color(theme.text_muted)
                                                                 .whitespace_nowrap()
-                                                                .child("离线"),
+                                                                .child(lang.text(Message::Offline)),
                                                         )
                                                     }),
                                             )
@@ -1938,6 +1951,7 @@ impl DesktopView {
                                                 div()
                                                     .flex_shrink_0()
                                                     .flex()
+                                                    .reading_order(lang)
                                                     .items_center()
                                                     .gap(px(2.0))
                                                     .child(
@@ -2049,7 +2063,7 @@ impl DesktopView {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text_muted)
                                     .whitespace_nowrap()
-                                    .child("可添加音源"),
+                                    .child(lang.text(Message::AvailableSources)),
                             )
                             .child(match active_tab {
                                 MixerTab::Devices => div()
@@ -2166,12 +2180,14 @@ impl DesktopView {
                 div()
                     .px_4()
                     .flex()
+                    .reading_order(lang)
                     .items_center()
                     .justify_between()
                     .gap_2()
                     .child(
                         div()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .gap_2()
                             .child(icons::render(
@@ -2192,7 +2208,9 @@ impl DesktopView {
                                         "mixer-tab-group",
                                         lang.text(Message::MixerSourceTabs),
                                     )
+                                    .language(self.ui.language)
                                     .surface_active_style()
+                                    .animated_selection()
                                     .item(
                                         ButtonGroupItem::new(
                                             "mixer-tab-devices",
@@ -2250,6 +2268,7 @@ impl DesktopView {
                     .child(
                         div()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .gap_2()
                             .child(
@@ -2864,7 +2883,7 @@ impl DesktopView {
                                         .rounded(px(radius::FULL))
                                         .bg(theme.text_dim),
                                 )
-                                .child("设备离线"),
+                                .child(lang.text(Message::Offline)),
                         ),
                 )
             })
@@ -3291,18 +3310,23 @@ impl DesktopView {
                     .child(
                         div()
                             .w_full()
+                            .min_w_0()
+                            .flex_shrink_0()
                             .flex()
-                            .items_center()
-                            .justify_between()
+                            .flex_col()
                             .gap_1()
                             .child(
                                 div()
+                                    .w_full()
                                     .flex()
+                                    .reading_order(lang)
                                     .items_center()
+                                    .justify_center()
                                     .gap(px(5.0))
                                     .child(
                                         div()
                                             .size(px(6.0))
+                                            .flex_shrink_0()
                                             .rounded(px(radius::FULL))
                                             .bg(
                                                 if self.ui.vmic_enabled && !self.ui.master_bus.muted
@@ -3328,17 +3352,20 @@ impl DesktopView {
                                             .text_size(px(typography::XS))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.text_white)
+                                            .text_center()
                                             .child(lang.text(Message::MasterOutput)),
                                     ),
                             )
                             .child(
                                 div()
+                                    .w_full()
+                                    .text_center()
                                     .font_family(typography::FONT_MONO)
                                     .text_size(px(typography::MICRO))
                                     .text_color(theme.text_muted)
-                                    .child(lang.master_active_summary(
-                                        active_count,
-                                        self.ui.master_bus.sample_rate_khz,
+                                    .child(format!(
+                                        "{active_count} trk · {} kHz",
+                                        self.ui.master_bus.sample_rate_khz
                                     )),
                             ),
                     )
@@ -3444,6 +3471,7 @@ impl DesktopView {
                                     .rounded(px(radius::LG))
                                     .bg(theme.segmented_track)
                                     .flex()
+                                    .reading_order(lang)
                                     .items_center()
                                     .gap(px(2.0))
                                     .child(
@@ -3529,6 +3557,7 @@ impl DesktopView {
                                     .rounded(px(radius::LG))
                                     .bg(theme.segmented_track)
                                     .flex()
+                                    .reading_order(lang)
                                     .items_center()
                                     .child(
                                         Button::new(

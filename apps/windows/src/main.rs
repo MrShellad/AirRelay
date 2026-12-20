@@ -25,6 +25,7 @@ use std::{
 
 use audio_bridge::AudioBridge;
 use components::{
+    direction::Directional,
     overlay::{MODAL_PRIORITY, POPOVER_PRIORITY, at_priority},
     resizable::{ResizableHandle, ResizableOrientation, ResizableState},
 };
@@ -162,11 +163,13 @@ pub(crate) struct DesktopView {
     pub(crate) active_fader_drag: Option<ActiveFaderDrag>,
     last_static_probe_at: Option<Instant>,
     last_sent_tally: std::collections::HashMap<String, TallyState>,
-    last_sent_video_sub: std::collections::HashMap<String, bool>,
+    last_sent_video_sub: std::collections::HashMap<String, (std::net::SocketAddr, bool)>,
     synced_mixer_input_peers: std::collections::HashSet<String>,
     last_video_dropped_frames: u64,
     last_pli_sent_at: Option<Instant>,
     capture_drawer_anim_gen: u64,
+    sidebar_anim_gen: u64,
+    sidebar_expand_progress: f32,
     last_breakpoint: LayoutBreakpoint,
     settings_store: JsonSettingsStore,
     last_saved_settings: AppSettings,
@@ -195,6 +198,12 @@ impl DesktopView {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         window.set_window_title("AirRelay");
+        cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                cx.set_reduce_motion(relay_windows::prefers_reduced_motion());
+            }
+        })
+        .detach();
 
         let initial_breakpoint =
             LayoutBreakpoint::from_width(f32::from(window.viewport_size().width));
@@ -447,6 +456,14 @@ impl DesktopView {
             last_video_dropped_frames: 0,
             last_pli_sent_at: None,
             capture_drawer_anim_gen: 0,
+            sidebar_anim_gen: 0,
+            sidebar_expand_progress: if sidebar_override
+                .unwrap_or(initial_breakpoint == LayoutBreakpoint::Wide)
+            {
+                1.0
+            } else {
+                0.0
+            },
             last_breakpoint: initial_breakpoint,
             settings_store,
             last_saved_settings: initial_settings,
@@ -820,6 +837,49 @@ impl DesktopView {
             .detach();
     }
 
+    /// Smoothly animates the left sidebar between collapsed (56px rail) and expanded states.
+    pub(crate) fn set_sidebar_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
+        self.sidebar_override = Some(expanded);
+        if expanded && self.last_breakpoint == LayoutBreakpoint::Compact {
+            self.inspector_override = Some(false);
+        }
+        self.sidebar_anim_gen = self.sidebar_anim_gen.wrapping_add(1);
+        let gen_id = self.sidebar_anim_gen;
+        let start_val = self.sidebar_expand_progress;
+        let target_val = if expanded { 1.0f32 } else { 0.0f32 };
+        let duration = Duration::from_millis(180);
+        let started_at = Instant::now();
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                let t =
+                    (started_at.elapsed().as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0);
+                let eased = 1.0 - (1.0 - t).powi(3);
+                let current = start_val + (target_val - start_val) * eased;
+
+                let keep_going = this.update(cx, |view, cx| {
+                    if view.sidebar_anim_gen != gen_id {
+                        return false;
+                    }
+                    view.sidebar_expand_progress = if t >= 1.0 { target_val } else { current };
+                    cx.notify();
+                    t < 1.0
+                });
+
+                match keep_going {
+                    Ok(true) => {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(16))
+                            .await;
+                    }
+                    _ => break,
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Smoothly animates the pull-down capture drawer at ~60 FPS using cubic ease-out.
     pub(crate) fn set_capture_drawer_open(&mut self, open: bool, cx: &mut Context<Self>) {
         if self.ui.show_capture_source_popover == open {
@@ -973,7 +1033,19 @@ impl DesktopView {
 
         let stage_consuming = self.ui.vcam_enabled && self.ui.show_video_stage;
         let active_video_peer = self.ui.video_telemetry.peer_device_id.as_deref();
-        let preferred_peer = self.active_video_device_id.as_deref().or(active_video_peer);
+        let preferred_peer = self
+            .active_video_device_id
+            .as_deref()
+            .or(active_video_peer)
+            .or_else(|| {
+                // A paused sender cannot identify itself with a frame when the stage reopens.
+                let mut candidates = self
+                    .devices
+                    .iter()
+                    .filter(|dev| dev.is_online && dev.has_camera);
+                let candidate = candidates.next()?;
+                candidates.next().is_none().then_some(candidate.id.as_str())
+            });
 
         let mut sub_updates: Vec<(String, std::net::SocketAddr, bool)> = Vec::new();
         for dev in &self.devices {
@@ -986,17 +1058,18 @@ impl DesktopView {
                 continue;
             }
             let want_active = stage_consuming && preferred_peer == Some(dev.id.as_str());
-            if self.last_sent_video_sub.get(&dev.id).copied() != Some(want_active)
-                && let Ok(addr) = dev.address.parse()
+            if let Ok(addr) = dev.address.parse()
+                && self.last_sent_video_sub.get(&dev.id).copied() != Some((addr, want_active))
             {
                 sub_updates.push((dev.id.clone(), addr, want_active));
             }
         }
         for (dev_id, addr, active) in sub_updates {
-            self.last_sent_video_sub.insert(dev_id, active);
-            self.audio.send_video_subscription(addr, active);
-            if active {
-                self.audio.request_video_keyframe(addr);
+            if !self.audio.send_video_subscription(addr, active) {
+                continue;
+            }
+            self.last_sent_video_sub.insert(dev_id, (addr, active));
+            if active && self.audio.request_video_keyframe(addr) {
                 self.last_pli_sent_at = Some(Instant::now());
             }
         }
@@ -1008,13 +1081,12 @@ impl DesktopView {
             .frames_dropped
             .saturating_add(self.ui.video_telemetry.queue_dropped)
             .saturating_add(self.ui.video_telemetry.decode_errors);
-        if current_dropped < self.last_video_dropped_frames {
+        if !stage_consuming || current_dropped < self.last_video_dropped_frames {
             self.last_video_dropped_frames = current_dropped;
         } else if stage_consuming
             && self.ui.video_telemetry.active
             && current_dropped > self.last_video_dropped_frames
         {
-            self.last_video_dropped_frames = current_dropped;
             let cooldown_ok = self
                 .last_pli_sent_at
                 .is_none_or(|t| t.elapsed() >= PLI_MIN_INTERVAL);
@@ -1022,8 +1094,9 @@ impl DesktopView {
                 && let Some(peer_id) = active_video_peer
                 && let Some(dev) = self.devices.iter().find(|d| d.id == peer_id && d.is_online)
                 && let Ok(addr) = dev.address.parse()
+                && self.audio.request_video_keyframe(addr)
             {
-                self.audio.request_video_keyframe(addr);
+                self.last_video_dropped_frames = current_dropped;
                 self.last_pli_sent_at = Some(Instant::now());
             }
         }
@@ -1166,11 +1239,13 @@ impl DesktopView {
         };
         match drag.target {
             ResizeTarget::Sidebar => {
-                let delta = f32::from(event.position.x) - drag.start_pos;
+                let delta = (f32::from(event.position.x) - drag.start_pos)
+                    * self.ui.language.horizontal_sign();
                 self.sidebar_size.set_size(drag.start_size + delta);
             }
             ResizeTarget::Inspector => {
-                let delta = drag.start_pos - f32::from(event.position.x);
+                let delta = (drag.start_pos - f32::from(event.position.x))
+                    * self.ui.language.horizontal_sign();
                 self.inspector_size.set_size(drag.start_size + delta);
             }
             ResizeTarget::MixerHeight => {
@@ -1193,6 +1268,7 @@ impl Drop for DesktopView {
 
 impl Render for DesktopView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let language = self.ui.language;
         self.capture_window_bounds(window.window_bounds());
         let ui_scale = (f32::from(self.ui.ui_scale_pct) / 100.0).clamp(0.9, 1.5);
         window.set_rem_size(px(16.0 * ui_scale));
@@ -1294,6 +1370,7 @@ impl Render for DesktopView {
             .flex()
             .flex_col()
             .text_color(theme.text_primary)
+            .when(language.is_rtl(), |view| view.text_right())
             .font_family(if self.ui.font_family.trim().is_empty() {
                 typography::FONT_SANS.to_string()
             } else {
@@ -1306,35 +1383,55 @@ impl Render for DesktopView {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .when(sidebar_docked, |view| {
-                        view.child(self.render_device_sidebar(theme, cx)).child(
-                            ResizableHandle::new(
-                                "resize-sidebar",
-                                self.ui.language.text(localization::Message::ResizeSidebar),
-                                ResizableOrientation::Horizontal,
+                    .reading_order(language)
+                    .when(
+                        breakpoint == LayoutBreakpoint::Wide
+                            && (sidebar_docked || self.sidebar_expand_progress > 0.01),
+                        |view| {
+                            let p = self.sidebar_expand_progress.clamp(0.0, 1.0);
+                            let animated_w = 56.0 + (self.sidebar_size.size_dp - 56.0) * p;
+                            view.child(
+                                div()
+                                    .w(px(animated_w))
+                                    .h_full()
+                                    .min_h_0()
+                                    .flex_shrink_0()
+                                    .overflow_hidden()
+                                    .child(self.render_device_sidebar(theme, cx)),
                             )
-                            .active(sidebar_dragging)
-                            .on_mouse_down(cx.listener(
-                                |this, event: &gpui::MouseDownEvent, _, cx| {
-                                    if event.click_count == 2 {
-                                        this.sidebar_size.reset();
-                                        this.active_resize = None;
-                                    } else {
-                                        this.active_resize = Some(ActiveResize {
-                                            target: ResizeTarget::Sidebar,
-                                            start_pos: f32::from(event.position.x),
-                                            start_size: this.sidebar_size.size_dp,
-                                        });
-                                    }
-                                    cx.notify();
-                                },
-                            ))
-                            .render(theme),
-                        )
-                    })
-                    .when(!sidebar_docked, |view| {
-                        view.child(self.render_collapsed_device_rail(theme, cx))
-                    })
+                            .when(sidebar_docked && p >= 0.99, |row| {
+                                row.child(
+                                    ResizableHandle::new(
+                                        "resize-sidebar",
+                                        self.ui.language.text(localization::Message::ResizeSidebar),
+                                        ResizableOrientation::Horizontal,
+                                    )
+                                    .active(sidebar_dragging)
+                                    .on_mouse_down(cx.listener(
+                                        |this, event: &gpui::MouseDownEvent, _, cx| {
+                                            if event.click_count == 2 {
+                                                this.sidebar_size.reset();
+                                                this.active_resize = None;
+                                            } else {
+                                                this.active_resize = Some(ActiveResize {
+                                                    target: ResizeTarget::Sidebar,
+                                                    start_pos: f32::from(event.position.x),
+                                                    start_size: this.sidebar_size.size_dp,
+                                                });
+                                            }
+                                            cx.notify();
+                                        },
+                                    ))
+                                    .render(theme),
+                                )
+                            })
+                        },
+                    )
+                    .when(
+                        breakpoint != LayoutBreakpoint::Wide
+                            || (!sidebar_docked && self.sidebar_expand_progress <= 0.01),
+                        |view| view.child(self.render_collapsed_device_rail(theme, cx)),
+                    )
                     .child(self.render_workspace(theme, cx))
                     .when(inspector_docked, |view| {
                         view.child(
@@ -1396,21 +1493,27 @@ impl Render for DesktopView {
                                 .absolute()
                                 .top_0()
                                 .bottom_0()
-                                .left_0()
+                                .inline_start(language)
                                 .h_full()
                                 .flex()
                                 .flex_col()
                                 .shadow(vec![
                                     BoxShadow {
                                         color: hsla(0.0, 0.0, 0.0, shadow_alpha),
-                                        offset: point(px(8.0), px(0.0)),
+                                        offset: point(
+                                            px(8.0 * language.horizontal_sign()),
+                                            px(0.0),
+                                        ),
                                         blur_radius: px(24.0),
                                         spread_radius: px(0.0),
                                         inset: false,
                                     },
                                     BoxShadow {
                                         color: hsla(0.0, 0.0, 0.0, shadow_alpha * 0.5),
-                                        offset: point(px(2.0), px(0.0)),
+                                        offset: point(
+                                            px(2.0 * language.horizontal_sign()),
+                                            px(0.0),
+                                        ),
                                         blur_radius: px(6.0),
                                         spread_radius: px(0.0),
                                         inset: false,
@@ -1432,21 +1535,27 @@ impl Render for DesktopView {
                                 .absolute()
                                 .top_0()
                                 .bottom_0()
-                                .right_0()
+                                .inline_end(language)
                                 .h_full()
                                 .flex()
                                 .flex_col()
                                 .shadow(vec![
                                     BoxShadow {
                                         color: hsla(0.0, 0.0, 0.0, shadow_alpha),
-                                        offset: point(px(-8.0), px(0.0)),
+                                        offset: point(
+                                            px(-8.0 * language.horizontal_sign()),
+                                            px(0.0),
+                                        ),
                                         blur_radius: px(24.0),
                                         spread_radius: px(0.0),
                                         inset: false,
                                     },
                                     BoxShadow {
                                         color: hsla(0.0, 0.0, 0.0, shadow_alpha * 0.5),
-                                        offset: point(px(-2.0), px(0.0)),
+                                        offset: point(
+                                            px(-2.0 * language.horizontal_sign()),
+                                            px(0.0),
+                                        ),
                                         blur_radius: px(6.0),
                                         spread_radius: px(0.0),
                                         inset: false,
@@ -1552,6 +1661,7 @@ fn main() {
     gpui_platform::application()
         .with_quit_mode(QuitMode::Explicit)
         .run(|cx: &mut App| {
+            cx.set_reduce_motion(relay_windows::prefers_reduced_motion());
             let tray = relay_windows::WindowsTray::create(titlebar::app_logo_png_bytes()).ok();
             cx.set_global(TrayAppHost { view: None, tray });
 

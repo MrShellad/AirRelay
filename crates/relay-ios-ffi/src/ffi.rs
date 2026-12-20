@@ -152,6 +152,7 @@ pub unsafe extern "C" fn airrelay_ios_poll_snapshot_json(
         return ptr::null_mut();
     };
     let snapshot = engine.poll_snapshot();
+    drop(engine);
     match serde_json::to_string(&snapshot) {
         Ok(json) => into_owned_c_string(json),
         Err(_) => ptr::null_mut(),

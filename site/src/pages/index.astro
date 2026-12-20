@@ -1,0 +1,127 @@
+---
+import SiteLayout from '../layouts/SiteLayout.astro';
+import ProductShowcase from '../components/ProductShowcase.astro';
+import RouteDemo from '../components/RouteDemo';
+import Guide from '../content/guide.mdx';
+import { iconUrl } from '../icons';
+import logo from '../../../logo.svg?url';
+import iconLicense from '../../../apps/windows/assets/phosphor/LICENSE?url&no-inline';
+
+const repository = 'https://github.com/MrShellad/AirRelay';
+const features = [
+  { icon: 'broadcast', title: '多路输入与输出', text: '为电脑声音和手机麦克风各建一条音轨，单独调节音量。同时监听、发到手机，或将混音交给虚拟麦克风。' },
+  { icon: 'monitor-play', title: '手机摄像头与屏幕', text: '在 Windows 预览手机摄像头或屏幕。配置虚拟摄像头后，OBS 和会议软件也能使用这个画面。' },
+  { icon: 'wifi-high', title: '低开销串流', text: 'Rust 媒体核心独立处理串流。音频可用 Opus，视频可使用设备的 H.264 硬件编解码。' },
+] as const;
+
+const platforms = [
+  { name: 'Windows', system: 'Windows 11 · x64', icon: 'windows', ui: 'GPUI 桌面界面', description: '多轨混音、设备管理、视频预览和虚拟设备输出。', action: '安装与打包说明', href: `${repository}/blob/HEAD/docs/windows-msi.md` },
+  { name: 'Android', system: 'Android 10 或更新版本', icon: 'android', ui: 'Jetpack Compose', description: '手机和平板自适应布局，支持音频收发、摄像头和屏幕共享。', action: '查看 APK 构建', href: `${repository}/actions/workflows/android-build.yml` },
+  { name: 'iOS', system: 'iOS 16 或更新版本', icon: 'apple', ui: 'SwiftUI', description: '在 iPhone 上收听电脑声音，发送麦克风和摄像头，或通过系统广播共享屏幕。', action: '构建与安装说明', href: `${repository}/blob/HEAD/apps/ios/README.md` },
+] as const;
+---
+
+<SiteLayout title="AirRelay · 跨设备音视频串流" description="在 Windows、Android 和 iOS 之间串流声音与画面。使用多轨混音和多路输出，在局域网内把音视频送到需要的设备。">
+  <header class="site-header">
+    <div class="shell nav-layout">
+      <a href="#" class="brand" aria-label="AirRelay 首页">
+        <img src={logo} width="34" height="34" alt="" />
+        <span>AirRelay</span>
+      </a>
+      <nav aria-label="主导航" class="nav-links">
+        <a href="#features">功能</a>
+        <a href="#platforms">平台</a>
+        <a href="#guide">使用指南</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="github-link" href={repository}>GitHub</a>
+        <a class="button button-small button-secondary" href="#platforms">获取 AirRelay</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="shell">
+        <div class="hero-intro">
+          <div class="hero-icon"><img src={logo} width="62" height="62" alt="" /></div>
+          <h1 id="hero-title">AirRelay</h1>
+          <p class="hero-description">在电脑与手机之间串流声音和画面。<br />用电脑混音，用手边的设备收听、收音和拍摄。</p>
+          <div class="hero-actions flex flex-wrap items-center justify-center gap-3">
+            <a class="button button-primary" href="#platforms">获取 AirRelay</a>
+            <a class="button button-plain" href="#features">了解功能 <span aria-hidden="true">↓</span></a>
+          </div>
+        </div>
+      </div>
+      <div class="showcase-band"><div class="shell"><ProductShowcase /></div></div>
+    </section>
+
+    <section class="shell section-space" id="features" aria-labelledby="features-title">
+      <div class="section-heading">
+        <h2 id="features-title">混音与串流</h2>
+        <p>让一台电脑管理声音，再让手机和平板各自负责收听、收音或提供画面。</p>
+      </div>
+      <div class="card-grid feature-grid">
+        {features.map((feature) => (
+          <article class="feature-card">
+            <span class="icon-tile">
+              <span class="icon" style={{ maskImage: `url("${iconUrl(feature.icon)}")` }} aria-hidden="true"></span>
+            </span>
+            <h3>{feature.title}</h3>
+            <p>{feature.text}</p>
+          </article>
+        ))}
+      </div>
+      <details class="route-container" id="routing">
+        <summary>试用音视频路由示例</summary>
+        <RouteDemo client:visible />
+      </details>
+    </section>
+
+    <section class="platform-section" id="platforms" aria-labelledby="platforms-title">
+      <div class="shell section-space">
+        <div class="section-heading">
+          <h2 id="platforms-title">获取 AirRelay</h2>
+          <p>各平台使用原生界面。设备在局域网内配对，无需账号。</p>
+        </div>
+        <div class="card-grid">
+          {platforms.map((platform) => (
+            <article class="platform-card">
+              <div class="platform-heading">
+                <span class="platform-symbol">
+                  <span class="icon" style={{ maskImage: `url("${iconUrl(platform.icon)}")` }} aria-hidden="true"></span>
+                </span>
+                <div>
+                  <h3>{platform.name}</h3>
+                  <p class="platform-system">{platform.system}</p>
+                </div>
+              </div>
+              <p class="platform-description">{platform.description}</p>
+              <p class="platform-ui">{platform.ui}</p>
+              <a href={platform.href} class="button button-secondary platform-link">{platform.action} <span aria-hidden="true">↗</span></a>
+            </article>
+          ))}
+        </div>
+      </div>
+    </section>
+
+    <section class="shell section-space guide-layout" id="guide" aria-labelledby="guide-title">
+      <div class="section-heading">
+        <h2 id="guide-title">第一次连接</h2>
+        <p>配对完成后，就可以选择要传输的声音或画面。</p>
+        <a class="button button-secondary guide-link" href={`${repository}/blob/HEAD/README.md`}>查看完整使用说明 <span aria-hidden="true">↗</span></a>
+      </div>
+      <div class="guide-steps"><Guide /></div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-layout">
+      <a class="brand" href="#" aria-label="AirRelay 首页"><img src={logo} width="28" height="28" alt="" /><span>AirRelay</span></a>
+      <div class="flex flex-wrap justify-end">
+        <a class="github-link" href={iconLicense}>图标许可</a>
+        <a class="github-link" href={repository}>GitHub <span aria-hidden="true">↗</span></a>
+      </div>
+    </div>
+  </footer>
+</SiteLayout>

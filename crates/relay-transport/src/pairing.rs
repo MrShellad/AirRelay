@@ -18,7 +18,7 @@ use std::{
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant, SystemTime},
 };
 
 use rand::Rng;
@@ -36,6 +36,11 @@ const EVENT_QUEUE_CAPACITY: usize = 64;
 const MAX_SIGNAL_BYTES: u64 = 4096;
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const POLL_SLEEP: Duration = Duration::from_millis(35);
+const REBIND_BACKOFF: Duration = Duration::from_secs(1);
+/// If a 35 ms `POLL_SLEEP` spans more than this much wall-clock time, the OS suspended the
+/// process (e.g. iOS/iPadOS background freeze or device sleep) and may have reclaimed the
+/// listening BSD socket (`SO_DEFUNCT`), so we proactively re-bind the listener.
+const SUSPEND_DETECT_THRESHOLD: Duration = Duration::from_secs(5);
 
 /// Platform adapter generating uniform, unpredictable 6-digit numeric comparison codes.
 #[derive(Default)]
@@ -97,7 +102,27 @@ enum OutboundCommand {
         target_addr: SocketAddr,
         signal: PairingSignal,
     },
+    RebindListener,
     Stop,
+}
+
+#[derive(Clone, Copy)]
+enum ListenerBindMode {
+    DualStack(u16),
+    #[cfg(test)]
+    Loopback(u16),
+}
+
+impl ListenerBindMode {
+    fn bind(self) -> io::Result<TcpListener> {
+        let listener = match self {
+            Self::DualStack(port) => crate::dual_stack::bind_dual_stack_tcp(port)?,
+            #[cfg(test)]
+            Self::Loopback(port) => TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))?,
+        };
+        listener.set_nonblocking(true)?;
+        Ok(listener)
+    }
 }
 
 /// Lightweight LAN TCP signaling listener & sender for two-sided pairing confirmation.
@@ -134,17 +159,28 @@ impl LanPairingTransport {
             None => crate::dual_stack::bind_dual_stack_tcp(0)
                 .map_err(PairingTransportError::BindFailed)?,
         };
-        Self::from_listener(listener)
+        let listen_port = listener
+            .local_addr()
+            .map_err(PairingTransportError::BindFailed)?
+            .port();
+        Self::from_listener(listener, ListenerBindMode::DualStack(listen_port))
     }
 
     #[cfg(test)]
     fn bind_loopback() -> Result<Self, PairingTransportError> {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .map_err(PairingTransportError::BindFailed)?;
-        Self::from_listener(listener)
+        let listen_port = listener
+            .local_addr()
+            .map_err(PairingTransportError::BindFailed)?
+            .port();
+        Self::from_listener(listener, ListenerBindMode::Loopback(listen_port))
     }
 
-    fn from_listener(listener: TcpListener) -> Result<Self, PairingTransportError> {
+    fn from_listener(
+        listener: TcpListener,
+        bind_mode: ListenerBindMode,
+    ) -> Result<Self, PairingTransportError> {
         let listen_addr = listener
             .local_addr()
             .map_err(PairingTransportError::BindFailed)?;
@@ -160,7 +196,7 @@ impl LanPairingTransport {
         let handle = thread::Builder::new()
             .name("airrelay-pairing-signal".into())
             .spawn(move || {
-                run_worker(listener, cmd_rx, event_tx, dropped_for_worker);
+                run_worker(listener, bind_mode, cmd_rx, event_tx, dropped_for_worker);
             })
             .map_err(PairingTransportError::BindFailed)?;
 
@@ -183,6 +219,12 @@ impl LanPairingTransport {
 
     pub fn dropped_event_count(&self) -> u64 {
         self.dropped_events.load(Ordering::Relaxed)
+    }
+
+    /// Requests the worker thread to drop and re-bind the listening TCP socket on the same port.
+    /// Useful after mobile foreground resume or network interface changes.
+    pub fn rebind_listener(&self) {
+        let _ = self.cmd_tx.try_send(OutboundCommand::RebindListener);
     }
 }
 
@@ -229,11 +271,15 @@ impl Drop for LanPairingTransport {
 }
 
 fn run_worker(
-    listener: TcpListener,
+    initial_listener: TcpListener,
+    bind_mode: ListenerBindMode,
     cmd_rx: Receiver<OutboundCommand>,
     event_tx: SyncSender<PairingTransportEvent>,
     dropped_events: Arc<AtomicU64>,
 ) {
+    let mut listener: Option<TcpListener> = Some(initial_listener);
+    let mut last_rebind_attempt: Option<Instant> = None;
+
     loop {
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
@@ -255,26 +301,67 @@ fn run_worker(
                         );
                     }
                 }
+                OutboundCommand::RebindListener => {
+                    listener = None;
+                    last_rebind_attempt = None;
+                }
                 OutboundCommand::Stop => return,
             }
         }
 
-        let mut accepted_any = false;
-        loop {
-            match listener.accept() {
-                Ok((stream, peer_addr)) => {
-                    accepted_any = true;
-                    if let Some(event) = read_signal(stream, peer_addr) {
-                        emit_event(&event_tx, &dropped_events, event);
-                    }
-                }
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
-                Err(_) => break,
+        if listener.is_none() && last_rebind_attempt.is_none_or(|ts| ts.elapsed() >= REBIND_BACKOFF)
+        {
+            last_rebind_attempt = Some(Instant::now());
+            if let Ok(rebound) = bind_mode.bind() {
+                listener = Some(rebound);
             }
         }
 
+        let mut accepted_any = false;
+        let mut listener_failed = false;
+        if let Some(active_listener) = listener.as_ref() {
+            loop {
+                match active_listener.accept() {
+                    Ok((stream, peer_addr)) => {
+                        accepted_any = true;
+                        if let Some(event) = read_signal(stream, peer_addr) {
+                            emit_event(&event_tx, &dropped_events, event);
+                        }
+                    }
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                        ) =>
+                    {
+                        break;
+                    }
+                    Err(_) => {
+                        // Mobile OSes (notably iOS/iPadOS XNU) reclaim listening BSD sockets
+                        // during background suspension (`SO_DEFUNCT` -> ECONNABORTED/EINVAL/EBADF).
+                        // Drop the dead listener so the worker re-binds the same port.
+                        listener_failed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if listener_failed {
+            listener = None;
+            last_rebind_attempt = None;
+            continue;
+        }
+
         if !accepted_any {
+            let sleep_started = SystemTime::now();
             thread::sleep(POLL_SLEEP);
+            if sleep_started
+                .elapsed()
+                .is_ok_and(|elapsed| elapsed >= SUSPEND_DETECT_THRESHOLD)
+            {
+                listener = None;
+                last_rebind_attempt = None;
+            }
         }
     }
 }
@@ -507,5 +594,53 @@ mod tests {
         peer_b.stop();
         assert_eq!(peer_a.dropped_event_count(), 0);
         assert_eq!(peer_b.dropped_event_count(), 0);
+    }
+
+    #[test]
+    fn rebind_listener_recovers_same_port_for_incoming_pairing_requests() {
+        let peer_a = LanPairingTransport::bind_loopback().expect("peer A listener");
+        let peer_b = LanPairingTransport::bind_loopback().expect("peer B listener");
+        let original_addr = peer_b.listen_addr();
+
+        peer_b.rebind_listener();
+        // Give the worker one poll cycle to drop and re-bind the same port.
+        thread::sleep(Duration::from_millis(80));
+
+        peer_a
+            .send_signal(
+                original_addr,
+                PairingSignal::Request {
+                    protocol_major: ProtocolVersion::CURRENT.major,
+                    protocol_minor: ProtocolVersion::CURRENT.minor,
+                    pairing_id: 999,
+                    initiator_id: "android-a".into(),
+                    initiator_name: "Pixel".into(),
+                    initiator_kind: "android".into(),
+                    initiator_service_port: peer_a.listen_port(),
+                    transport_badge: "局域网".into(),
+                    has_camera: true,
+                    code_digits: 654_321,
+                },
+            )
+            .unwrap();
+
+        let mut b_events = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && b_events.is_empty() {
+            peer_b.poll_events(&mut b_events);
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        assert_eq!(b_events.len(), 1);
+        assert!(matches!(
+            &b_events[0],
+            PairingTransportEvent::IncomingRequest {
+                pairing_id: PairingId(999),
+                ..
+            }
+        ));
+
+        peer_a.stop();
+        peer_b.stop();
     }
 }

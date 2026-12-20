@@ -7,6 +7,7 @@ use relay_protocol::media::AudioCodec;
 use crate::{
     DesktopView,
     components::button::{Button, ButtonSize, ButtonVariant},
+    components::direction::Directional,
     icons::{self, Icon},
     localization::Message,
     settings,
@@ -39,6 +40,7 @@ impl DesktopView {
             .px_4()
             .bg(theme.chrome)
             .flex()
+            .reading_order(lang)
             .items_center()
             .justify_between()
             .font_family(typography::FONT_MONO)
@@ -47,6 +49,7 @@ impl DesktopView {
             .child(
                 div()
                     .flex()
+                    .reading_order(lang)
                     .items_center()
                     .gap_4()
                     .child(telemetry_item(
@@ -74,11 +77,13 @@ impl DesktopView {
             .child(
                 div()
                     .flex()
+                    .reading_order(lang)
                     .items_center()
                     .gap_3()
                     .child(
                         div()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .gap_1()
                             .whitespace_nowrap()
@@ -101,6 +106,7 @@ impl DesktopView {
                                 theme.surface_base
                             })
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .gap_1()
                             .whitespace_nowrap()
@@ -122,7 +128,10 @@ impl DesktopView {
                                     theme.text_dim
                                 },
                             ))
-                            .child(format!("收 {inbound_live_count}")),
+                            .child(format!(
+                                "{} {inbound_live_count}",
+                                lang.text(Message::ReceivedShort)
+                            )),
                     )
                     .child(
                         div()
@@ -135,6 +144,7 @@ impl DesktopView {
                                 theme.surface_base
                             })
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .gap_1()
                             .whitespace_nowrap()
@@ -156,7 +166,10 @@ impl DesktopView {
                                     theme.text_dim
                                 },
                             ))
-                            .child(format!("发 {outbound_live_count}")),
+                            .child(format!(
+                                "{} {outbound_live_count}",
+                                lang.text(Message::SentShort)
+                            )),
                     )
                     .child(
                         Button::new("status-diagnostics-btn", lang.text(Message::Diagnostics))
@@ -445,7 +458,8 @@ impl DesktopView {
             .aria_label(lang.text(Message::DiagnosticsDialog))
             .occlude()
             .absolute()
-            .right(px(12.0))
+            .when(lang.is_rtl(), |panel| panel.left(px(12.0)))
+            .when(!lang.is_rtl(), |panel| panel.right(px(12.0)))
             .bottom(px(layout::STATUS_HEIGHT + 8.0))
             .w(px(620.0))
             .p_3()

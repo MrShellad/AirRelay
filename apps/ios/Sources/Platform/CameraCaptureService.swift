@@ -155,12 +155,18 @@ final class CameraCaptureService: NSObject, AVCaptureVideoDataOutputSampleBuffer
     ) {
         sessionQueue.async { [weak self] in
             guard let self else { return }
+            let configurationChanged = self.selectedDeviceId != lensId
+                || self.desiredResolution != resolution
+                || self.desiredFps != fps
+                || self.mirrored != mirrored
             self.selectedDeviceId = lensId
             self.desiredResolution = resolution
             self.desiredFps = fps
             self.mirrored = mirrored
             self.torchEnabled = torchEnabled
-            self.configureSessionLocked()
+            if configurationChanged || !self.isConfigured {
+                self.configureSessionLocked()
+            }
             if !self.captureSession.isRunning {
                 self.captureSession.startRunning()
             }
@@ -169,9 +175,9 @@ final class CameraCaptureService: NSObject, AVCaptureVideoDataOutputSampleBuffer
     }
 
     func stopPreview() {
+        setStreamingFrames(false)
         sessionQueue.async { [weak self] in
             guard let self else { return }
-            self.shouldEmitFrames = false
             self.torchEnabled = false
             self.applyTorchLocked()
             if self.captureSession.isRunning {
@@ -181,8 +187,12 @@ final class CameraCaptureService: NSObject, AVCaptureVideoDataOutputSampleBuffer
     }
 
     func setStreamingFrames(_ enabled: Bool) {
-        captureQueue.async { [weak self] in
-            self?.shouldEmitFrames = enabled
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            self.captureQueue.async { [weak self] in
+                self?.shouldEmitFrames = enabled
+            }
+            self.videoOutput.connection(with: .video)?.isEnabled = enabled
         }
     }
 
@@ -215,32 +225,6 @@ final class CameraCaptureService: NSObject, AVCaptureVideoDataOutputSampleBuffer
         if (try? device.lockForConfiguration()) != nil {
             device.videoZoomFactor = clamped
             device.unlockForConfiguration()
-        }
-    }
-
-    func updateConfiguration(
-        lensId: String?,
-        resolution: VideoResolutionPreset,
-        fps: VideoFpsPreset,
-        mirrored: Bool,
-        torchEnabled: Bool
-    ) {
-        sessionQueue.async { [weak self] in
-            guard let self else { return }
-            let needsReconfigure =
-                self.selectedDeviceId != lensId
-                || self.desiredResolution != resolution
-                || self.desiredFps != fps
-                || self.mirrored != mirrored
-            self.selectedDeviceId = lensId
-            self.desiredResolution = resolution
-            self.desiredFps = fps
-            self.mirrored = mirrored
-            self.torchEnabled = torchEnabled
-            if needsReconfigure || !self.isConfigured {
-                self.configureSessionLocked()
-            }
-            self.applyTorchLocked()
         }
     }
 
@@ -288,6 +272,10 @@ final class CameraCaptureService: NSObject, AVCaptureVideoDataOutputSampleBuffer
         }
 
         if let connection = videoOutput.connection(with: .video) {
+            // The preview layer has its own connection. Start delivering frames only for streaming.
+            if !captureSession.isRunning {
+                connection.isEnabled = false
+            }
             if connection.isVideoMirroringSupported {
                 connection.automaticallyAdjustsVideoMirroring = false
                 connection.isVideoMirrored = (device.position == .front) && mirrored

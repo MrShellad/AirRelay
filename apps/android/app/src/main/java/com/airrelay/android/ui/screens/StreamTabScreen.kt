@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,6 +49,7 @@ import com.airrelay.android.ui.components.StereoLevelMeter
 import com.airrelay.android.ui.components.SurfaceCard
 import com.airrelay.android.ui.theme.AirRelayIcon
 import com.airrelay.android.ui.theme.AirRelayTokens
+import com.airrelay.android.ui.theme.PhosphorIcon
 import kotlin.math.roundToInt
 
 /**
@@ -640,7 +642,7 @@ private fun SpeakerReceiveCard(
                 )
                 Column {
                     Text(
-                        text = "扬声器（接收电脑声音）",
+                        text = "扬声器",
                         color = AirRelayTokens.TextPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
@@ -670,17 +672,42 @@ private fun SpeakerReceiveCard(
 
         if (state.playbackEnabled) {
             Spacer(modifier = Modifier.height(12.dp))
+            val speakerIcon = when {
+                state.playbackMuted -> AirRelayIcon.SpeakerX
+                state.playbackGain <= 0.01f -> AirRelayIcon.SpeakerNone
+                state.playbackGain <= 0.50f -> AirRelayIcon.SpeakerLow
+                else -> AirRelayIcon.SpeakerHigh
+            }
+            val speakerTint = when {
+                state.playbackMuted -> AirRelayTokens.StatusRed
+                state.playbackGain <= 0.01f -> AirRelayTokens.TextMuted
+                else -> AirRelayTokens.AccentCyan
+            }
+            val speakerBg = when {
+                state.playbackMuted -> AirRelayTokens.StatusRed.copy(alpha = 0.16f)
+                state.playbackGain <= 0.01f -> AirRelayTokens.SurfaceElevated
+                else -> AirRelayTokens.AccentCyan.copy(alpha = 0.16f)
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                AirRelayButton(
-                    text = if (state.playbackMuted) "已静音" else "静音",
-                    onClick = { onTogglePlaybackMuted(!state.playbackMuted) },
-                    style = if (state.playbackMuted) AirRelayButtonStyle.DangerTint else AirRelayButtonStyle.Secondary,
-                    size = AirRelayButtonSize.Compact
-                )
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(speakerBg)
+                        .clickable { onTogglePlaybackMuted(!state.playbackMuted) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    PhosphorIcon(
+                        icon = speakerIcon,
+                        contentDescription = if (state.playbackMuted) "取消静音" else "静音",
+                        size = 19.dp,
+                        tint = speakerTint
+                    )
+                }
                 Slider(
                     value = state.playbackGain,
                     onValueChange = onChangePlaybackGain,

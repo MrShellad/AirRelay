@@ -14,6 +14,7 @@ use crate::{
     components::{
         button::{Button, ButtonSize, ButtonVariant},
         button_group::{ButtonGroup, ButtonGroupItem},
+        direction::Directional,
         input::{Input, apply_key_to_text},
         select::{Select, SelectOption},
         switch::Switch,
@@ -128,6 +129,7 @@ impl DesktopView {
             .inset_0()
             .bg(theme.modal_backdrop)
             .flex()
+            .reading_order(lang)
             .items_center()
             .justify_center()
             .p_4()
@@ -158,6 +160,7 @@ impl DesktopView {
                     .shadow(theme.shadow_floating())
                     .flex()
                     .flex_row()
+                    .reading_order(lang)
                     .overflow_hidden()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
@@ -175,7 +178,8 @@ impl DesktopView {
                             .flex_shrink_0()
                             .h_full()
                             .p_3()
-                            .rounded_l(px(radius::XL))
+                            .when(lang.is_rtl(), |nav| nav.rounded_r(px(radius::XL)))
+                            .when(!lang.is_rtl(), |nav| nav.rounded_l(px(radius::XL)))
                             .bg(theme.surface_base)
                             .flex()
                             .flex_col()
@@ -192,6 +196,7 @@ impl DesktopView {
                                             .px_2()
                                             .py_1()
                                             .flex()
+                                            .reading_order(lang)
                                             .items_center()
                                             .gap_2()
                                             .child(
@@ -200,6 +205,7 @@ impl DesktopView {
                                                     .rounded(px(radius::MD))
                                                     .bg(theme.blue_tint_bg)
                                                     .flex()
+                                                    .reading_order(lang)
                                                     .items_center()
                                                     .justify_center()
                                                     .child(icons::render(
@@ -247,6 +253,7 @@ impl DesktopView {
                                                 })
                                                 .cursor_pointer()
                                                 .flex()
+                                                .reading_order(lang)
                                                 .items_center()
                                                 .gap_2()
                                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -299,7 +306,8 @@ impl DesktopView {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .rounded_r(px(radius::XL))
+                            .when(lang.is_rtl(), |body| body.rounded_l(px(radius::XL)))
+                            .when(!lang.is_rtl(), |body| body.rounded_r(px(radius::XL)))
                             .bg(theme.popover_bg)
                             .flex()
                             .flex_col()
@@ -311,6 +319,7 @@ impl DesktopView {
                                     .pt_4()
                                     .pb_3()
                                     .flex()
+                                    .reading_order(lang)
                                     .items_center()
                                     .justify_between()
                                     .gap_3()
@@ -402,6 +411,7 @@ impl DesktopView {
                                     .rounded_br(px(radius::XL))
                                     .bg(theme.surface_base)
                                     .flex()
+                                    .reading_order(lang)
                                     .items_center()
                                     .justify_between()
                                     .child(
@@ -453,6 +463,7 @@ impl DesktopView {
                     .child(
                         div()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .justify_between()
                             .child(
@@ -471,6 +482,7 @@ impl DesktopView {
                     )
                     .child(
                         ButtonGroup::new("settings-language-group", lang.text(Message::Language))
+                            .language(self.ui.language)
                             .items(crate::localization::LanguageChoice::ALL.into_iter().map(
                                 |choice| {
                                     ButtonGroupItem::new(
@@ -482,6 +494,7 @@ impl DesktopView {
                                         move |this, _, _, cx| {
                                             this.ui.language_choice = choice;
                                             this.ui.language = choice.resolve();
+                                            this.active_resize = None;
                                             this.ui.settings_notice = None;
                                             cx.notify();
                                         },
@@ -504,6 +517,7 @@ impl DesktopView {
                     .child(
                         div()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .justify_between()
                             .child(
@@ -556,6 +570,7 @@ impl DesktopView {
                     .rounded(px(radius::XL))
                     .bg(theme.surface_raised)
                     .flex()
+                    .reading_order(lang)
                     .items_center()
                     .justify_between()
                     .gap_3()
@@ -617,6 +632,7 @@ impl DesktopView {
                     .rounded(px(radius::XL))
                     .bg(theme.surface_raised)
                     .flex()
+                    .reading_order(lang)
                     .items_center()
                     .justify_between()
                     .gap_3()
@@ -732,6 +748,7 @@ impl DesktopView {
                     .child(
                         div()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .justify_between()
                             .child(
@@ -750,6 +767,7 @@ impl DesktopView {
                     )
                     .child(
                         ButtonGroup::new("settings-theme-group", lang.text(Message::Theme))
+                            .language(self.ui.language)
                             .items(AppThemePreset::ALL.into_iter().map(|preset| {
                                 ButtonGroupItem::new(
                                     format!("theme-preset-{preset:?}"),
@@ -780,6 +798,7 @@ impl DesktopView {
                     .child(
                         div()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .justify_between()
                             .child(
@@ -799,6 +818,7 @@ impl DesktopView {
                     )
                     .child(
                         ButtonGroup::new("settings-ui-scale-group", lang.text(Message::UiScale))
+                            .language(self.ui.language)
                             .items(UI_SCALE_OPTIONS_PCT.into_iter().map(|(pct, label)| {
                                 ButtonGroupItem::new(format!("ui-scale-{pct}"), label)
                                     .active(self.ui.ui_scale_pct == pct)
@@ -824,6 +844,7 @@ impl DesktopView {
                     .child(
                         div()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .justify_between()
                             .child(
@@ -842,6 +863,7 @@ impl DesktopView {
                     )
                     .child(
                         Select::new(font_select_id, font_trigger_label)
+                            .language(self.ui.language)
                             .open(font_select_open && !font_options.is_empty())
                             .on_toggle(cx.listener(move |this, _, _, cx| {
                                 this.ensure_curated_fonts_loaded_async(cx);
@@ -874,30 +896,34 @@ impl DesktopView {
             theme.surface_base
         };
         let vmic_badge_label = if show_native_ui {
-            vmic.state.label().to_string()
+            lang.display_label(vmic.state.label())
         } else if vmic_ready {
-            "已就绪".to_string()
+            lang.text(Message::Ready)
         } else {
-            "未检测到驱动".to_string()
-        };
+            lang.text(Message::DriverNotFound)
+        }
+        .to_owned();
         let vmic_probe_summary = if show_native_ui {
             format!(
-                "自有驱动：{} · 第三方虚拟声卡：{} 个",
+                "{}: {} · {}: {}",
+                lang.text(Message::NativeDriver),
                 if vmic.native_driver_detected {
-                    "已就绪"
+                    lang.text(Message::Ready)
                 } else {
-                    "未安装"
+                    lang.text(Message::NotInstalled)
                 },
+                lang.text(Message::VirtualAudioEndpoints),
                 vmic.bridge_device_count
             )
         } else if vmic_ready {
             format!(
-                "已检测到 {} 个虚拟声卡端点（建议统一设为 48000 Hz）",
-                vmic.bridge_device_count
+                "{}: {} · {}",
+                lang.text(Message::VirtualAudioEndpoints),
+                vmic.bridge_device_count,
+                lang.text(Message::VirtualAudioEndpointHint)
             )
         } else {
-            "安装免费 VB-Cable 后，即可在 OBS / TeamSpeak / Discord 中直接选用 AirRelay 混音"
-                .to_string()
+            lang.text(Message::VbCableMixHint).to_string()
         };
 
         div()
@@ -918,12 +944,14 @@ impl DesktopView {
                     .child(
                         div()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .justify_between()
                             .gap_2()
                             .child(
                                 div()
                                     .flex()
+                                    .reading_order(lang)
                                     .items_center()
                                     .gap_1p5()
                                     .child(icons::render(
@@ -941,9 +969,9 @@ impl DesktopView {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.text_white)
                                             .child(if show_native_ui {
-                                                "桌面端虚拟麦克风后端"
+                                                lang.text(Message::VmicBackend)
                                             } else {
-                                                "虚拟麦克风（VB-Cable）"
+                                                lang.text(Message::VbCableMic)
                                             }),
                                     ),
                             )
@@ -961,28 +989,37 @@ impl DesktopView {
                     )
                     .when(show_native_ui, |col| {
                         col.child(
-                            ButtonGroup::new("settings-vmic-backend", "桌面端虚拟麦克风后端")
-                                .items(
-                                    relay_core::virtual_mic::VirtualMicBackendKind::ALL
-                                        .into_iter()
-                                        .map(|kind| {
-                                            ButtonGroupItem::new(
-                                                format!("settings-vmic-{}", kind.as_str()),
-                                                kind.short_label(),
-                                            )
-                                            .active(self.ui.virtual_mic_backend == kind)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
+                            ButtonGroup::new(
+                                "settings-vmic-backend",
+                                lang.text(Message::VmicBackend),
+                            )
+                            .language(self.ui.language)
+                            .items(
+                                relay_core::virtual_mic::VirtualMicBackendKind::ALL
+                                    .into_iter()
+                                    .map(|kind| {
+                                        ButtonGroupItem::new(
+                                            format!("settings-vmic-{}", kind.as_str()),
+                                            kind.short_label(),
+                                        )
+                                        .active(self.ui.virtual_mic_backend == kind)
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
                                                 this.ui.virtual_mic_backend = kind;
                                                 this.audio.sync_virtual_mic_backend(&mut this.ui);
                                                 this.ui.settings_notice = Some(format!(
-                                                    "虚拟麦克风后端已切换：{}",
-                                                    kind.label()
+                                                    "{}: {}",
+                                                    this.ui
+                                                        .language
+                                                        .text(Message::VmicBackendChanged),
+                                                    this.ui.language.display_label(kind.label())
                                                 ));
                                                 cx.notify();
-                                            }))
-                                        }),
-                                )
-                                .render(theme),
+                                            }),
+                                        )
+                                    }),
+                            )
+                            .render(theme),
                         )
                     })
                     .child(
@@ -993,6 +1030,7 @@ impl DesktopView {
                             .rounded(px(radius::LG))
                             .bg(theme.surface_base)
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .justify_between()
                             .gap_2()
@@ -1011,7 +1049,8 @@ impl DesktopView {
                                                 .text_color(theme.text_primary)
                                                 .truncate()
                                                 .child(format!(
-                                                    "当前端点：{} ({} kHz)",
+                                                    "{}: {} ({} kHz)",
+                                                    lang.text(Message::CurrentEndpoint),
                                                     vmic.endpoint_name,
                                                     vmic.sample_rate_hz / 1000
                                                 )),
@@ -1027,34 +1066,42 @@ impl DesktopView {
                             .child(
                                 div()
                                     .flex()
+                                    .reading_order(lang)
                                     .items_center()
                                     .gap_1p5()
                                     .flex_shrink_0()
                                     .when(!vmic_ready && !show_native_ui, |row| {
                                         row.child(
-                                            Button::new("settings-download-vbcable-btn", "前往下载")
-                                                .variant(ButtonVariant::Primary)
-                                                .size(ButtonSize::Xs)
-                                                .on_click(cx.listener(|_, _, _, cx| {
-                                                    cx.open_url(
-                                                        crate::view_model::VBCABLE_DOWNLOAD_URL,
-                                                    );
-                                                }))
-                                                .render(theme),
+                                            Button::new(
+                                                "settings-download-vbcable-btn",
+                                                lang.text(Message::VmicDownload),
+                                            )
+                                            .variant(ButtonVariant::Primary)
+                                            .size(ButtonSize::Xs)
+                                            .on_click(cx.listener(|_, _, _, cx| {
+                                                cx.open_url(
+                                                    crate::view_model::VBCABLE_DOWNLOAD_URL,
+                                                );
+                                            }))
+                                            .render(theme),
                                         )
                                     })
                                     .child(
-                                        Button::new("reprobe-vmic-backend-btn", "重新检测")
-                                            .icon(Icon::Refresh)
-                                            .variant(ButtonVariant::Secondary)
-                                            .size(ButtonSize::Xs)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.refresh_output_devices_async(cx);
-                                                this.ui.settings_notice =
-                                                    Some("正在重新检测虚拟声卡设备...".into());
-                                                cx.notify();
-                                            }))
-                                            .render(theme),
+                                        Button::new(
+                                            "reprobe-vmic-backend-btn",
+                                            lang.text(Message::VmicReprobe),
+                                        )
+                                        .icon(Icon::Refresh)
+                                        .variant(ButtonVariant::Secondary)
+                                        .size(ButtonSize::Xs)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.refresh_output_devices_async(cx);
+                                            this.ui.settings_notice = Some(
+                                                this.ui.language.text(Message::VmicProbing).into(),
+                                            );
+                                            cx.notify();
+                                        }))
+                                        .render(theme),
                                     ),
                             ),
                     )
@@ -1063,7 +1110,7 @@ impl DesktopView {
                             div()
                                 .text_size(px(typography::MICRO))
                                 .text_color(theme.text_muted)
-                                .child("自动模式优先接入 AirRelay 自有驱动（native/virtual-mic），未安装时无缝回退至 VB-Cable / VoiceMeeter"),
+                                .child(lang.text(Message::VmicAutoHint)),
                         )
                     }),
             )
@@ -1080,6 +1127,7 @@ impl DesktopView {
                     .child(
                         div()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .justify_between()
                             .child(
@@ -1102,6 +1150,7 @@ impl DesktopView {
                             "settings-output-buffer",
                             lang.text(Message::OutputBuffer),
                         )
+                        .language(self.ui.language)
                         .items(OUTPUT_BUFFER_OPTIONS_MS.into_iter().map(|(ms, label)| {
                             ButtonGroupItem::new(format!("settings-buf-{ms}"), label)
                                 .active(self.ui.master_bus.output_buffer_ms == ms)
@@ -1120,6 +1169,7 @@ impl DesktopView {
                     .rounded(px(radius::XL))
                     .bg(theme.surface_raised)
                     .flex()
+                    .reading_order(lang)
                     .items_center()
                     .justify_between()
                     .gap_3()
@@ -1217,6 +1267,7 @@ impl DesktopView {
                     .child(
                         div()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .justify_between()
                             .gap_2()
@@ -1244,6 +1295,7 @@ impl DesktopView {
                     )
                     .child(
                         Select::new(select_id, trigger_label)
+                            .language(self.ui.language)
                             .open(select_open && !options.is_empty())
                             .on_toggle(cx.listener(move |this, _, _, cx| {
                                 this.ui.toggle_select(select_id);
@@ -1279,6 +1331,7 @@ impl DesktopView {
                     .child(
                         div()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .justify_between()
                             .child(
@@ -1311,6 +1364,7 @@ impl DesktopView {
                             "settings-stream-bitrate",
                             lang.text(Message::BitrateControl),
                         )
+                        .language(self.ui.language)
                         .items(
                             AUDIO_BITRATE_OPTIONS_KBPS
                                 .into_iter()
@@ -1366,6 +1420,7 @@ impl DesktopView {
                         theme.surface_raised
                     })
                     .flex()
+                    .reading_order(lang)
                     .items_center()
                     .justify_between()
                     .gap_3()
@@ -1374,6 +1429,7 @@ impl DesktopView {
                             .min_w_0()
                             .flex_1()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .gap_2p5()
                             .child(
@@ -1383,6 +1439,7 @@ impl DesktopView {
                                     .rounded(px(radius::LG))
                                     .bg(theme.surface_base)
                                     .flex()
+                                    .reading_order(lang)
                                     .items_center()
                                     .justify_center()
                                     .child(icons::render(
@@ -1405,6 +1462,7 @@ impl DesktopView {
                                     .child(
                                         div()
                                             .flex()
+                                            .reading_order(lang)
                                             .items_center()
                                             .gap_1p5()
                                             .child(
@@ -1467,6 +1525,7 @@ impl DesktopView {
                     .rounded(px(radius::XL))
                     .bg(theme.surface_raised)
                     .flex()
+                    .reading_order(lang)
                     .items_center()
                     .justify_between()
                     .gap_3()
@@ -1537,6 +1596,7 @@ impl DesktopView {
                     .child(
                         div()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .justify_between()
                             .child(
@@ -1557,6 +1617,7 @@ impl DesktopView {
                     .child(
                         div()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .gap_2()
                             .child(
@@ -1567,6 +1628,7 @@ impl DesktopView {
                                     )
                                     .language(lang)
                                     .placeholder("8899")
+                                    .monospace(true)
                                     .focused(port_focused)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.ui.focused_input_id =
@@ -1602,9 +1664,14 @@ impl DesktopView {
                                     .variant(ButtonVariant::Tinted)
                                     .size(ButtonSize::Sm)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        match this.ui.port_draft_input.trim().parse::<u16>() {
+                                        match crate::localization::normalize_network_digits(
+                                            &this.ui.port_draft_input,
+                                        )
+                                        .parse::<u16>()
+                                        {
                                             Ok(port) if port >= 1024 => {
                                                 this.ui.preferred_service_port = port;
+                                                this.ui.port_draft_input = port.to_string();
                                                 this.ui.settings_notice = Some(format!(
                                                     "{}{port}{}",
                                                     this.ui.language.text(Message::PortSavedPrefix),
@@ -1707,6 +1774,7 @@ impl DesktopView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let lang = self.ui.language;
         div()
             .id("vbcable-guide-backdrop")
             .occlude()
@@ -1728,7 +1796,7 @@ impl DesktopView {
                     .id("vbcable-guide-dialog")
                     .occlude()
                     .role(Role::Dialog)
-                    .aria_label("启用虚拟麦克风引导")
+                    .aria_label(lang.text(Message::VmicSetup))
                     .w(px(396.0))
                     .max_w_full()
                     .p_5()
@@ -1763,14 +1831,14 @@ impl DesktopView {
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(theme.text_white)
                                     .text_center()
-                                    .child("启用虚拟麦克风"),
+                                    .child(lang.text(Message::VmicSetup)),
                             )
                             .child(
                                 div()
                                     .text_size(px(typography::XS))
                                     .text_color(theme.text_secondary)
                                     .text_center()
-                                    .child("未检测到虚拟声卡驱动。若需在 OBS、TeamSpeak、Discord 中接收 AirRelay 混音，推荐安装免费的 VB-Cable（约 1 MB，安装后无需重启软件）。"),
+                                    .child(lang.text(Message::VmicSetupHint)),
                             ),
                     )
                     .child(
@@ -1782,7 +1850,7 @@ impl DesktopView {
                             .bg(theme.surface_base)
                             .text_size(px(typography::MICRO))
                             .text_color(theme.text_muted)
-                            .child("小贴士：安装后建议在系统声音设置中将 CABLE Input 与 CABLE Output 采样率均设为 48000 Hz，以获得最佳音质并避免吞音。"),
+                            .child(lang.text(Message::VmicSampleRateHint)),
                     )
                     .child(
                         div()
@@ -1791,14 +1859,17 @@ impl DesktopView {
                             .flex_col()
                             .gap_2()
                             .child(
-                                Button::new("vbcable-guide-download", "前往官网下载 VB-Cable")
-                                    .variant(ButtonVariant::Primary)
-                                    .size(ButtonSize::Md)
-                                    .full_width(true)
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.open_url(crate::view_model::VBCABLE_DOWNLOAD_URL);
-                                    }))
-                                    .render(theme),
+                                Button::new(
+                                    "vbcable-guide-download",
+                                    lang.text(Message::VmicGetVbCable),
+                                )
+                                .variant(ButtonVariant::Primary)
+                                .size(ButtonSize::Md)
+                                .full_width(true)
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.open_url(crate::view_model::VBCABLE_DOWNLOAD_URL);
+                                }))
+                                .render(theme),
                             )
                             .child(
                                 div()
@@ -1807,28 +1878,34 @@ impl DesktopView {
                                     .items_center()
                                     .gap_2()
                                     .child(
-                                        Button::new("vbcable-guide-reprobe", "已安装，重新检测")
-                                            .icon(Icon::Refresh)
-                                            .variant(ButtonVariant::Tinted)
-                                            .size(ButtonSize::Sm)
-                                            .full_width(true)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.refresh_output_devices_async(cx);
-                                                cx.notify();
-                                            }))
-                                            .render(theme),
+                                        Button::new(
+                                            "vbcable-guide-reprobe",
+                                            lang.text(Message::VmicInstalled),
+                                        )
+                                        .icon(Icon::Refresh)
+                                        .variant(ButtonVariant::Tinted)
+                                        .size(ButtonSize::Sm)
+                                        .full_width(true)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.refresh_output_devices_async(cx);
+                                            cx.notify();
+                                        }))
+                                        .render(theme),
                                     )
                                     .child(
-                                        Button::new("vbcable-guide-skip", "暂不需要")
-                                            .variant(ButtonVariant::Secondary)
-                                            .size(ButtonSize::Sm)
-                                            .full_width(true)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.ui.show_vbcable_guide_modal = false;
-                                                this.ui.vbcable_guide_dismissed = true;
-                                                cx.notify();
-                                            }))
-                                            .render(theme),
+                                        Button::new(
+                                            "vbcable-guide-skip",
+                                            lang.text(Message::NotNow),
+                                        )
+                                        .variant(ButtonVariant::Secondary)
+                                        .size(ButtonSize::Sm)
+                                        .full_width(true)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.ui.show_vbcable_guide_modal = false;
+                                            this.ui.vbcable_guide_dismissed = true;
+                                            cx.notify();
+                                        }))
+                                        .render(theme),
                                     ),
                             ),
                     ),

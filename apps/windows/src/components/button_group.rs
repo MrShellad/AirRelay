@@ -1,9 +1,18 @@
 //! Reusable ButtonGroup (segmented / grouped actions) using recessed surface tracks
 //! and full-fill active/hover/focus/disabled states without borders or dividers.
 
-use gpui::{App, ClickEvent, FontWeight, Role, SharedString, Window, div, prelude::*};
+use std::{cell::RefCell, rc::Rc};
 
-use crate::theme::{Theme, radius, sp as px, typography};
+use gpui::{
+    AnimationExt, App, Bounds, ClickEvent, Corners, FontWeight, Pixels, Role, SharedString,
+    SpringAnimation, Window, canvas, div, fill, prelude::*, size,
+};
+
+use crate::{
+    components::direction::Directional,
+    localization::Language,
+    theme::{Theme, motion, radius, sp as px, typography},
+};
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -67,6 +76,8 @@ pub struct ButtonGroup {
     orientation: ButtonGroupOrientation,
     size: ButtonGroupSize,
     use_primary_active: bool,
+    animate_selection: bool,
+    language: Language,
 }
 
 #[allow(dead_code, reason = "builder API for ButtonGroup")]
@@ -79,6 +90,8 @@ impl ButtonGroup {
             orientation: ButtonGroupOrientation::Horizontal,
             size: ButtonGroupSize::Sm,
             use_primary_active: true,
+            animate_selection: false,
+            language: Language::SimplifiedChinese,
         }
     }
 
@@ -107,6 +120,16 @@ impl ButtonGroup {
         self
     }
 
+    pub fn animated_selection(mut self) -> Self {
+        self.animate_selection = true;
+        self
+    }
+
+    pub(crate) fn language(mut self, language: Language) -> Self {
+        self.language = language;
+        self
+    }
+
     pub fn render(self, theme: Theme) -> gpui::Stateful<gpui::Div> {
         let (py, text_size) = match self.size {
             ButtonGroupSize::Sm => (5.0, typography::XXS),
@@ -122,9 +145,6 @@ impl ButtonGroup {
         let inner_radius = radius::concentric(outer_radius, track_inset);
 
         let mut container = div()
-            .id(self.id)
-            .role(Role::Group)
-            .aria_label(self.aria_label)
             .p(px(track_inset))
             .rounded(px(outer_radius))
             .bg(theme.segmented_track)
@@ -133,7 +153,56 @@ impl ButtonGroup {
 
         if self.orientation == ButtonGroupOrientation::Vertical {
             container = container.flex_col();
+        } else {
+            container = container.reading_order(self.language);
         }
+
+        let mut active_items = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.active);
+        let has_thumb = match (active_items.next(), active_items.next()) {
+            (Some((index, item)), None) if self.animate_selection && !item.disabled => {
+                let bounds = Rc::new(RefCell::new(Vec::new()));
+                let thumb_bounds = bounds.clone();
+                let thumb = div().absolute().inset_0().with_spring(
+                    "selection-thumb",
+                    SpringAnimation::new(motion::TAB_SELECTION).to(index as f32),
+                    move |layer, position| {
+                        layer.child(
+                            canvas(
+                                |_, _, _| (),
+                                move |_, (), window, _| {
+                                    let children = thumb_bounds.borrow();
+                                    // The first child is the absolute thumb layer itself.
+                                    let bounds = selection_bounds(&children[1..], position);
+                                    let corners = Corners::from(
+                                        px(inner_radius).to_pixels(window.rem_size()),
+                                    );
+                                    window.paint_drop_shadows(
+                                        bounds,
+                                        corners,
+                                        &theme.shadow_control(),
+                                    );
+                                    window
+                                        .paint_quad(fill(bounds, active_bg).corner_radii(corners));
+                                },
+                            )
+                            .size_full(),
+                        )
+                    },
+                );
+                container = container
+                    .relative()
+                    .on_children_prepainted(move |children, _, _| {
+                        *bounds.borrow_mut() = children;
+                    })
+                    .child(thumb);
+                true
+            }
+            _ => false,
+        };
 
         for item in self.items {
             let mut btn = div()
@@ -170,7 +239,7 @@ impl ButtonGroup {
                     .focusable()
                     .tab_stop(true)
                     .cursor_pointer()
-                    .bg(if item.active {
+                    .bg(if item.active && !has_thumb {
                         active_bg
                     } else {
                         gpui::rgba(0x00000000)
@@ -180,7 +249,9 @@ impl ButtonGroup {
                     } else {
                         theme.text_muted
                     })
-                    .when(item.active, |el| el.shadow(theme.shadow_control()))
+                    .when(item.active && !has_thumb, |el| {
+                        el.shadow(theme.shadow_control())
+                    })
                     .when(!item.active, |el| {
                         el.hover(move |s| s.bg(theme.surface_hover).text_color(theme.text_white))
                     })
@@ -196,5 +267,26 @@ impl ButtonGroup {
         }
 
         container
+            .id(self.id)
+            .role(Role::Group)
+            .aria_label(self.aria_label)
     }
+}
+
+fn selection_bounds(segments: &[Bounds<Pixels>], position: f32) -> Bounds<Pixels> {
+    if segments.len() == 1 {
+        return segments[0];
+    }
+
+    let start = (position.floor() as usize).min(segments.len() - 2);
+    let offset = position - start as f32;
+    let from = segments[start];
+    let to = segments[start + 1];
+    Bounds::new(
+        from.origin + (to.origin - from.origin) * offset,
+        size(
+            from.size.width + (to.size.width - from.size.width) * offset,
+            from.size.height + (to.size.height - from.size.height) * offset,
+        ),
+    )
 }

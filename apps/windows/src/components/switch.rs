@@ -4,6 +4,7 @@
 use gpui::{App, ClickEvent, Rgba, Role, SharedString, Window, div, prelude::*};
 
 use crate::{
+    components::direction::Directional,
     localization::{Language, Message},
     theme::{Theme, radius, sp as px, typography},
 };
@@ -115,6 +116,7 @@ impl Switch {
                 el.shadow(theme.glow(on_color, 8.0, 0.38))
             })
             .flex()
+            .reading_order(self.language)
             .items_center()
             .when(self.checked, |el| el.justify_end())
             .child(
@@ -140,6 +142,7 @@ impl Switch {
 
         div()
             .flex()
+            .reading_order(self.language)
             .items_center()
             .gap_2()
             .when(self.show_state_text, |row| {

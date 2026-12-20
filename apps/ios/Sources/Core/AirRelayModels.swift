@@ -415,6 +415,16 @@ struct IosTallyState: Decodable, Equatable {
 }
 
 struct IosRemoteVideoControl: Decodable, Equatable {
+    struct ReceiverState: Decodable, Equatable {
+        let subscribed: Bool
+        let keyframeRequestSeq: UInt64
+
+        enum CodingKeys: String, CodingKey {
+            case subscribed
+            case keyframeRequestSeq = "keyframe_request_seq"
+        }
+    }
+
     let videoRequestSeq: UInt64
     let width: UInt16
     let height: UInt16
@@ -427,6 +437,7 @@ struct IosRemoteVideoControl: Decodable, Equatable {
     let subscriptionSeq: UInt64
     let videoSubscribed: Bool
     let keyframeRequestSeq: UInt64
+    let receiverStates: [String: ReceiverState]?
 
     enum CodingKeys: String, CodingKey {
         case videoRequestSeq = "video_request_seq"
@@ -441,6 +452,7 @@ struct IosRemoteVideoControl: Decodable, Equatable {
         case subscriptionSeq = "subscription_seq"
         case videoSubscribed = "video_subscribed"
         case keyframeRequestSeq = "keyframe_request_seq"
+        case receiverStates = "receiver_states"
     }
 }
 

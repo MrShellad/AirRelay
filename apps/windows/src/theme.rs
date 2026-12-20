@@ -6,6 +6,13 @@
 
 use gpui::{BoxShadow, Hsla, Rems, Rgba, hsla, point, px as gpui_px, rems, rgb, rgba};
 
+pub mod motion {
+    use gpui::SpringConfig;
+
+    // Damped spring with about 2% overshoot for the tab selection surface.
+    pub const TAB_SELECTION: SpringConfig = SpringConfig::new(1_600.0, 64.0, 1.0);
+}
+
 /// Converts a 100%-baseline logical pixel size into `Rems` so it scales uniformly
 /// whenever `window.set_rem_size(gpui::px(16.0 * ui_scale))` changes.
 #[inline]

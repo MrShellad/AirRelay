@@ -31,7 +31,7 @@ struct RenamePromptSheet: View {
             VStack(alignment: .leading, spacing: 14) {
                 HIGCard(padding: 0) {
                     HStack(spacing: 8) {
-                        TextField(placeholder, text: $draft)
+                        TextField(LocalizedStringKey(placeholder), text: $draft)
                             .autocorrectionDisabled(true)
                             .textInputAutocapitalization(.never)
                             .submitLabel(.done)
@@ -54,7 +54,7 @@ struct RenamePromptSheet: View {
                     .frame(minHeight: 46)
                 }
 
-                Text(hint)
+                Text(LocalizedStringKey(hint))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 4)
@@ -64,7 +64,7 @@ struct RenamePromptSheet: View {
             .padding(.horizontal, 16)
             .padding(.top, 12)
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
-            .navigationTitle(title)
+            .navigationTitle(LocalizedStringKey(title))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -85,7 +85,7 @@ struct RenamePromptSheet: View {
                 }
             }
         }
-        .presentationDetents([.height(220)])
+        .presentationDetents([.height(220), .large])
         .presentationDragIndicator(.visible)
     }
 

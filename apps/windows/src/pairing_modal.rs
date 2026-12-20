@@ -8,6 +8,7 @@ use gpui::{Context, FontWeight, IntoElement, Role, div, prelude::*};
 use crate::{
     DesktopView,
     components::button::{Button, ButtonSize, ButtonVariant},
+    components::direction::Directional,
     icons::{self, Icon},
     localization::Message,
     theme::{Theme, radius, sp as px, typography},
@@ -138,6 +139,7 @@ impl DesktopView {
                         div()
                             .w_full()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .gap_2()
                             .child(

@@ -218,7 +218,7 @@ struct StreamTabView: View {
                     HStack(spacing: 8) {
                         Image(systemName: coordinator.isSessionActive ? "stop.fill" : "play.fill")
                             .font(.subheadline.weight(.bold))
-                        Text(coordinator.isSessionActive ? "停止串流" : "开始串流")
+                        Text(localizedUIString(coordinator.isSessionActive ? "停止串流" : "开始串流"))
                             .font(.body.weight(.semibold))
                     }
                     .foregroundStyle(.white)
@@ -406,7 +406,7 @@ struct StreamTabView: View {
 
                         if mode.usesSystemAudio {
                             HStack(spacing: 10) {
-                                Text(coordinator.isBroadcastReceiving ? "系统内录运行中 · 48kHz" : "系统内录（ReplayKit）")
+                                Text(localizedUIString(coordinator.isBroadcastReceiving ? "系统内录运行中 · 48kHz" : "系统内录（ReplayKit）"))
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(coordinator.isBroadcastReceiving ? Color.green : Color.secondary)
                                     .lineLimit(1)
@@ -565,7 +565,7 @@ struct StreamTabView: View {
                             } label: {
                                 HStack(spacing: 3) {
                                     Text("预览与调节")
-                                    Image(systemName: "chevron.right")
+                                    Image(systemName: "chevron.forward")
                                         .font(.system(size: 10, weight: .bold))
                                 }
                                 .font(.caption.weight(.semibold))
@@ -605,7 +605,7 @@ struct StreamTabView: View {
         case .camera:
             return localizedUIFormat(
                 "%@ · %@ %@",
-                coordinator.selectedCameraLens?.shortName ?? localizedUIString("主摄"),
+                localizedUIString(coordinator.selectedCameraLens?.shortName ?? "主摄"),
                 coordinator.videoResolution.label,
                 coordinator.videoFps.label
             )
@@ -685,7 +685,7 @@ struct StreamTabView: View {
                                 }
                             } label: {
                                 HStack(spacing: 4) {
-                                    Text(coordinator.activeOutputDeviceName)
+                                    Text(localizedUIString(coordinator.activeOutputDeviceName))
                                         .font(.caption.weight(.semibold))
                                         .lineLimit(1)
                                     Image(systemName: "chevron.up.chevron.down")

@@ -67,20 +67,24 @@ impl AudioBridge {
     }
 
     /// Sends NDI Zero-Idle video subscription status (`true` = resume encoding, `false` = pause).
-    pub fn send_video_subscription(&self, target_addr: SocketAddr, active: bool) {
-        if let Some(transport) = self.transport.as_ref() {
-            let _ = transport.send_control(
-                target_addr,
-                RemoteControlPacket::SetVideoSubscription { active },
-            );
-        }
+    pub fn send_video_subscription(&self, target_addr: SocketAddr, active: bool) -> bool {
+        self.transport.as_ref().is_some_and(|transport| {
+            transport
+                .send_control(
+                    target_addr,
+                    RemoteControlPacket::SetVideoSubscription { active },
+                )
+                .is_ok()
+        })
     }
 
     /// Requests an immediate H.264 IDR keyframe (PLI) from the video sender over QUIC control.
-    pub fn request_video_keyframe(&self, target_addr: SocketAddr) {
-        if let Some(transport) = self.transport.as_ref() {
-            let _ = transport.send_control(target_addr, RemoteControlPacket::RequestKeyframe);
-        }
+    pub fn request_video_keyframe(&self, target_addr: SocketAddr) -> bool {
+        self.transport.as_ref().is_some_and(|transport| {
+            transport
+                .send_control(target_addr, RemoteControlPacket::RequestKeyframe)
+                .is_ok()
+        })
     }
 
     /// Notifies a paired peer of the independent NDI-style input (`want_peer_send`)

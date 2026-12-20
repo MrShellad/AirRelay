@@ -4,7 +4,7 @@
 use gpui::{AnyElement, IntoElement, SharedString, div, prelude::*};
 
 use crate::{
-    components::input::Input,
+    components::{direction::Directional, input::Input},
     theme::{Theme, radius, sp as px, typography},
 };
 
@@ -61,6 +61,7 @@ impl InputGroup {
             .rounded(px(radius::LG))
             .bg(group_bg)
             .flex()
+            .reading_order(self.input.layout_language())
             .items_center()
             .gap_1();
 

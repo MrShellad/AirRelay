@@ -44,7 +44,6 @@ final class AirRelayCoordinator: ObservableObject {
     @Published private(set) var activeOutputDeviceName: String = "iPhone 外放扬声器"
     @Published private(set) var activeOutputDeviceSymbol: String = "speaker.wave.3.fill"
     @Published private(set) var audioSessionSummary: String = "—"
-    @Published private(set) var waveformHistory: [Float] = Array(repeating: 0, count: 32)
     @Published private(set) var eventLogs: [IosEventLogEntry] = []
 
     @Published var selectedTargetDeviceId: String?
@@ -148,12 +147,19 @@ final class AirRelayCoordinator: ObservableObject {
     private let systemAudioMixBuffer = SystemAudioMixBuffer()
     private var routeObserver: NSObjectProtocol?
     private var pollTimer: Timer?
+    private var periodicPollInFlight = false
+    private var pollRevision: UInt64 = 0
+    private var nextDiagnosticsUpdate: TimeInterval = 0
+    private let pollQueue = DispatchQueue(label: "com.airrelay.ios.snapshot", qos: .utility)
     private var pendingResumeTask: Task<Void, Never>?
     private var isMicCapturing = false
     var isVideoStreaming = false
     var isVideoTabVisible = false
+    var isInBackground = false
+    var videoTargetDeviceId: String?
+    var videoStartGeneration: UInt64 = 0
+    var cameraRunMode: CameraRunMode = .off
     private var idleSince: Date?
-    private var standbyPollCounter = 0
     private var isPlaybackTransitioning = false
     private var desiredPlaybackRunning = false
     private var pendingPlaybackRestart = false
@@ -192,8 +198,6 @@ final class AirRelayCoordinator: ObservableObject {
     private var lastRemotePlaybackRequestSeq: UInt64 = 0
     private var lastRemoteInputRequestSeq: UInt64 = 0
     private var lastRemoteVideoRequestSeq: UInt64 = 0
-    private var lastRemoteSubscriptionSeq: UInt64 = 0
-    private var lastRemoteKeyframeRequestSeq: UInt64 = 0
 
     deinit {
         networkPathMonitor.cancel()
@@ -383,7 +387,7 @@ final class AirRelayCoordinator: ObservableObject {
     /// (prevents iOS from suspending the main app after ~3s in background).
     var needsAudioOutputUnitRunning: Bool {
         guard isSessionActive && !isPausedByInterruption else { return false }
-        return playbackEnabled || needsReplayKitBroadcast
+        return playbackEnabled || (needsReplayKitBroadcast && broadcastBridge.isBroadcastReceiving)
     }
 
     var formattedIdleCountdown: String? {
@@ -405,7 +409,10 @@ final class AirRelayCoordinator: ObservableObject {
         }
         cameraCapture.onFrameRateUnavailable = { [weak self] lensName, fps in
             Task { @MainActor [weak self] in
-                self?.bannerError = "\(lensName) 不支持当前分辨率下的 \(fps) fps，请切换镜头或选择 30 fps"
+                self?.bannerError = String.localizedStringWithFormat(
+                    NSLocalizedString("%@ 不支持当前分辨率下的 %d fps，请切换镜头或选择 30 fps", comment: ""),
+                    NSLocalizedString(lensName, comment: "Camera lens name"), fps
+                )
             }
         }
         videoEncoder.onEncodedFrame = { frame in
@@ -431,6 +438,7 @@ final class AirRelayCoordinator: ObservableObject {
             && isVideoStreaming
             && videoEnabled
             && videoSourceMode == .screenBroadcast
+            && isVideoTargetSubscribed
         let useMixed = isMicCapturing && wantsBroadcastSystemAudio && audioCaptureMode == .mixed
         systemAudioMixBuffer.setMixedMode(useMixed)
 
@@ -438,11 +446,9 @@ final class AirRelayCoordinator: ObservableObject {
             && !isPausedByInterruption
             && wantsBroadcastSystemAudio
             && (!isMicCapturing || useMixed)
-        let audioOnlyExt = !forwardVideo && wantsBroadcastSystemAudio
         broadcastBridge.setCaptureModes(
             forwardVideo: forwardVideo,
-            forwardSystemAudio: forwardAudio,
-            audioOnlyExtension: audioOnlyExt
+            forwardSystemAudio: forwardAudio
         )
     }
 
@@ -635,21 +641,7 @@ final class AirRelayCoordinator: ObservableObject {
             }
             interruptionMonitor.start()
 
-            pollTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self else { return }
-                    // Throttle polling to 2 Hz in standby / power-saving mode to cut idle CPU & battery use.
-                    if !self.isSessionActive && self.snapshot?.activePairing == nil && !self.isVideoTabVisible {
-                        self.standbyPollCounter += 1
-                        if self.standbyPollCounter % 5 != 0 {
-                            return
-                        }
-                    } else {
-                        self.standbyPollCounter = 0
-                    }
-                    self.pollTick()
-                }
-            }
+            schedulePeriodicPoll()
 
             attemptLaunchAutoStartIfNeeded()
         } catch {
@@ -763,9 +755,13 @@ final class AirRelayCoordinator: ObservableObject {
     func handleScenePhaseChanged(_ phase: ScenePhase) {
         switch phase {
         case .background:
+            isInBackground = true
+            reconcileCameraCapture()
             bonjour.pauseBrowsing()
             appendLog("应用进入后台，已暂停局域网主动扫描")
         case .active:
+            isInBackground = false
+            reconcileCameraCapture()
             if let currentBanner = bannerError,
                currentBanner.hasPrefix("局域网扫描受限") || currentBanner.hasPrefix("局域网广播失败") {
                 bannerError = nil
@@ -778,9 +774,44 @@ final class AirRelayCoordinator: ObservableObject {
         }
     }
 
+    private func schedulePeriodicPoll() {
+        let active = isSessionActive || snapshot?.activePairing != nil
+        let interval = active ? 0.1 : 0.5
+        let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.schedulePeriodicPoll()
+                self.pollPeriodically()
+            }
+        }
+        timer.tolerance = interval * 0.2
+        pollTimer = timer
+    }
+
+    private func pollPeriodically() {
+        guard !periodicPollInFlight, let bridge else { return }
+        periodicPollInFlight = true
+        let revision = pollRevision
+        pollQueue.async { [weak self, bridge] in
+            let next = bridge.pollSnapshot()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.periodicPollInFlight = false
+                guard self.pollRevision == revision, self.bridge === bridge, let next else { return }
+                self.applySnapshot(next, tickStart: CFAbsoluteTimeGetCurrent())
+            }
+        }
+    }
+
     private func pollTick() {
         let tickStart = CFAbsoluteTimeGetCurrent()
+        pollRevision &+= 1
         guard let bridge, let next = bridge.pollSnapshot() else { return }
+        applySnapshot(next, tickStart: tickStart)
+    }
+
+    private func applySnapshot(_ next: IosCoreSnapshot, tickStart: CFAbsoluteTime) {
+        let previousVideoControl = snapshot?.remoteVideoControl
         if snapshot != next {
             snapshot = next
         }
@@ -889,24 +920,16 @@ final class AirRelayCoordinator: ObservableObject {
             appendLog("远端 PC 已更新摄像头采集与硬件编码参数")
         }
 
-        if let remoteVideo = next.remoteVideoControl {
-            if remoteVideo.subscriptionSeq != lastRemoteSubscriptionSeq {
-                lastRemoteSubscriptionSeq = remoteVideo.subscriptionSeq
-                if isVideoStreaming && videoSourceMode == .camera {
-                    cameraCapture.setStreamingFrames(remoteVideo.videoSubscribed)
-                    if remoteVideo.videoSubscribed {
-                        videoEncoder.forceKeyFrame()
-                        appendLog("远端 PC 恢复视频订阅，已即时恢复硬件编码")
-                    } else {
-                        appendLog("远端 PC 暂停视频订阅，已进入零空闲编码节能")
-                    }
-                }
+        if let target = videoTargetDeviceId, isVideoStreaming {
+            let previousReceiver = previousVideoControl?.receiverStates?[target]
+            let receiver = next.remoteVideoControl?.receiverStates?[target]
+            if (previousReceiver?.subscribed ?? true) != isVideoTargetSubscribed {
+                reconcileCameraCapture()
+                syncBroadcastAudioForwardingFlag()
+                appendLog(isVideoTargetSubscribed ? "远端 PC 已恢复视频订阅" : "远端 PC 已暂停视频订阅")
             }
-            if remoteVideo.keyframeRequestSeq != lastRemoteKeyframeRequestSeq {
-                lastRemoteKeyframeRequestSeq = remoteVideo.keyframeRequestSeq
-                if isVideoStreaming && videoSourceMode == .camera {
-                    videoEncoder.forceKeyFrame()
-                }
+            if isVideoTargetSubscribed && receiver?.keyframeRequestSeq != previousReceiver?.keyframeRequestSeq {
+                forceVideoKeyframe()
             }
         }
 
@@ -955,7 +978,10 @@ final class AirRelayCoordinator: ObservableObject {
                     resumeMicTargetOnRecovery = next.streaming.targetDeviceId ?? selectedTargetDeviceId
                 }
                 enterPowerSavingStandby(
-                    reason: "与目标设备异常断线且连续 \(maxAttempts) 次重连失败，已自动暂停并在网络恢复后自动重连"
+                    reason: String.localizedStringWithFormat(
+                        NSLocalizedString("与目标设备异常断线且连续 %d 次重连失败，已自动暂停并在网络恢复后自动重连", comment: ""),
+                        maxAttempts
+                    )
                 )
                 return
             }
@@ -975,7 +1001,10 @@ final class AirRelayCoordinator: ObservableObject {
                 }
                 if elapsed >= timeoutSec {
                     enterPowerSavingStandby(
-                        reason: "串流已闲置满 \(idleAutoStopPreset.label)，已自动关闭串流进入省电状态"
+                        reason: String.localizedStringWithFormat(
+                            NSLocalizedString("串流已闲置满 %@，已自动关闭串流进入省电状态", comment: ""),
+                            NSLocalizedString(idleAutoStopPreset.label, comment: "Idle timeout")
+                        )
                     )
                     return
                 }
@@ -1007,13 +1036,21 @@ final class AirRelayCoordinator: ObservableObject {
             }
         }
 
-        let nextCapDiag = isMicCapturing ? micCapture.diagnosticsSnapshot() : .idle
-        if captureDiagnostics != nextCapDiag {
-            captureDiagnostics = nextCapDiag
-        }
-        let nextPbDiag = audioPlayback.diagnosticsSnapshot()
-        if playbackDiagnostics != nextPbDiag {
-            playbackDiagnostics = nextPbDiag
+        let now = ProcessInfo.processInfo.systemUptime
+        if now >= nextDiagnosticsUpdate {
+            nextDiagnosticsUpdate = now + 0.5
+            let nextCapDiag = isMicCapturing ? micCapture.diagnosticsSnapshot() : .idle
+            if captureDiagnostics != nextCapDiag {
+                captureDiagnostics = nextCapDiag
+            }
+            let nextPbDiag = audioPlayback.diagnosticsSnapshot()
+            if playbackDiagnostics != nextPbDiag {
+                playbackDiagnostics = nextPbDiag
+            }
+            let elapsedMs = (CFAbsoluteTimeGetCurrent() - tickStart) * 1000.0
+            if abs(lastPollDurationMs - elapsedMs) >= 0.2 {
+                lastPollDurationMs = elapsedMs
+            }
         }
         let nextVideoTel = isVideoStreaming ? videoSender.telemetrySnapshot() : .idle
         if videoTelemetry != nextVideoTel {
@@ -1022,19 +1059,6 @@ final class AirRelayCoordinator: ObservableObject {
         let nextBroadcastActive = broadcastBridge.isBroadcastReceiving
         if isBroadcastReceiving != nextBroadcastActive {
             isBroadcastReceiving = nextBroadcastActive
-        }
-
-        let livePeak: Float = next.streaming.active
-            ? max(next.streaming.levelL, next.streaming.levelR)
-            : 0.0
-        if next.streaming.active || waveformHistory.contains(where: { $0 > 0.001 }) {
-            waveformHistory.removeFirst()
-            waveformHistory.append(livePeak)
-        }
-
-        let elapsedMs = (CFAbsoluteTimeGetCurrent() - tickStart) * 1000.0
-        if abs(lastPollDurationMs - elapsedMs) >= 0.2 {
-            lastPollDurationMs = elapsedMs
         }
     }
 
@@ -1848,7 +1872,7 @@ final class AirRelayCoordinator: ObservableObject {
         broadcastBridge.start()
         syncOutboundAudioTransportIfNeeded(targetId: targetId)
         syncBroadcastAudioForwardingFlag()
-        if let bridge, !audioPlayback.isRunning {
+        if let bridge, needsAudioOutputUnitRunning && !audioPlayback.isRunning {
             syncPlaybackEngineAsync(wantEnabled: true, bridge: bridge)
         }
         if promptIfNeeded && !isBroadcastReceiving {
@@ -2258,8 +2282,8 @@ final class AirRelayCoordinator: ObservableObject {
         triggerHaptic(.light)
         let s = snapshot?.streaming ?? .empty
         let r = snapshot?.receiving ?? .empty
-        let cap = captureDiagnostics
-        let pb = playbackDiagnostics
+        let cap = isMicCapturing ? micCapture.diagnosticsSnapshot() : .idle
+        let pb = audioPlayback.diagnosticsSnapshot()
         let report = """
         AirRelay iOS Diagnostics
         Device: \(snapshot?.localDeviceName ?? "—") (\(snapshot?.localDeviceId ?? "—"))

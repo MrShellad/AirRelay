@@ -949,7 +949,7 @@ impl MediaUiState {
     }
 
     pub fn validate_manual_address(&mut self) -> bool {
-        let trimmed = self.manual_address.trim();
+        let trimmed = crate::localization::normalize_network_digits(&self.manual_address);
         let valid = trimmed.parse::<std::net::SocketAddr>().is_ok()
             || trimmed.parse::<std::net::IpAddr>().is_ok()
             || (trimmed.contains(':') && !trimmed.starts_with(':') && !trimmed.ends_with(':'));
@@ -961,6 +961,7 @@ impl MediaUiState {
             );
             false
         } else {
+            self.manual_address = trimmed;
             self.manual_address_error = None;
             true
         }

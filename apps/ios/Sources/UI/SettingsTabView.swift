@@ -268,7 +268,7 @@ struct SettingsTabView: View {
                                 )
                             }
 
-                            Image(systemName: "chevron.right")
+                            Image(systemName: "chevron.forward")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.tertiary)
                         }
@@ -418,7 +418,7 @@ struct SettingsTabView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("AirRelay")
                                 .font(.headline)
-                            Text("v\(AppVersionHelper.currentAppVersion) · 局域网低延迟音视频串流")
+                            Text(localizedUIFormat("v%@ · 局域网低延迟音视频串流", AppVersionHelper.currentAppVersion))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

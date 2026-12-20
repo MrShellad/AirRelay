@@ -93,12 +93,24 @@ impl IosAudioEngine {
         let address = SocketAddr::new(ip, announcement.listen_port);
         let compatible = ProtocolVersion::CURRENT.is_compatible_with(announcement.protocol_version);
 
+        let peer_id_str = announcement.device_id.as_str().to_string();
+        // Never downgrade a previously resolved IPv4 LAN address to an IPv6-only mDNS update,
+        // because Android/router IPv6 routing often rejects direct LAN IPv6 TCP with ENETUNREACH.
+        let effective_addr = if ip.is_ipv6()
+            && let Some(existing) = self.discovered.get(&peer_id_str)
+            && existing.address.is_ipv4()
+        {
+            SocketAddr::new(existing.address.ip(), announcement.listen_port)
+        } else {
+            address
+        };
+
         // Keep paired device IP/port fresh when Bonjour resolves an updated LAN endpoint.
         if self.pairing_state.update_paired_metadata(
             &announcement.device_id,
             &announcement.device_name,
             announcement.device_kind,
-            &address.to_string(),
+            &effective_addr.to_string(),
             announcement.transport_hint.badge_label(),
             announcement.capabilities.can_send_video(),
         ) {
@@ -110,14 +122,13 @@ impl IosAudioEngine {
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
 
-        let peer_id_str = announcement.device_id.as_str().to_string();
         self.discovered.insert(
             peer_id_str.clone(),
             DiscoveredPeerRecord {
                 device_id: announcement.device_id,
                 device_name: announcement.device_name,
                 device_kind: announcement.device_kind,
-                address,
+                address: effective_addr,
                 transport_hint: announcement.transport_hint,
                 protocol_version: announcement.protocol_version,
                 app_version,
@@ -128,11 +139,10 @@ impl IosAudioEngine {
         // Hot-migrate an active outbound mic stream when Bonjour discovers a new IP for the
         // target PC after a Wi-Fi / hotspot switch (prevents sticking to the stale IP forever).
         if self.streaming_target_device_id.as_deref() == Some(peer_id_str.as_str())
-            && self.streaming_target_addr != Some(address)
+            && self.streaming_target_addr != Some(effective_addr)
         {
             let _ = self.start_mic_stream(&peer_id_str);
         }
-        self.last_error = None;
         Ok(())
     }
 
@@ -307,6 +317,7 @@ impl IosAudioEngine {
     pub fn revoke_pairing(&mut self, device_id: &str) -> Result<(), String> {
         let id = DeviceId::new(device_id).map_err(|err| format!("无效的设备 ID：{err}"))?;
         if let Some(removed) = self.pairing_state.revoke_pairing(&id) {
+            self.remote_video_control.receiver_states.remove(device_id);
             if self.streaming_target_device_id.as_deref() == Some(id.as_str()) {
                 self.stop_mic_stream();
             }

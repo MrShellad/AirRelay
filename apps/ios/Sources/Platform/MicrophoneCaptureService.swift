@@ -10,11 +10,13 @@ enum MicrophoneCaptureError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .componentNotFound:
-            return "未找到 iOS RemoteIO 音频采集单元"
+            return NSLocalizedString("未找到 iOS RemoteIO 音频采集单元", comment: "")
         case .audioSessionFailed(let detail):
-            return "配置 iOS 音频会话失败：\(detail)"
+            return String.localizedStringWithFormat(NSLocalizedString("配置 iOS 音频会话失败：%@", comment: ""), detail)
         case .audioUnitFailed(let stage, let status):
-            return "初始化 RemoteIO 麦克风失败（\(stage), OSStatus \(status)）"
+            return String.localizedStringWithFormat(
+                NSLocalizedString("初始化 RemoteIO 麦克风失败（%@, OSStatus %d）", comment: ""), stage, status
+            )
         }
     }
 }

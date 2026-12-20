@@ -83,28 +83,6 @@ fun DevicesTabScreen(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        state.snapshot?.lastPairingOutcome?.takeIf { it.isNotBlank() }?.let { outcome ->
-            SurfaceCard(contentPadding = 12.dp) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    PhosphorIcon(
-                        icon = AirRelayIcon.ShieldCheck,
-                        contentDescription = null,
-                        size = 16.dp,
-                        tint = AirRelayTokens.AccentCyan
-                    )
-                    Text(
-                        text = outcome,
-                        color = AirRelayTokens.TextPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-        }
-
         if (isLargeScreen) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -237,56 +215,31 @@ private fun PairedServicesSection(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             IconBadgeBox(
                                 icon = AirRelayIcon.forDeviceIconKind(state.iconKindFor(device)),
                                 tint = if (isEnabled) AirRelayTokens.ActionPrimary else AirRelayTokens.TextSecondary,
                                 background = if (isEnabled) AirRelayTokens.ActionPrimary.copy(alpha = 0.14f) else AirRelayTokens.SurfaceElevated,
-                                boxSize = 48.dp,
-                                iconSize = 22.dp,
-                                cornerRadius = 12.dp
+                                boxSize = 40.dp,
+                                iconSize = 20.dp,
+                                cornerRadius = 10.dp
                             )
 
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    StatusDot(
-                                        color = if (device.online) AirRelayTokens.StatusGreen else AirRelayTokens.TextMuted,
-                                        size = 7.dp
-                                    )
-                                    Text(
-                                        text = title,
-                                        color = AirRelayTokens.TextPrimary,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(
-                                        text = device.resolvedKind.label,
-                                        color = AirRelayTokens.TextSecondary,
-                                        fontSize = 11.sp
-                                    )
-                                    if (versionLabel != null) {
-                                        Text(
-                                            text = if (versionLabel.startsWith("v", true)) versionLabel else "v$versionLabel",
-                                            color = if (!device.compatible) AirRelayTokens.StatusRed else AirRelayTokens.TextSecondary,
-                                            fontSize = 11.sp,
-                                            fontFamily = FontFamily.Monospace
-                                        )
-                                    }
-                                }
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                StatusDot(
+                                    color = if (device.online) AirRelayTokens.StatusGreen else AirRelayTokens.TextMuted,
+                                    size = 7.dp
+                                )
                                 Text(
-                                    text = "${device.address} · ${device.transportBadge}",
-                                    color = AirRelayTokens.TextSecondary,
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
+                                    text = title,
+                                    color = AirRelayTokens.TextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -301,6 +254,36 @@ private fun PairedServicesSection(
                                     uncheckedThumbColor = AirRelayTokens.TextSecondary,
                                     uncheckedTrackColor = AirRelayTokens.SurfaceElevated
                                 )
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = device.resolvedKind.label,
+                                    color = AirRelayTokens.TextSecondary,
+                                    fontSize = 11.sp
+                                )
+                                if (versionLabel != null) {
+                                    Text(
+                                        text = if (versionLabel.startsWith("v", true)) versionLabel else "v$versionLabel",
+                                        color = if (!device.compatible) AirRelayTokens.StatusRed else AirRelayTokens.TextSecondary,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "${device.address} · ${device.transportBadge}",
+                                color = AirRelayTokens.TextSecondary,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
@@ -506,19 +489,13 @@ private fun PairingToolsSection(
                     iconSize = 18.dp,
                     cornerRadius = 10.dp
                 )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "扫码配对",
-                        color = AirRelayTokens.TextPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "扫描电脑端 AirRelay 二维码快速发起 6 位验证",
-                        color = AirRelayTokens.TextSecondary,
-                        fontSize = 11.sp
-                    )
-                }
+                Text(
+                    text = "扫码配对",
+                    color = AirRelayTokens.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
                 StatusBadgePill(
                     text = "扫一扫",
                     foreground = AirRelayTokens.AccentCyan,

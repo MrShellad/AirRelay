@@ -6,6 +6,7 @@
 
 pub mod button;
 pub mod button_group;
+pub mod direction;
 pub mod input;
 pub mod input_group;
 pub mod overlay;

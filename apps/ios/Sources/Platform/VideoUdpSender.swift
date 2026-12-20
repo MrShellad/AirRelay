@@ -50,6 +50,9 @@ final class VideoUdpSender {
     )
     private let statsLock = NSLock()
     private let pendingFrameSlots = DispatchSemaphore(value: 3)
+    // Bounds the loopback-to-LAN relay before dispatch and until Network.framework has
+    // processed each datagram. Screen keyframes use the same ceiling as other fragments.
+    private let relayDatagramSlots = DispatchSemaphore(value: 256)
 
     private var connection: NWConnection?
     private var tcpConnection: NWConnection?
@@ -267,15 +270,18 @@ final class VideoUdpSender {
         flags: UInt8,
         chunkPayload: Data
     ) {
+        let slots = relayDatagramSlots
+        guard slots.wait(timeout: .now()) == .success else {
+            if chunkIndex == 0 {
+                statsLock.lock()
+                totalDroppedFrames &+= 1
+                statsLock.unlock()
+            }
+            return
+        }
         sendQueue.async { [weak self] in
-            guard let self, self.isRunning, let conn = self.connection else { return }
-            let isKeyframe = (flags & 0x01) != 0
-            if !isKeyframe && self.inFlightDatagrams >= Self.maxInFlightDatagrams {
-                if chunkIndex == 0 {
-                    self.statsLock.lock()
-                    self.totalDroppedFrames &+= 1
-                    self.statsLock.unlock()
-                }
+            guard let self, self.isRunning, let conn = self.connection else {
+                slots.signal()
                 return
             }
 
@@ -289,10 +295,8 @@ final class VideoUdpSender {
                 flags: flags | (1 << 1),
                 chunkPayload: chunkPayload
             )
-            self.inFlightDatagrams += 1
-            conn.send(content: packet, completion: .contentProcessed { [weak self] _ in
-                guard let self else { return }
-                self.inFlightDatagrams = max(0, self.inFlightDatagrams - 1)
+            conn.send(content: packet, completion: .contentProcessed { _ in
+                slots.signal()
             })
 
             self.recordRelayedChunk(

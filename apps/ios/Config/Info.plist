@@ -6,6 +6,13 @@
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
 	<string>AirRelay</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>zh-Hans</string>
+		<string>zh-Hant</string>
+		<string>en</string>
+		<string>ar</string>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -24,6 +31,8 @@
 	<array>
 		<string>_airrelay._udp</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>AirRelay 需要访问相机，以将本机摄像头画面低延迟 H.264 串流至已配对的设备。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>AirRelay 需要访问本地网络，用于在局域网内发现、配对并向电脑传输实时音频。</string>
 	<key>NSMicrophoneUsageDescription</key>

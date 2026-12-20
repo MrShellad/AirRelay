@@ -29,6 +29,7 @@ private enum DevicesActiveSheet: Identifiable {
 struct DevicesTabView: View {
     @ObservedObject var coordinator: AirRelayCoordinator
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.layoutDirection) private var layoutDirection
     @State private var showManualForm = false
     @State private var activeSheet: DevicesActiveSheet?
     @State private var manualHost = ""
@@ -247,6 +248,7 @@ struct DevicesTabView: View {
                                             .lineLimit(1)
 
                                             Text("\(device.address) · \(device.transportBadge)")
+                                                .environment(\.layoutDirection, .leftToRight)
                                                 .font(.caption2.monospacedDigit())
                                                 .foregroundStyle(.secondary)
                                                 .lineLimit(1)
@@ -367,6 +369,7 @@ struct DevicesTabView: View {
                                     .lineLimit(1)
 
                                     Text("\(peer.address) · \(peer.transportBadge)")
+                                        .environment(\.layoutDirection, .leftToRight)
                                         .font(.caption2.monospacedDigit())
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
@@ -429,7 +432,7 @@ struct DevicesTabView: View {
 
                             Spacer()
 
-                            Image(systemName: "chevron.right")
+                            Image(systemName: "chevron.forward")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.tertiary)
                         }
@@ -481,7 +484,8 @@ struct DevicesTabView: View {
                                 .keyboardType(.decimalPad)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled(true)
-                                .multilineTextAlignment(.trailing)
+                                .multilineTextAlignment(layoutDirection == .rightToLeft ? .leading : .trailing)
+                                .environment(\.layoutDirection, .leftToRight)
                                 .font(.subheadline.monospacedDigit())
                         }
                         .font(.subheadline)
@@ -493,7 +497,8 @@ struct DevicesTabView: View {
                         LabeledContent("端口") {
                             TextField("8899", text: $manualPort)
                                 .keyboardType(.numberPad)
-                                .multilineTextAlignment(.trailing)
+                                .multilineTextAlignment(layoutDirection == .rightToLeft ? .leading : .trailing)
+                                .environment(\.layoutDirection, .leftToRight)
                                 .font(.subheadline.monospacedDigit())
                         }
                         .font(.subheadline)
@@ -503,8 +508,8 @@ struct DevicesTabView: View {
                         HIGCardDivider().padding(.leading, 16)
 
                         Button {
-                            let host = manualHost.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let port = manualPort.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let host = Self.normalizedNetworkInput(manualHost)
+                            let port = Self.normalizedNetworkInput(manualPort)
                             let targetAddress = host.contains(":") || port.isEmpty ? host : "\(host):\(port)"
                             coordinator.beginManualPairing(address: targetAddress)
                         } label: {
@@ -523,12 +528,22 @@ struct DevicesTabView: View {
             }
         }
     }
+    private static func normalizedNetworkInput(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "٫", with: ".")
+            .map { character in
+                if let digit = character.wholeNumberValue, (0...9).contains(digit) {
+                    return String(digit)
+                }
+                return String(character)
+            }
+            .joined()
+    }
 }
 
-/// Elastic left/right swipe action row for paired remote devices inside a ScrollView:
-/// - Leading swipe (swipe right): Full-height 1:1 square Rename background (sharp rectangle,
-///   no rounded button corners) with rubber-band overscroll & spring rebound.
-/// - Trailing swipe (swipe left): Proportional threshold swipe-to-delete (red full-bleed
+/// Elastic swipe action row for paired remote devices inside a ScrollView:
+/// - Drag toward the trailing edge to expose Rename on the leading edge.
+/// - Drag toward the leading edge to reach the threshold for removal (red full-bleed
 ///   background) that triggers a brief undoable countdown instead of exposing two actions.
 private struct PairedDeviceSwipeRow<Content: View>: View {
     let deviceId: String
@@ -538,18 +553,24 @@ private struct PairedDeviceSwipeRow<Content: View>: View {
     let onDelete: () -> Void
     @ViewBuilder let content: () -> Content
 
+    @Environment(\.layoutDirection) private var layoutDirection
     @State private var rowSize: CGSize = CGSize(width: 340, height: 96)
     @State private var offset: CGFloat = 0
     @State private var dragStartOffset: CGFloat?
     @State private var isHorizontalDrag = false
     @State private var crossedDeleteThreshold = false
 
+    // Gesture coordinates are physical. Keep the state in leading/trailing coordinates.
+    private var horizontalDirection: CGFloat {
+        layoutDirection == .rightToLeft ? -1 : 1
+    }
+
     /// Exact 1:1 square width matching the row's measured height.
     private var renameSquareWidth: CGFloat {
         max(72, rowSize.height)
     }
 
-    /// Proportional left-swipe distance required to trigger undoable deletion (~42% of row width).
+    /// Proportional drag distance required to trigger undoable deletion.
     private var deleteThreshold: CGFloat {
         max(renameSquareWidth * 1.15, rowSize.width * 0.42)
     }
@@ -560,7 +581,7 @@ private struct PairedDeviceSwipeRow<Content: View>: View {
         let deleteFillWidth = max(0, -offset)
 
         ZStack {
-            // Leading backdrop (swipe right): Full-height 1:1 square Rename background (no corner radius).
+            // Leading backdrop: full-height Rename action.
             if offset > 0.5 {
                 HStack(spacing: 0) {
                     Button {
@@ -587,9 +608,10 @@ private struct PairedDeviceSwipeRow<Content: View>: View {
 
                     Spacer(minLength: 0)
                 }
+                .environment(\.layoutDirection, layoutDirection)
             }
 
-            // Trailing backdrop (swipe left): Full-bleed proportional swipe-to-delete background.
+            // Trailing backdrop: proportional swipe-to-delete background.
             if offset < -0.5 {
                 HStack(spacing: 0) {
                     Spacer(minLength: 0)
@@ -600,7 +622,7 @@ private struct PairedDeviceSwipeRow<Content: View>: View {
                             Image(systemName: deleteArmed ? "trash.fill" : "trash")
                                 .font(.system(size: deleteArmed ? 19 : 16, weight: .semibold))
                                 .scaleEffect(deleteArmed ? 1.12 : 1.0)
-                            Text(deleteArmed ? "松开删除" : "左滑删除")
+                            Text(localizedUIString(deleteArmed ? "松开删除" : "滑动删除"))
                                 .font(.caption2.weight(.semibold))
                                 .lineLimit(1)
                         }
@@ -612,9 +634,11 @@ private struct PairedDeviceSwipeRow<Content: View>: View {
                     .frame(maxHeight: .infinity)
                     .animation(.easeOut(duration: 0.14), value: deleteArmed)
                 }
+                .environment(\.layoutDirection, layoutDirection)
             }
 
             content()
+                .environment(\.layoutDirection, layoutDirection)
                 .background(
                     GeometryReader { proxy in
                         Color.clear
@@ -632,12 +656,12 @@ private struct PairedDeviceSwipeRow<Content: View>: View {
                         close()
                     }
                 }
-                .offset(x: offset)
+                .offset(x: offset * horizontalDirection)
                 .zIndex(1)
                 .simultaneousGesture(
-                    DragGesture(minimumDistance: 14, coordinateSpace: .local)
+                    DragGesture(minimumDistance: 14, coordinateSpace: .global)
                         .onChanged { value in
-                            let dx = value.translation.width
+                            let dx = value.translation.width * horizontalDirection
                             let dy = value.translation.height
                             if dragStartOffset == nil {
                                 // Only claim the gesture when clearly horizontal so vertical ScrollView stays smooth.
@@ -657,7 +681,7 @@ private struct PairedDeviceSwipeRow<Content: View>: View {
                                 }
                                 crossedDeleteThreshold = false
                             } else {
-                                // Smooth left drag up to the delete threshold, then gentle resistance.
+                                // Track toward the leading edge up to the delete threshold.
                                 let absRaw = -raw
                                 let maxDrag = max(deleteThreshold + 64, rowSize.width * 0.72)
                                 if absRaw <= deleteThreshold {
@@ -680,7 +704,7 @@ private struct PairedDeviceSwipeRow<Content: View>: View {
                                 crossedDeleteThreshold = false
                             }
                             guard isHorizontalDrag else { return }
-                            let predicted = offset + value.predictedEndTranslation.width * 0.18
+                            let predicted = offset + value.predictedEndTranslation.width * horizontalDirection * 0.18
                             if (-offset) >= deleteThreshold || (-predicted) >= deleteThreshold * 1.08 {
                                 withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
                                     offset = 0
@@ -705,6 +729,7 @@ private struct PairedDeviceSwipeRow<Content: View>: View {
                         }
                 )
         }
+        .environment(\.layoutDirection, .leftToRight)
         .clipped()
         .onChange(of: openSwipeDeviceId) { currentOpen in
             if currentOpen != deviceId && abs(offset) > 0.5 {

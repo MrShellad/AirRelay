@@ -11,6 +11,7 @@ use crate::{
     DesktopView,
     components::{
         button::{Button, ButtonSize, ButtonVariant},
+        direction::Directional,
         popover::{Popover, PopoverPlacement},
         tooltip::{Tooltip, TooltipTone},
     },
@@ -51,6 +52,7 @@ impl DesktopView {
             .h_full()
             .flex_shrink_0()
             .flex()
+            .reading_order(lang)
             .items_center()
             .gap_2()
             .window_control_area(WindowControlArea::Drag)
@@ -67,10 +69,11 @@ impl DesktopView {
             .id("top-toolbar")
             .relative()
             .h(px(layout::TOOLBAR_HEIGHT))
-            .pl_3()
-            .pr_2()
+            .when(lang.is_rtl(), |bar| bar.pr_3().pl_2())
+            .when(!lang.is_rtl(), |bar| bar.pl_3().pr_2())
             .bg(theme.chrome)
             .flex()
+            .reading_order(lang)
             .items_center()
             .gap_2()
             // Left: Brand signature (sidebar collapse/expand lives at bottom of left sidebar / rail)
@@ -106,6 +109,7 @@ impl DesktopView {
                             .rounded(px(radius::FULL))
                             .bg(bg)
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .gap(px(5.0))
                             .child(
@@ -138,6 +142,7 @@ impl DesktopView {
                 div()
                     .flex_shrink_0()
                     .flex()
+                    .reading_order(lang)
                     .items_center()
                     .gap_1p5()
                     .child(
@@ -302,9 +307,11 @@ impl DesktopView {
                     )
                     .child(
                         div()
-                            .ml_2()
+                            .when(lang.is_rtl(), |controls| controls.mr_2())
+                            .when(!lang.is_rtl(), |controls| controls.ml_2())
                             .flex_shrink_0()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .gap_1()
                             .child(window_control_button(

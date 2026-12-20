@@ -3,16 +3,24 @@ import Foundation
 import SwiftUI
 import UIKit
 
+enum CameraRunMode {
+    case off
+    case preview
+    case streaming
+}
+
 // Video capture, encoding, and sender lifecycle owned by the application coordinator.
 extension AirRelayCoordinator {
     // MARK: - Video Capture & Broadcast Orchestration
+    static var cameraPreviewResolution: VideoResolutionPreset { .p720 }
+    static var cameraPreviewFps: VideoFpsPreset { .fps30 }
 
     func setVideoTabVisible(_ visible: Bool) {
         isVideoTabVisible = visible
         if visible && videoSourceMode == .camera {
             startCameraPreviewIfPermitted()
-        } else if !visible && !(isVideoStreaming && videoSourceMode == .camera) {
-            cameraCapture.stopPreview()
+        } else {
+            reconcileCameraCapture()
         }
     }
 
@@ -52,7 +60,7 @@ extension AirRelayCoordinator {
             if mode == .camera {
                 startCameraPreviewIfPermitted()
             } else {
-                cameraCapture.stopPreview()
+                reconcileCameraCapture()
             }
         }
         appendLog("视频采集源已切换为：\(mode.title)")
@@ -125,18 +133,48 @@ extension AirRelayCoordinator {
 
     func requestVideoKeyframe() {
         triggerHaptic(.light)
-        videoEncoder.forceKeyFrame()
+        forceVideoKeyframe()
+    }
+
+    var isVideoTargetSubscribed: Bool {
+        guard let target = videoTargetDeviceId else { return false }
+        return snapshot?.remoteVideoControl?.receiverStates?[target]?.subscribed ?? true
+    }
+
+    func forceVideoKeyframe() {
+        guard isVideoStreaming, isVideoTargetSubscribed else { return }
+        if videoSourceMode == .camera {
+            videoEncoder.forceKeyFrame()
+        } else {
+            broadcastBridge.requestVideoKeyframe()
+        }
+    }
+
+    func reconcileCameraCapture() {
+        let nextMode: CameraRunMode
+        if isInBackground || videoSourceMode != .camera || cameraPermission != .granted {
+            nextMode = .off
+        } else if isVideoStreaming && isVideoTargetSubscribed {
+            nextMode = .streaming
+        } else {
+            nextMode = isVideoTabVisible ? .preview : .off
+        }
+        guard cameraRunMode != nextMode else { return }
+        cameraRunMode = nextMode
+        if nextMode != .streaming {
+            videoEncoder.stop()
+        }
+        if nextMode == .off {
+            cameraCapture.stopPreview()
+        } else {
+            applyCameraAndEncoderConfig()
+        }
     }
 
     func applyCameraAndEncoderConfig() {
-        cameraCapture.updateConfiguration(
-            lensId: selectedCameraLensId,
-            resolution: videoResolution,
-            fps: videoFps,
-            mirrored: cameraMirrored,
-            torchEnabled: torchEnabled
-        )
-        if isVideoStreaming && videoSourceMode == .camera {
+        guard cameraRunMode != .off else { return }
+        let streaming = cameraRunMode == .streaming
+        if streaming {
             let dims = videoResolution.dimensions
             videoEncoder.configure(
                 width: dims.width,
@@ -146,20 +184,21 @@ extension AirRelayCoordinator {
                 isScreenBroadcast: false
             )
         }
+        cameraCapture.startPreview(
+            lensId: selectedCameraLensId,
+            resolution: streaming ? videoResolution : Self.cameraPreviewResolution,
+            fps: streaming ? videoFps : Self.cameraPreviewFps,
+            mirrored: cameraMirrored,
+            torchEnabled: torchEnabled
+        )
+        cameraCapture.setStreamingFrames(streaming)
     }
 
     private func startCameraPreviewIfPermitted() {
         Task {
             let granted = await ensureCameraPermission()
             guard granted else { return }
-            guard isVideoTabVisible || (isVideoStreaming && videoSourceMode == .camera) else { return }
-            cameraCapture.startPreview(
-                lensId: selectedCameraLensId,
-                resolution: videoResolution,
-                fps: videoFps,
-                mirrored: cameraMirrored,
-                torchEnabled: torchEnabled
-            )
+            reconcileCameraCapture()
         }
     }
 
@@ -177,6 +216,9 @@ extension AirRelayCoordinator {
             return
         }
         let localId = snapshot?.localDeviceId ?? "ios-unknown"
+        videoTargetDeviceId = deviceId
+        videoStartGeneration &+= 1
+        let generation = videoStartGeneration
 
         switch videoSourceMode {
         case .camera:
@@ -185,7 +227,8 @@ extension AirRelayCoordinator {
             }
             Task {
                 let granted = await ensureCameraPermission()
-                guard isSessionActive && !isPausedByInterruption && videoEnabled && videoSourceMode == .camera else {
+                guard generation == videoStartGeneration,
+                      isSessionActive && !isPausedByInterruption && videoEnabled && videoSourceMode == .camera else {
                     return
                 }
                 guard granted else {
@@ -193,40 +236,22 @@ extension AirRelayCoordinator {
                     appendLog("相机权限未授权，无法开始摄像头串流", isWarning: true)
                     return
                 }
-                let dims = videoResolution.dimensions
-                videoEncoder.configure(
-                    width: dims.width,
-                    height: dims.height,
-                    fps: videoFps.rawValue,
-                    bitrateBps: videoBitrate.rawValue,
-                    isScreenBroadcast: false
-                )
                 videoSender.start(
                     targetHost: host,
                     servicePort: servicePort,
                     localDeviceId: localId,
                     sourceLabel: "摄像头 · \(selectedCameraLens?.shortName ?? "主摄")"
                 )
-                cameraCapture.startPreview(
-                    lensId: selectedCameraLensId,
-                    resolution: videoResolution,
-                    fps: videoFps,
-                    mirrored: cameraMirrored,
-                    torchEnabled: torchEnabled
-                )
-                cameraCapture.setStreamingFrames(true)
                 isVideoStreaming = true
+                reconcileCameraCapture()
+                forceVideoKeyframe()
                 syncOutboundAudioTransportIfNeeded(targetId: deviceId)
                 let vPort = VideoUdpSender.videoPort(forServicePort: servicePort)
                 appendLog("摄像头 H.264 串流已启动 → \(host):\(vPort) (\(videoResolution.label) \(videoFps.label))")
             }
 
         case .screenBroadcast:
-            cameraCapture.setStreamingFrames(false)
-            if !isVideoTabVisible {
-                cameraCapture.stopPreview()
-            }
-            videoEncoder.stop()
+            reconcileCameraCapture()
             videoSender.start(
                 targetHost: host,
                 servicePort: servicePort,
@@ -237,9 +262,7 @@ extension AirRelayCoordinator {
             isVideoStreaming = true
             syncOutboundAudioTransportIfNeeded(targetId: deviceId)
             syncBroadcastAudioForwardingFlag()
-            if let bridge, !audioPlayback.isRunning {
-                syncPlaybackEngineAsync(wantEnabled: true, bridge: bridge)
-            }
+            forceVideoKeyframe()
             if !isBroadcastReceiving {
                 triggerSystemBroadcastSheet()
             }
@@ -254,23 +277,20 @@ extension AirRelayCoordinator {
             && micEnabled
             && audioCaptureMode.usesSystemAudio
         let shouldStopBroadcast = !keepBroadcastForSystemAudio && (isVideoStreaming || isBroadcastReceiving)
+        videoStartGeneration &+= 1
+        videoTargetDeviceId = nil
         isVideoStreaming = false
-        cameraCapture.setStreamingFrames(false)
-        videoEncoder.stop()
+        reconcileCameraCapture()
         videoSender.stop()
         if shouldStopBroadcast {
             broadcastBridge.setCaptureModes(
                 forwardVideo: false,
-                forwardSystemAudio: false,
-                audioOnlyExtension: false
+                forwardSystemAudio: false
             )
             broadcastBridge.stop(stopRemoteBroadcast: true)
             isBroadcastReceiving = false
         } else {
             syncBroadcastAudioForwardingFlag()
-        }
-        if !isVideoTabVisible {
-            cameraCapture.stopPreview()
         }
         syncOutboundAudioTransportIfNeeded(targetId: selectedTargetDevice?.deviceId)
         if let bridge, !needsAudioOutputUnitRunning && audioPlayback.isRunning {

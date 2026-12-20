@@ -7,6 +7,7 @@ use crate::{
     components::{
         button::{Button, ButtonSize, ButtonVariant},
         button_group::{ButtonGroup, ButtonGroupItem},
+        direction::Directional,
         select::{Select, SelectOption},
         switch::Switch,
     },
@@ -49,6 +50,8 @@ impl DesktopView {
             .child(
                 div().w_full().flex_shrink_0().px_4().pt_4().pb_1p5().child(
                     ButtonGroup::new("inspector-top-tabs", lang.text(Message::InspectorTabs))
+                        .language(self.ui.language)
+                        .animated_selection()
                         .item(
                             ButtonGroupItem::new(
                                 "inspector-tab-settings",
@@ -138,7 +141,9 @@ impl DesktopView {
                     "inspector-context-tabs",
                     lang.text(Message::InspectorContext),
                 )
+                .language(self.ui.language)
                 .surface_active_style()
+                .animated_selection()
                 .item(
                     ButtonGroupItem::new("ctx-tab-track", lang.text(Message::CurrentTrack))
                         .active(!show_video)
@@ -290,7 +295,9 @@ impl DesktopView {
                     1 => selected_vmics[0].to_string(),
                     n => match lang {
                         crate::localization::Language::SimplifiedChinese => format!("已选 {n} 个虚拟麦克风"),
+                        crate::localization::Language::TraditionalChinese => format!("已選擇 {n} 個虛擬麥克風"),
                         crate::localization::Language::English => format!("{n} virtual microphones selected"),
+                        crate::localization::Language::Arabic => format!("الميكروفونات الافتراضية المحدّدة: {n}"),
                     },
                 };
                 let mut vmic_options: Vec<SelectOption> = Vec::new();
@@ -333,7 +340,9 @@ impl DesktopView {
                     1 => selected_spks[0].to_string(),
                     n => match lang {
                         crate::localization::Language::SimplifiedChinese => format!("已选 {n} 台扬声器 / 耳机"),
+                        crate::localization::Language::TraditionalChinese => format!("已選擇 {n} 部揚聲器／耳機"),
                         crate::localization::Language::English => format!("{n} speakers / headphones selected"),
+                        crate::localization::Language::Arabic => format!("مكبّرات الصوت وسماعات الرأس المحدّدة: {n}"),
                     },
                 };
                 let mut spk_options: Vec<SelectOption> = Vec::new();
@@ -383,11 +392,15 @@ impl DesktopView {
                     0 => lang.text(Message::NoRemoteStream).to_string(),
                     1 => match lang {
                         crate::localization::Language::SimplifiedChinese => format!("推流中 · {}", active_peer_names[0]),
+                        crate::localization::Language::TraditionalChinese => format!("串流中 · {}", active_peer_names[0]),
                         crate::localization::Language::English => format!("Streaming · {}", active_peer_names[0]),
+                        crate::localization::Language::Arabic => format!("البث جارٍ · {}", active_peer_names[0]),
                     },
                     n => match lang {
                         crate::localization::Language::SimplifiedChinese => format!("已同时推流至 {n} 台设备"),
+                        crate::localization::Language::TraditionalChinese => format!("已同時串流至 {n} 部裝置"),
                         crate::localization::Language::English => format!("Streaming to {n} devices"),
+                        crate::localization::Language::Arabic => format!("الأجهزة التي تتلقى البث: {n}"),
                     },
                 };
                 let mut peer_options: Vec<SelectOption> = Vec::new();
@@ -440,6 +453,7 @@ impl DesktopView {
                         div()
                             .w_full()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .justify_between()
                             .gap_2()
@@ -460,6 +474,7 @@ impl DesktopView {
                     )
                     .child(
                         Select::new("select-output-virtual-mic", vmic_trigger)
+                            .language(self.ui.language)
                             .label(lang.text(Message::VirtualMicMulti))
                             .open(vmic_open && !vmic_options.is_empty())
                             .on_toggle(cx.listener(|this, _, _, cx| {
@@ -471,6 +486,7 @@ impl DesktopView {
                     )
                     .child(
                         Select::new("select-output-local-speakers", spk_trigger)
+                            .language(self.ui.language)
                             .label(lang.text(Message::LocalSpeakersMulti))
                             .open(spk_open && !spk_options.is_empty())
                             .on_toggle(cx.listener(|this, _, _, cx| {
@@ -482,6 +498,7 @@ impl DesktopView {
                     )
                     .child(
                         Select::new("select-output-paired-devices", peer_trigger)
+                            .language(self.ui.language)
                             .label(lang.text(Message::PairedDevicesMulti))
                             .open(peer_open && !peer_options.is_empty())
                             .on_toggle(cx.listener(|this, _, _, cx| {
@@ -512,6 +529,7 @@ impl DesktopView {
                             .rounded(px(radius::XL))
                             .bg(theme.surface_raised)
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .justify_between()
                             .child(
@@ -539,6 +557,7 @@ impl DesktopView {
                             .rounded(px(radius::XL))
                             .bg(theme.surface_raised)
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .justify_between()
                             .gap_2()
@@ -589,6 +608,7 @@ impl DesktopView {
                             .rounded(px(radius::XL))
                             .bg(theme.surface_raised)
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .justify_between()
                             .gap_2()
@@ -653,6 +673,7 @@ impl DesktopView {
                             "select-master-sync",
                             format!("{} ms", self.ui.master_bus.sync_offset_ms),
                         )
+                        .language(self.ui.language)
                         .label(lang.text(Message::SyncOffset))
                         .open(sync_open)
                         .on_toggle(cx.listener(|this, _, _, cx| {
@@ -750,6 +771,7 @@ impl DesktopView {
                         div()
                             .w_full()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .justify_between()
                             .gap_2()
@@ -758,6 +780,7 @@ impl DesktopView {
                                     .min_w_0()
                                     .flex_1()
                                     .flex()
+                                    .reading_order(lang)
                                     .items_center()
                                     .gap_2p5()
                                     .child(
@@ -767,6 +790,7 @@ impl DesktopView {
                                             .rounded(px(radius::LG))
                                             .bg(theme.cyan_tint_bg)
                                             .flex()
+                                            .reading_order(lang)
                                             .items_center()
                                             .justify_center()
                                             .child(icons::render(
@@ -789,6 +813,7 @@ impl DesktopView {
                                             .child(
                                                 div()
                                                     .flex()
+                                                    .reading_order(lang)
                                                     .items_center()
                                                     .gap_1p5()
                                                     .child(
@@ -961,6 +986,7 @@ impl DesktopView {
                                                 .text_color(theme.text_on_accent)
                                         })
                                         .flex()
+                                        .reading_order(lang)
                                         .items_center()
                                         .gap(px(5.0))
                                         .cursor_pointer()
@@ -1144,6 +1170,7 @@ impl DesktopView {
                     ))
                     .child(
                         Select::new(output_select_id, trigger_label)
+                            .language(self.ui.language)
                             .label(lang.text(Message::RemoteOutputDevice))
                             .open(output_open && remote_allowed)
                             .on_toggle(cx.listener(move |this, _, _, cx| {
@@ -1159,6 +1186,7 @@ impl DesktopView {
                             .rounded(px(radius::LG))
                             .bg(theme.surface_base)
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .justify_between()
                             .gap_2()
@@ -1274,6 +1302,7 @@ impl DesktopView {
                         ))
                         .child(
                             Select::new(input_select_id, input_trigger)
+                                .language(self.ui.language)
                                 .label(lang.text(Message::MicInputDevice))
                                 .open(input_open)
                                 .on_toggle(cx.listener(move |this, _, _, cx| {
@@ -1315,6 +1344,7 @@ impl DesktopView {
                         .child(
                             div()
                                 .flex()
+                                .reading_order(lang)
                                 .items_center()
                                 .justify_between()
                                 .child(
@@ -1341,6 +1371,7 @@ impl DesktopView {
                                 "remote-stream-bitrate-group",
                                 lang.text(Message::RemoteBitrateControl),
                             )
+                            .language(self.ui.language)
                             .items(AUDIO_BITRATE_OPTIONS_KBPS.into_iter().map(
                                 |(kbps, label, _)| {
                                     let target_addr_s = dev_addr_str.clone();
@@ -1380,6 +1411,7 @@ impl DesktopView {
                                     theme.surface_base
                                 })
                                 .flex()
+                                .reading_order(lang)
                                 .items_center()
                                 .justify_between()
                                 .gap_2()
@@ -1388,6 +1420,7 @@ impl DesktopView {
                                         .min_w_0()
                                         .flex_1()
                                         .flex()
+                                        .reading_order(lang)
                                         .items_center()
                                         .gap_2()
                                         .child(icons::render(
@@ -1457,6 +1490,7 @@ impl DesktopView {
                     .child(
                         div()
                             .flex()
+                            .reading_order(lang)
                             .items_center()
                             .justify_between()
                             .child(section_header(
@@ -1485,6 +1519,7 @@ impl DesktopView {
                             "remote-denoise-group",
                             lang.text(Message::RemoteDenoiseGroup),
                         )
+                        .language(self.ui.language)
                         .items(DenoiseLevel::ALL.into_iter().map(|level| {
                             let denoise_addr_s = dev_addr_str.clone();
                             let denoise_dev_id = dev_id.clone();
@@ -1569,6 +1604,7 @@ impl DesktopView {
                                         .hover(move |style| style.bg(theme.surface_hover))
                                         .cursor_pointer()
                                         .flex()
+                                        .reading_order(lang)
                                         .items_center()
                                         .justify_between()
                                         .gap_2()
@@ -1587,6 +1623,7 @@ impl DesktopView {
                                                 .min_w_0()
                                                 .flex_1()
                                                 .flex()
+                                                .reading_order(lang)
                                                 .items_center()
                                                 .gap_2()
                                                 .child(icons::render(
@@ -1741,6 +1778,7 @@ impl DesktopView {
                             .child(
                                 div()
                                     .flex()
+                                    .reading_order(lang)
                                     .items_center()
                                     .justify_between()
                                     .child(
@@ -1766,6 +1804,7 @@ impl DesktopView {
                                     "track-denoise-group",
                                     lang.text(Message::DenoiseLevel),
                                 )
+                                .language(self.ui.language)
                                 .items(DenoiseLevel::ALL.into_iter().map(|level| {
                                     let id_clone = source_id.clone();
                                     let peer_id_clone = remote_peer_id.clone();
@@ -1818,6 +1857,7 @@ impl DesktopView {
                     "select-channel-mode",
                     lang.display_label(track.channel_mode.label()),
                 )
+                .language(self.ui.language)
                 .label(lang.text(Message::ChannelMapping))
                 .open(chan_open)
                 .on_toggle(cx.listener(|this, _, _, cx| {
@@ -1910,6 +1950,7 @@ impl DesktopView {
             .gap_3()
             .child(
                 Select::new("select-lens", lang.display_label(self.ui.lens_label()))
+                    .language(self.ui.language)
                     .label(lang.text(Message::PhoneLens))
                     .open(lens_open)
                     .on_toggle(cx.listener(|this, _, _, cx| {
@@ -1930,6 +1971,7 @@ impl DesktopView {
             )
             .child(
                 Select::new("select-resolution", self.ui.resolution_label())
+                    .language(self.ui.language)
                     .label(lang.text(Message::OutputResolution))
                     .open(res_open)
                     .on_toggle(cx.listener(|this, _, _, cx| {
@@ -1955,6 +1997,7 @@ impl DesktopView {
             )
             .child(
                 Select::new("select-fps", lang.display_label(self.ui.fps_label()))
+                    .language(self.ui.language)
                     .label(lang.text(Message::TargetFrameRate))
                     .open(fps_open)
                     .on_toggle(cx.listener(|this, _, _, cx| {
@@ -1980,6 +2023,7 @@ impl DesktopView {
             )
             .child(
                 Select::new("select-codec", lang.display_label(self.ui.codec_label()))
+                    .language(self.ui.language)
                     .label(lang.text(Message::CodecFormat))
                     .open(codec_open)
                     .on_toggle(cx.listener(|this, _, _, cx| {
@@ -2098,6 +2142,7 @@ impl DesktopView {
             .child(
                 div()
                     .flex()
+                    .reading_order(lang)
                     .items_center()
                     .justify_between()
                     .child(section_header(
@@ -2243,6 +2288,7 @@ impl DesktopView {
                     .rounded(px(radius::LG))
                     .bg(theme.input_bg)
                     .flex()
+                    .reading_order(lang)
                     .items_center()
                     .justify_between()
                     .gap_2()

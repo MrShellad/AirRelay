@@ -230,6 +230,16 @@ impl IosAudioEngine {
                     self.inbound_tally = tally;
                 }
                 RemoteControlPacket::SetVideoSubscription { active } => {
+                    let receiver = self
+                        .remote_video_control
+                        .receiver_states
+                        .entry(inbound.peer_device_id.as_str().to_owned())
+                        .or_default();
+                    receiver.subscribed = active;
+                    if active {
+                        receiver.keyframe_request_seq =
+                            receiver.keyframe_request_seq.wrapping_add(1);
+                    }
                     self.remote_video_control.subscription_seq =
                         self.remote_video_control.subscription_seq.wrapping_add(1);
                     self.remote_video_control.video_subscribed = active;
@@ -241,6 +251,12 @@ impl IosAudioEngine {
                     }
                 }
                 RemoteControlPacket::RequestKeyframe => {
+                    let receiver = self
+                        .remote_video_control
+                        .receiver_states
+                        .entry(inbound.peer_device_id.as_str().to_owned())
+                        .or_default();
+                    receiver.keyframe_request_seq = receiver.keyframe_request_seq.wrapping_add(1);
                     self.remote_video_control.keyframe_request_seq = self
                         .remote_video_control
                         .keyframe_request_seq

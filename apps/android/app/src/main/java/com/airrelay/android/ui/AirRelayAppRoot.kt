@@ -1,6 +1,11 @@
 package com.airrelay.android.ui
 
 import androidx.camera.core.ImageProxy
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -35,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.airrelay.android.app.AirRelayUiState
+import com.airrelay.android.app.ToastNotice
 import com.airrelay.android.core.AppAppearanceMode
 import com.airrelay.android.core.AppTab
 import com.airrelay.android.core.AudioBitratePreset
@@ -290,6 +297,58 @@ fun AirRelayAppRoot(
                 onDismiss = { onOpenDiagnostics(false) }
             )
         }
+
+        AnimatedVisibility(
+            visible = state.toastNotice != null,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(
+                    bottom = if (isLargeScreen) 28.dp else 92.dp,
+                    start = 20.dp,
+                    end = 20.dp
+                )
+        ) {
+            state.toastNotice?.let { notice ->
+                ToastOverlayPill(notice = notice)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToastOverlayPill(notice: ToastNotice) {
+    val icon = if (notice.isWarning) AirRelayIcon.Warning else AirRelayIcon.ShieldCheck
+    val tint = if (notice.isWarning) AirRelayTokens.StatusAmber else AirRelayTokens.StatusGreen
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = Modifier
+            .shadow(
+                elevation = 10.dp,
+                shape = shape,
+                ambientColor = Color.Black.copy(alpha = 0.28f),
+                spotColor = Color.Black.copy(alpha = 0.28f)
+            )
+            .clip(shape)
+            .background(AirRelayTokens.SurfaceElevated)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        PhosphorIcon(
+            icon = icon,
+            contentDescription = null,
+            size = 16.dp,
+            tint = tint
+        )
+        Text(
+            text = notice.message,
+            color = AirRelayTokens.TextPrimary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium
+        )
     }
 }
 

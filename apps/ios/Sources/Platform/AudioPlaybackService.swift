@@ -41,9 +41,11 @@ enum AudioPlaybackError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .componentNotFound:
-            return "未找到 iOS RemoteIO 音频输出单元"
+            return NSLocalizedString("未找到 iOS RemoteIO 音频输出单元", comment: "")
         case .audioUnitFailed(let stage, let status):
-            return "初始化 PC 音频播放失败（\(stage), OSStatus \(status)）"
+            return String.localizedStringWithFormat(
+                NSLocalizedString("初始化 PC 音频播放失败（%@, OSStatus %d）", comment: ""), stage, status
+            )
         }
     }
 }

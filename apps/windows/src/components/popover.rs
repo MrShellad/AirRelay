@@ -9,6 +9,7 @@ use gpui::{
 };
 
 use crate::{
+    components::direction::Directional,
     components::overlay::{POPOVER_PRIORITY, at_priority},
     icons::{self, Icon},
     localization::{Language, Message},
@@ -110,10 +111,10 @@ impl Popover {
             });
 
         panel = match self.placement {
-            PopoverPlacement::BottomStart => panel.top_full().left_0().mt_1(),
-            PopoverPlacement::BottomEnd => panel.top_full().right_0().mt_1(),
-            PopoverPlacement::TopStart => panel.bottom_full().left_0().mb_1(),
-            PopoverPlacement::TopEnd => panel.bottom_full().right_0().mb_1(),
+            PopoverPlacement::BottomStart => panel.top_full().inline_start(self.language).mt_1(),
+            PopoverPlacement::BottomEnd => panel.top_full().inline_end(self.language).mt_1(),
+            PopoverPlacement::TopStart => panel.bottom_full().inline_start(self.language).mb_1(),
+            PopoverPlacement::TopEnd => panel.bottom_full().inline_end(self.language).mb_1(),
         };
 
         if let Some(w) = self.width {
@@ -123,13 +124,19 @@ impl Popover {
         }
 
         if let Some(title) = self.title {
-            let mut header = div().flex().items_center().justify_between().gap_2().child(
-                div()
-                    .text_size(px(typography::XS))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.text_white)
-                    .child(title),
-            );
+            let mut header = div()
+                .flex()
+                .reading_order(self.language)
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(typography::XS))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text_white)
+                        .child(title),
+                );
             if let Some(on_close) = self.on_close {
                 header = header.child(
                     div()

@@ -30,6 +30,7 @@ struct PairingSheetView: View {
                 }
 
                 Text(pairing.codeGrouped)
+                    .environment(\.layoutDirection, .leftToRight)
                     .font(.system(size: 42, weight: .bold, design: .monospaced))
                     .tracking(4)
                     .padding(.vertical, 16)
@@ -51,7 +52,7 @@ struct PairingSheetView: View {
                     Button {
                         onConfirm()
                     } label: {
-                        Text(pairing.localConfirmed ? "已确认，等待电脑端确认..." : "数字一致，确认配对")
+                        Text(localizedUIString(pairing.localConfirmed ? "已确认，等待电脑端确认..." : "数字一致，确认配对"))
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)

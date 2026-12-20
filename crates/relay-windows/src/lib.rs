@@ -1,6 +1,7 @@
 //! Windows WASAPI loopback capture (system excluding self & per-application process tree),
 //! running application enumeration, and low-latency audio playback adapters.
 
+mod accessibility;
 pub mod autostart;
 pub mod capture;
 pub mod mf_video;
@@ -11,6 +12,7 @@ pub mod tray;
 pub mod virtual_cam;
 pub mod virtual_mic;
 
+pub use accessibility::prefers_reduced_motion;
 pub use autostart::{is_launch_at_startup_enabled, set_launch_at_startup};
 pub use capture::{CaptureDebugStats, WasapiLoopbackCapture, WindowsAudioError};
 pub use mf_video::{MfH264Decoder, list_video_decode_adapters};

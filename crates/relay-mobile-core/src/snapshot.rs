@@ -173,6 +173,22 @@ pub struct IosRemoteVideoControlView {
     pub video_subscribed: bool,
     /// Incremented on each PLI `RequestKeyframe` (or subscription resume) to force an IDR frame.
     pub keyframe_request_seq: u64,
+    pub receiver_states: HashMap<String, VideoReceiverState>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct VideoReceiverState {
+    pub subscribed: bool,
+    pub keyframe_request_seq: u64,
+}
+
+impl Default for VideoReceiverState {
+    fn default() -> Self {
+        Self {
+            subscribed: true,
+            keyframe_request_seq: 0,
+        }
+    }
 }
 
 impl Default for IosRemoteVideoControlView {
@@ -190,6 +206,7 @@ impl Default for IosRemoteVideoControlView {
             subscription_seq: 0,
             video_subscribed: true,
             keyframe_request_seq: 0,
+            receiver_states: HashMap::new(),
         }
     }
 }
