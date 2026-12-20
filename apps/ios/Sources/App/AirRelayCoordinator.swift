@@ -811,6 +811,7 @@ final class AirRelayCoordinator: ObservableObject {
     }
 
     private func applySnapshot(_ next: IosCoreSnapshot, tickStart: CFAbsoluteTime) {
+        guard let bridge else { return }
         let previousVideoControl = snapshot?.remoteVideoControl
         if snapshot != next {
             snapshot = next
