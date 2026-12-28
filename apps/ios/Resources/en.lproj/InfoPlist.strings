@@ -1,0 +1,3 @@
+"NSCameraUsageDescription" = "AirRelay uses the camera to stream live H.264 video to paired devices on your LAN.";
+"NSMicrophoneUsageDescription" = "AirRelay uses the microphone to stream your voice to paired devices on your LAN.";
+"NSLocalNetworkUsageDescription" = "AirRelay uses the local network to discover and pair devices and stream live audio and video.";

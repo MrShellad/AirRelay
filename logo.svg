@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    
+    <linearGradient id="relayGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2563EB" />
+      <stop offset="55%" stop-color="#06B6D4" />
+      <stop offset="100%" stop-color="#38BDF8" />
+    </linearGradient>
+
+    
+    <linearGradient id="voiceprintGrad" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#0284C7" />
+      <stop offset="30%" stop-color="#38BDF8" />
+      <stop offset="50%" stop-color="#E0F2FE" />
+      <stop offset="70%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#0284C7" />
+    </linearGradient>
+
+    
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="6" result="blur" />
+      <feComposite in="SourceGraphic" in2="blur" operator="over" />
+    </filter>
+  </defs>
+
+  <g filter="url(#glow)">
+    
+    <rect x="184" y="104" width="144" height="232" rx="72" fill="none" stroke="url(#relayGrad)" stroke-width="22" />
+
+    
+    <path d="M 136 284 A 120 120 0 0 0 376 284" fill="none" stroke="url(#relayGrad)" stroke-width="22" stroke-linecap="round" />
+
+    
+    <path d="M 64 220 
+             C 94 220, 110 220, 128 220 
+             C 144 220, 152 176, 168 176 
+             C 184 176, 192 264, 208 264 
+             C 220 264, 226 220, 236 220" fill="none" stroke="url(#voiceprintGrad)" stroke-width="15" stroke-linecap="round" stroke-linejoin="round" />
+
+    <path d="M 276 220 
+             C 286 220, 292 176, 304 176 
+             C 320 176, 328 264, 344 264 
+             C 360 264, 368 220, 384 220 
+             C 402 220, 418 220, 448 220" fill="none" stroke="url(#voiceprintGrad)" stroke-width="15" stroke-linecap="round" stroke-linejoin="round" />
+
+    
+    <circle cx="256" cy="220" r="34" fill="none" stroke="#0EA5E9" stroke-width="6" />
+    <circle cx="256" cy="220" r="15" fill="url(#relayGrad)" />
+  </g>
+
+  
+  <circle cx="448" cy="220" r="8" fill="#0284C7" />
+</svg>

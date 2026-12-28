@@ -1,0 +1,45 @@
+---
+import { Image } from 'astro:assets';
+import desktop from '../../../screenshot/PC.png';
+import tablet from '../../../screenshot/iPhone.PNG';
+
+const particles = [
+  [6, 16, 2], [13, 58, 3], [23, 8, 2], [30, 82, 2],
+  [41, 3, 3], [45, 18, 2], [51, 92, 2], [57, 12, 2],
+  [66, 6, 4], [69, 87, 3], [76, 12, 2], [83, 5, 2],
+  [88, 95, 2], [92, 15, 3], [96, 45, 2], [98, 63, 3],
+];
+---
+
+<div class="product-stage">
+  <div class="stage-particles" aria-hidden="true">
+    {particles.map(([x, y, size], index) => (
+      <span style={{ '--x': `${x}%`, '--y': `${y}%`, '--size': `${size}px`, '--drift': index % 2 ? '9px' : '-7px' }}></span>
+    ))}
+  </div>
+  <figure class="product-shot product-shot-desktop">
+    <Image
+      src={desktop}
+      alt="Windows 版 AirRelay 的多轨混音台与输出路径"
+      widths={[380, 720, 1040, 1386]}
+      sizes="(max-width: 640px) 92vw, (max-width: 1120px) 76vw, 870px"
+      format="webp"
+      quality={90}
+      loading="eager"
+      fetchpriority="high"
+    />
+    <figcaption><a href={desktop.src}>Windows <span>混音台</span><span class="shot-arrow" aria-hidden="true">↗</span></a></figcaption>
+  </figure>
+  <figure class="product-shot product-shot-tablet">
+    <Image
+      src={tablet}
+      alt="iPad 版 AirRelay 的串流界面，显示音频采集、扬声器和屏幕共享"
+      widths={[380, 620, 950]}
+      sizes="(max-width: 640px) 80vw, (max-width: 1120px) 41vw, 446px"
+      format="webp"
+      quality={88}
+      loading="eager"
+    />
+    <figcaption><a href={tablet.src}>iPad <span>串流</span><span class="shot-arrow" aria-hidden="true">↗</span></a></figcaption>
+  </figure>
+</div>

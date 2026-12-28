@@ -1,0 +1,12 @@
+[package]
+name = "relay-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nnnoiseless = { version = "0.5", default-features = false }
+relay-protocol = { path = "../relay-protocol" }
+
+[lints]
+workspace = true

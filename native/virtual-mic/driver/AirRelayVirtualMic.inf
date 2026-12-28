@@ -1,0 +1,89 @@
+;
+; AirRelayVirtualMic.inf
+; Windows WDM/PortCls SysVAD-based Virtual Microphone Driver for AirRelay (M3)
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = MEDIA
+ClassGuid   = {4d36e96c-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+CatalogFile = AirRelayVirtualMic.cat
+DriverVer   = 12/15/2026,0.1.0.0
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[Manufacturer]
+%MfgName% = AirRelayModels, NTamd64.10.0...19041
+
+[AirRelayModels.NTamd64.10.0...19041]
+%AirRelayVmic.DeviceDesc% = AirRelayVmic_Install, ROOT\AirRelayVirtualMic
+
+[AirRelayVmic_Install]
+Include   = ks.inf, wdmaudio.inf
+Needs     = KS.Registration, WDMAUDIO.Registration
+CopyFiles = AirRelayVmic_CopyFiles
+AddReg    = AirRelayVmic_AddReg
+
+[AirRelayVmic_Install.Interfaces]
+AddInterface = %KSCATEGORY_AUDIO%, %KSNAME_WaveMic%, AirRelayVmic_Interface_Wave
+AddInterface = %KSCATEGORY_CAPTURE%, %KSNAME_WaveMic%, AirRelayVmic_Interface_Wave
+AddInterface = %KSCATEGORY_TOPOLOGY%, %KSNAME_TopoMic%, AirRelayVmic_Interface_Topo
+
+[AirRelayVmic_Interface_Wave]
+AddReg = AirRelayVmic_Interface_Wave_AddReg
+
+[AirRelayVmic_Interface_Wave_AddReg]
+HKR,,FriendlyName,,%AirRelayVmic.FriendlyName%
+HKR,,CLSID,,%Proxy.CLSID%
+
+[AirRelayVmic_Interface_Topo]
+AddReg = AirRelayVmic_Interface_Topo_AddReg
+
+[AirRelayVmic_Interface_Topo_AddReg]
+HKR,,FriendlyName,,%AirRelayVmic.TopoName%
+
+[AirRelayVmic_Install.Services]
+AddService = AirRelayVirtualMic, 0x00000002, AirRelayVmic_Service_Inst
+
+[AirRelayVmic_Service_Inst]
+DisplayName   = %AirRelayVmic.ServiceDesc%
+ServiceType   = 1               ; SERVICE_KERNEL_DRIVER
+StartType     = 3               ; SERVICE_DEMAND_START
+ErrorControl  = 1               ; SERVICE_ERROR_NORMAL
+ServiceBinary = %13%\AirRelayVirtualMic.sys
+
+[AirRelayVmic_AddReg]
+HKR,,AssociatedFilters,,"wdmaud,swmidi,redbook"
+HKR,,Driver,,AirRelayVirtualMic.sys
+HKR,Drivers,SubClasses,,"wave,mixer"
+HKR,Drivers\wave\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\mixer\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\wave\wdmaud.drv,Description,,%AirRelayVmic.FriendlyName%
+HKR,Drivers\mixer\wdmaud.drv,Description,,%AirRelayVmic.FriendlyName%
+
+[AirRelayVmic_CopyFiles]
+AirRelayVirtualMic.sys
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+AirRelayVirtualMic.sys = 1
+
+[Strings]
+ProviderName               = "AirRelay"
+MfgName                    = "AirRelay"
+DiskName                   = "AirRelay Virtual Microphone Installation Disk"
+AirRelayVmic.DeviceDesc    = "AirRelay Virtual Microphone"
+AirRelayVmic.FriendlyName  = "AirRelay Virtual Microphone"
+AirRelayVmic.TopoName      = "AirRelay Virtual Microphone Topology"
+AirRelayVmic.ServiceDesc   = "AirRelay Virtual Microphone Audio Driver"
+Proxy.CLSID                = "{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
+KSCATEGORY_AUDIO           = "{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
+KSCATEGORY_CAPTURE         = "{65E8773D-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_TOPOLOGY        = "{DDA54A40-1E4C-11D1-A050-405705C10000}"
+KSNAME_WaveMic             = "WaveMicArray1"
+KSNAME_TopoMic             = "TopologyMicArray1"

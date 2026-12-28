@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AirRelay</string>
+    <string name="notification_channel_stream">实时音视频串流</string>
+    <string name="notification_channel_stream_desc">在后台保持 AirRelay 局域网音视频连接并提供一键停止入口</string>
+    <string name="notification_stop_action">停止串流</string>
+</resources>

@@ -1,0 +1,3 @@
+"NSCameraUsageDescription" = "يستخدم AirRelay الكاميرا لبث فيديو H.264 مباشرة إلى الأجهزة المقترنة على شبكتك المحلية.";
+"NSMicrophoneUsageDescription" = "يستخدم AirRelay الميكروفون لبث صوتك إلى الأجهزة المقترنة بزمن انتقال منخفض.";
+"NSLocalNetworkUsageDescription" = "يستخدم AirRelay الشبكة المحلية لاكتشاف الأجهزة وإقرانها وبث الصوت والفيديو مباشرة.";

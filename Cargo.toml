@@ -1,0 +1,30 @@
+[workspace]
+members = [
+    "crates/relay-protocol",
+    "crates/relay-core",
+    "crates/relay-transport",
+    "crates/relay-windows",
+    "crates/relay-mobile-core",
+    "crates/relay-ios-ffi",
+    "crates/relay-android-ffi",
+    "apps/windows",
+]
+default-members = ["apps/windows"]
+exclude = ["vendor/gpui-pre-windows"]
+resolver = "2"
+
+[patch.crates-io]
+gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+# The desktop dev build decodes and converts 720p video in relay-windows. Optimizing
+# this adapter keeps debug UI builds from missing 60 fps solely due to scalar conversion.
+[profile.dev.package.relay-windows]
+opt-level = 3
