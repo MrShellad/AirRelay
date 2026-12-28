@@ -1011,7 +1011,7 @@ final class AirRelayCoordinator: ObservableObject {
             } else {
                 if isMicCapturing || next.streaming.active {
                     stopMicChannelOnly()
-                    bridge?.stopMicStream()
+                    bridge.stopMicStream()
                     appendLog("目标设备离线，已挂起音频采集进入零占用等待态")
                 }
                 if isVideoStreaming {
@@ -1020,15 +1020,13 @@ final class AirRelayCoordinator: ObservableObject {
                 }
             }
 
-            if let bridge {
-                let wantOutputNow = needsAudioOutputUnitRunning
-                if wantOutputNow && !audioPlayback.isRunning && !isPlaybackTransitioning {
-                    syncPlaybackEngineAsync(wantEnabled: true, bridge: bridge)
-                } else if !wantOutputNow && audioPlayback.isRunning && !isPlaybackTransitioning {
-                    let idleSeconds = CFAbsoluteTimeGetCurrent() - lastReceivingActiveAt
-                    if idleSeconds >= 2.5 {
-                        syncPlaybackEngineAsync(wantEnabled: false, bridge: bridge)
-                    }
+            let wantOutputNow = needsAudioOutputUnitRunning
+            if wantOutputNow && !audioPlayback.isRunning && !isPlaybackTransitioning {
+                syncPlaybackEngineAsync(wantEnabled: true, bridge: bridge)
+            } else if !wantOutputNow && audioPlayback.isRunning && !isPlaybackTransitioning {
+                let idleSeconds = CFAbsoluteTimeGetCurrent() - lastReceivingActiveAt
+                if idleSeconds >= 2.5 {
+                    syncPlaybackEngineAsync(wantEnabled: false, bridge: bridge)
                 }
             }
         }
