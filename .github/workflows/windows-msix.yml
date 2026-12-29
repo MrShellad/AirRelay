@@ -1,0 +1,128 @@
+name: Build Windows MSIX
+
+on:
+  workflow_dispatch:
+    inputs:
+      signing_mode:
+        description: "打包签名模式：store-unsigned（上传 Microsoft Store，由商店自动签名）| sideload-self-signed（生成临时自签名证书用于本机侧载测试）| signed（使用仓库 Secrets PFX 证书签名）"
+        required: true
+        default: "store-unsigned"
+        type: choice
+        options:
+          - store-unsigned
+          - sideload-self-signed
+          - signed
+      version:
+        description: "可选：覆盖 MSIX 版本（支持 X.Y.Z 或 X.Y.Z.W，留空则读取 Cargo.toml 并补 .0；提交商店第 4 位须为 0）"
+        required: false
+        default: ""
+        type: string
+      run_tests:
+        description: "打包前运行共享 Rust 核心测试"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build-msix:
+    name: Build Windows MSIX (${{ inputs.signing_mode }})
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Rust core unit tests
+        if: ${{ inputs.run_tests }}
+        run: cargo test --locked -p relay-protocol -p relay-core -p relay-transport
+
+      - name: Build and package Windows MSIX
+        env:
+          SIGNING_MODE: ${{ inputs.signing_mode }}
+          MSIX_VERSION: ${{ inputs.version }}
+          WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+          WINDOWS_TIMESTAMP_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $outDir = 'dist/msix'
+          $buildArgs = @{
+            OutputDir   = $outDir
+            SigningMode = $env:SIGNING_MODE
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:MSIX_VERSION)) {
+            $buildArgs['Version'] = $env:MSIX_VERSION.Trim()
+          }
+
+          $tempPfxPath = $null
+          try {
+            if ($env:SIGNING_MODE -eq 'signed') {
+              if ([string]::IsNullOrWhiteSpace($env:WINDOWS_PFX_BASE64)) {
+                throw 'signing_mode=signed requires repository secret WINDOWS_PFX_BASE64 (and WINDOWS_PFX_PASSWORD if password-protected).'
+              }
+              $tempPfxPath = Join-Path $env:RUNNER_TEMP 'airrelay-signing.pfx'
+              [System.IO.File]::WriteAllBytes($tempPfxPath, [Convert]::FromBase64String($env:WINDOWS_PFX_BASE64))
+              $buildArgs['PfxPath'] = $tempPfxPath
+              if (-not [string]::IsNullOrEmpty($env:WINDOWS_PFX_PASSWORD)) {
+                $buildArgs['PfxPassword'] = $env:WINDOWS_PFX_PASSWORD
+              }
+              if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_TIMESTAMP_URL)) {
+                $buildArgs['TimestampUrl'] = $env:WINDOWS_TIMESTAMP_URL.Trim()
+              }
+            }
+
+            & .\scripts\build-msix.ps1 @buildArgs
+          }
+          finally {
+            if ($tempPfxPath -and (Test-Path -LiteralPath $tempPfxPath)) {
+              Remove-Item -LiteralPath $tempPfxPath -Force -ErrorAction SilentlyContinue
+            }
+          }
+
+      - name: Write build summary
+        env:
+          SIGNING_MODE: ${{ inputs.signing_mode }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msix = Get-ChildItem -Path 'dist/msix' -Filter '*.msix' | Select-Object -First 1
+          if (-not $msix) {
+            throw 'No .msix package found in dist/msix.'
+          }
+          $hash = (Get-FileHash -LiteralPath $msix.FullName -Algorithm SHA256).Hash
+          $sizeMb = [Math]::Round($msix.Length / 1MB, 2)
+          @(
+            '### AirRelay Windows MSIX Build'
+            ''
+            "| Field | Value |"
+            "| --- | --- |"
+            "| File | ``$($msix.Name)`` |"
+            "| Size | $sizeMb MB |"
+            "| Signing Mode | ``$env:SIGNING_MODE`` |"
+            "| Package Identity | ``Na4Codex.AirRelay`` |"
+            "| Publisher | ``CN=00C24F7A-3E2D-46E8-8CB7-FAA967B9BEE1`` |"
+            "| SHA256 | ``$hash`` |"
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+      - name: Upload Windows MSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AirRelay-windows-x64-msix-${{ inputs.signing_mode }}
+          path: |
+            dist/msix/*.msix
+            dist/msix/*.cer
+            dist/msix/Phosphor-LICENSE.txt
+          retention-days: 14

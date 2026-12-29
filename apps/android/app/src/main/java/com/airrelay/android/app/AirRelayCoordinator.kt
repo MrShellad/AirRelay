@@ -452,7 +452,19 @@ class AirRelayCoordinator(context: Context) {
                         val nextEnabled = nextSend + nextRecv
                         val aliases = prefs.loadAllAliases(pairedIds)
                         val icons = prefs.loadAllDeviceIcons(pairedIds)
+                        val syncedMuted = snap.receiving.muted
+                        if (syncedMuted != state.playbackMuted) {
+                            prefs.playbackMuted = syncedMuted
+                        }
+                        val syncedBitrate = AudioBitratePreset.entries
+                            .firstOrNull { it.kbps == snap.streaming.bitrateKbps }
+                            ?: state.bitratePreset
+                        if (syncedBitrate != state.bitratePreset) {
+                            prefs.bitratePreset = syncedBitrate
+                        }
                         state.copy(
+                            playbackMuted = syncedMuted,
+                            bitratePreset = syncedBitrate,
                             snapshot = snap,
                             selectedTargetDeviceId = resolvedTargetId,
                             enabledRemoteServiceIds = nextEnabled,

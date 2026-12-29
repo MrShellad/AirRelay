@@ -43,6 +43,46 @@ impl IosAudioEngine {
         }
     }
 
+    pub(crate) fn push_local_state_to_peer(&self, target_addr: SocketAddr) {
+        let snap = self.build_local_control_snapshot();
+        let _ = self
+            .audio_transport
+            .send_control(target_addr, RemoteControlPacket::StateSnapshot(snap));
+    }
+
+    /// Proactively pushes the mobile device's authoritative audio state snapshot to all
+    /// currently reachable paired peers so PC Device Sidebar & Inspector stay in sync
+    /// immediately whenever the user toggles mic, speaker, mute, bitrate, or input device.
+    pub(crate) fn broadcast_local_state_to_paired_peers(&self) {
+        let snap = self.build_local_control_snapshot();
+        for record in self.pairing_state.paired_devices() {
+            let id = record.device_id.as_str();
+            let target_addr = self
+                .discovered
+                .get(id)
+                .map(|peer| peer.address)
+                .or_else(|| {
+                    if self.streaming_target_device_id.as_deref() == Some(id) {
+                        self.streaming_target_addr
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| {
+                    if self.last_control_seen.contains_key(id) {
+                        record.address.parse::<SocketAddr>().ok()
+                    } else {
+                        None
+                    }
+                });
+            if let Some(addr) = target_addr {
+                let _ = self
+                    .audio_transport
+                    .send_control(addr, RemoteControlPacket::StateSnapshot(snap.clone()));
+            }
+        }
+    }
+
     pub(crate) fn drain_and_handle_remote_control(&mut self) {
         self.pending_control.clear();
         self.audio_transport

@@ -310,11 +310,13 @@ impl IosAudioEngine {
         });
         self.last_telemetry = None;
         self.last_error = None;
+        self.broadcast_local_state_to_paired_peers();
         Ok(())
     }
 
     /// Stops any active outbound microphone stream immediately.
     pub fn stop_mic_stream(&mut self) {
+        let was_streaming = self.streaming_target_device_id.is_some();
         self.set_test_tone_enabled(false);
         self.ingest_slot.clear_sender();
         self.audio_transport.stop_sending();
@@ -322,6 +324,9 @@ impl IosAudioEngine {
         self.streaming_target_addr = None;
         self.last_connection_status = None;
         self.last_telemetry = None;
+        if was_streaming {
+            self.broadcast_local_state_to_paired_peers();
+        }
     }
 
     /// Toggles a built-in 440 Hz stereo sine generator (5 ms cadence) for isolating
@@ -386,19 +391,31 @@ impl IosAudioEngine {
         } else {
             bitrate_kbps.clamp(32, 510)
         };
+        let changed = self.stream_bitrate_kbps != normalized;
         self.stream_bitrate_kbps = normalized;
         self.audio_transport
             .set_target_bitrate_bps(u32::from(normalized) * 1_000);
+        if changed {
+            self.broadcast_local_state_to_paired_peers();
+        }
     }
 
     /// Enables or disables playing back incoming audio received from paired PCs.
     pub fn set_playback_enabled(&mut self, enabled: bool) {
+        let changed = self.receive_slot.is_enabled() != enabled;
         self.receive_slot.set_enabled(enabled);
+        if changed {
+            self.broadcast_local_state_to_paired_peers();
+        }
     }
 
     /// Mutes or unmutes incoming PC audio playback without tearing down the receiver.
     pub fn set_playback_muted(&mut self, muted: bool) {
+        let changed = self.receive_slot.is_muted() != muted;
         self.receive_slot.set_muted(muted);
+        if changed {
+            self.broadcast_local_state_to_paired_peers();
+        }
     }
 
     /// Adjusts incoming PC audio playback gain (`0.0..=2.0`).
@@ -419,8 +436,13 @@ impl IosAudioEngine {
         devices: Vec<RemoteInputDevice>,
         selected_input_id: Option<String>,
     ) {
+        let changed = self.local_input_devices != devices
+            || self.selected_input_device_id != selected_input_id;
         self.local_input_devices = devices;
         self.selected_input_device_id = selected_input_id;
+        if changed {
+            self.broadcast_local_state_to_paired_peers();
+        }
     }
 
     pub fn poll_snapshot(&mut self) -> IosCoreSnapshot {
@@ -501,6 +523,7 @@ impl IosAudioEngine {
         if pairing_changed {
             self.persist_paired_devices();
             self.sync_allowed_peers();
+            self.broadcast_local_state_to_paired_peers();
         }
 
         // 2. Drain authenticated remote-control packets from paired PCs.

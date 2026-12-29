@@ -859,11 +859,17 @@ final class AirRelayCoordinator: ObservableObject {
             UserDefaults.standard.set(Int(preset.rawValue), forKey: DefaultsKey.selectedBitrate)
         }
 
+        if next.receiving.muted != playbackMuted {
+            playbackMuted = next.receiving.muted
+            UserDefaults.standard.set(next.receiving.muted, forKey: DefaultsKey.playbackMuted)
+        }
+
         if let remoteMic = next.remoteMicControl {
             if remoteMic.micRequestSeq != lastRemoteMicRequestSeq {
                 lastRemoteMicRequestSeq = remoteMic.micRequestSeq
                 if let wantMic = remoteMic.requestedMicEnabled {
                     micEnabled = wantMic
+                    UserDefaults.standard.set(wantMic, forKey: DefaultsKey.micEnabled)
                     if wantMic {
                         let targetId = remoteMic.requestedTargetDeviceId
                             ?? selectedTargetDeviceId
@@ -901,6 +907,7 @@ final class AirRelayCoordinator: ObservableObject {
             lastRemotePlaybackRequestSeq = remotePlayback.playbackRequestSeq
             if let wantPlay = remotePlayback.requestedPlaybackEnabled {
                 playbackEnabled = wantPlay
+                UserDefaults.standard.set(wantPlay, forKey: DefaultsKey.playbackEnabled)
                 if wantPlay {
                     if let sourceId = remotePlayback.requestedSourceDeviceId {
                         receiveSourceDeviceIds.insert(sourceId)
@@ -911,9 +918,15 @@ final class AirRelayCoordinator: ObservableObject {
                     }
                     isSessionActive = true
                     bridge.setPlaybackEnabled(true)
+                    if needsAudioOutputUnitRunning {
+                        syncPlaybackEngineAsync(wantEnabled: true, bridge: bridge)
+                    }
                     appendLog("远端 PC 已启用本机输出轨播放")
                 } else {
                     bridge.setPlaybackEnabled(false)
+                    if !needsAudioOutputUnitRunning && audioPlayback.isRunning {
+                        syncPlaybackEngineAsync(wantEnabled: false, bridge: bridge)
+                    }
                     appendLog("远端 PC 已停止本机输出轨播放")
                 }
             }

@@ -1,8 +1,9 @@
 # Windows 打包与使用说明
 
-AirRelay Windows 桌面端支持构建两种分发形式：
+AirRelay Windows 桌面端支持构建三种分发形式：
 
 - **免安装便携版 EXE**：单文件直接运行，无需安装器。
+- **MSIX 安装包（Microsoft Store / 侧载）**：使用 Windows SDK `makeappx.exe` 打包（清单与图标位于 `installer/msix/`），支持本地打包与 GitHub Actions 手动云构建。
 - **MSI 安装包**：使用 WiX 7 构建 x64 全机器安装程序（配置位于 `installer/AirRelay.wxs`，WiX 版本固定在 `.config/dotnet-tools.json`）。
 
 ## 环境准备
@@ -32,6 +33,26 @@ AirRelay Windows 桌面端支持构建两种分发形式：
 - 日志写入 `<OutputDir>/build-portable.log`。
 - 也可直接双击 `scripts/build-portable.cmd` 启动打包并在结束后保留窗口。
 - 便携版不创建系统安装项；配置与配对记录保存在当前用户的 `%APPDATA%/AirRelay`。若在应用内开启了开机自启，移动或删除 EXE 前请先关闭该选项。
+
+## 构建 MSIX 安装包（Microsoft Store / 侧载）
+
+### GitHub Actions 手动打包
+
+仓库提供仅支持手动触发的 `.github/workflows/windows-msix.yml`（**Actions → Build Windows MSIX → Run workflow**，不会随代码推送自动运行）：
+
+- `store-unsigned`（默认）：生成未签名 `.msix`，直接上传至 Microsoft Partner Center 后由微软商店自动签名。
+- `sideload-self-signed`：使用匹配商店 Publisher 的临时自签名证书签名，同时产出 `.msix` 与 `.cer` 供 Windows 11 本机侧载测试。
+- `signed`：使用仓库 Secrets（`WINDOWS_PFX_BASE64`、`WINDOWS_PFX_PASSWORD`，可选 `WINDOWS_TIMESTAMP_URL`）进行正式签名。
+
+### 本地构建
+
+在安装了 Windows 10/11 SDK 的电脑上运行：
+
+```powershell
+./scripts/build-msix.ps1
+```
+
+可选参数：`-OutputDir <dir>`、`-Version <X.Y.Z[.W]>`、`-SigningMode store-unsigned|sideload-self-signed|signed`、`-SkipCargoBuild`。
 
 ## 构建 MSI 安装包
 
