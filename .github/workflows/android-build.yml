@@ -33,7 +33,7 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK & NDK r27c
+      - name: Set up Android SDK & NDK
         shell: bash
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -43,10 +43,18 @@ jobs:
             exit 1
           fi
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platforms;android-36" "ndk;27.2.12479018"
+          NDK_ROOT="${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK_ROOT" ] || [ ! -d "$NDK_ROOT" ]; then
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platforms;android-36" "ndk;27.2.12479018"
+            NDK_ROOT="$SDK_ROOT/ndk/27.2.12479018"
+          else
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platforms;android-36"
+          fi
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK=$NDK_ROOT" >> "$GITHUB_ENV"
 
       - name: Install Rust Android targets
         uses: dtolnay/rust-toolchain@stable
@@ -58,13 +66,12 @@ jobs:
 
       - name: Cross-compile relay-android-ffi (.so)
         env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
           RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
         run: |
           if [ "${{ github.event.inputs.abi }}" = "all" ]; then
-            cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -p 29 -o apps/android/app/src/main/jniLibs build -p relay-android-ffi --release
+            cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 29 -o apps/android/app/src/main/jniLibs build -p relay-android-ffi --release
           else
-            cargo ndk -t arm64-v8a -p 29 -o apps/android/app/src/main/jniLibs build -p relay-android-ffi --release
+            cargo ndk -t arm64-v8a --platform 29 -o apps/android/app/src/main/jniLibs build -p relay-android-ffi --release
           fi
 
       - name: Assemble Android Debug APK
